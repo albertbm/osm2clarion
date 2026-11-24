@@ -120,7 +120,7 @@ def country_dirs(t, fmt):
     for sid, lev, doff, slot, p, tag, ext, b in t.slots(section=4):
         if cur is None or cur['off'] != doff:
             _, a, bb, y, x, typ = struct.unpack_from('>6H', t.m, doff)
-            cur = sec4_write.make_dir(y, x, {}, 0, fmt=fmt)
+            cur = sec4_write.make_dir(y, x, 0, {}, fmt=fmt)
             cur.update(off=doff, ab=(a, bb), typ=typ, box=box[doff])
             dirs.append(cur)
         cols = had.get((doff, slot))

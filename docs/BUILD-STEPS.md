@@ -32,7 +32,7 @@ today only the emptied stage dirs keep one out.
 | `strip` | `road_strip.py`: removes the roads from every tile and from the coarse file |
 | `roads` | `rd_build.py`: the area's roads into each of its cells, from one `roads.json` so roads meet at cell edges |
 | `coarse` | `lev_add_roads.py`: coarse roads, and the level-2 graph when `coarse_graph` is set |
-| `sec4` | `sec4_write.py`: section-4 country records on each rebuilt tile when `[build] sec4` is set, with the direction signs the `roads` step found when `[build] signposts` is set, then `sec4_check.py`; without `sec4` the tile is copied as is |
+| `sec4` | `sec4_write.py` when `[build] sec4` is set: a section-4 record for each parcel with a direction sign the `roads` step found (`[build] signposts`), as the factory writes them, then `sec4_check.py`; records `strip` kept stay, and without `sec4` the tile is copied as is |
 | `addr` | with an `[addr]` table: checks the shape index against the finished tile, then `addr/build_addr_country.py` writes the country's street search from the addresses inside the area, or inside `--addr-area` when that names a smaller one |
 | `inter` | with `[build] inter`: `addr/build_inter.py` writes the country's intersection search from the rebuilt roads |
 | `point` | with `[build] point`: `extract_pois.py` reads the OSM facilities, then `addr/build_point.py` writes the country's POI search on the rebuilt tiles |
@@ -88,7 +88,7 @@ unit's ICODE input. That is all that differs between the units' full builds, so 
 gives the other units' cards.
 
 `--area` builds named areas: every drivable public road in their relations (config `areas`)
-into the areas' road cells, all given section 4; coarse roads at levels 3 to 5 in
+into the areas' road cells, with section 4 where they have signposts; coarse roads at levels 3 to 5 in
 LEV3456R.DAT; and every address of those municipalities out of the address CSV (config
 `data.addresses` and `data.postcodes`, `addr_csv.py`). `--addr-only NAME,NAME` keeps only those
 streets in ADDRE; towns and postcodes stay whole.

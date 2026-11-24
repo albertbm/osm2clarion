@@ -135,7 +135,8 @@ def road_steps(B, also, to=None, by=None, area=None, coarse_graph=False, signpos
     else:
         sel = [sys.executable, HERE + '/gen_roads_path.py', PBF, turns_all, roads, turns]
         seltool = HERE + '/gen_roads_path.py'
-    sec4 = sec4 if area else SEC4_CELLS
+    # section 4 carries only signposts, so a tile gets one only when they are on
+    sec4 = (sec4 if area else SEC4_CELLS) if signposts else ()
     cmds = []
     for c in CELLS:
         dest = R + '/%s.DAT' % c if c not in sec4 else R + '/%s.nosec4.DAT' % c
@@ -143,12 +144,11 @@ def road_steps(B, also, to=None, by=None, area=None, coarse_graph=False, signpos
                      '--upper-names'] + (['--coarse-words'] if area and coarse_graph else [])   # lev fills them
                     + ['--turn-restrictions', turns, B + '/tiles/%s.DAT' % c, dest, c, roads,
                        '--shape-index', R + '/%s.shapes.json' % c]
-                    + (['--signposts', R + '/%s.signs.json' % c] if signposts and c in sec4 else []))
+                    + (['--signposts', R + '/%s.signs.json' % c] if c in sec4 else []))
         if c in sec4:
-            cmds.append([sys.executable, t + '/sec4_write.py', dest, R + '/%s.DAT' % c, '--country', '352']
-                        + (['--signposts', R + '/%s.signs.json' % c] if signposts else []))
-            if signposts:
-                cmds.append([sys.executable, t + '/sec4_check.py', R + '/%s.DAT' % c, '--sidecar', R + '/%s.signs.json' % c])
+            cmds.append([sys.executable, t + '/sec4_write.py', dest, R + '/%s.DAT' % c, '--country', '352',
+                         '--signposts', R + '/%s.signs.json' % c])
+            cmds.append([sys.executable, t + '/sec4_check.py', R + '/%s.DAT' % c, '--sidecar', R + '/%s.signs.json' % c])
             cmds.append([sys.executable, t + '/shape_index.py', 'verify', R + '/%s.shapes.json' % c, R + '/%s.DAT' % c])
     return [
         dict(name='roads', cwd=OSM_ROOT, cmds=[sel + (['--also', also] if also else []) + (['--to', to] if to else [])
