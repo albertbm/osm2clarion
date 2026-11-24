@@ -171,10 +171,14 @@ def encodable(length_m, kmh):
     return True
 
 
-def collapse(per):
+def collapse(per, level=5):
     """Collapse compatible degree-two child nodes without crossing a target-parcel boundary.
     The links of one level-2 shape join first, so a shape is never left over two links: its
-    header names one (fill_coarse_words)."""
+    header names one (fill_coarse_words). Level 4 then joins two shapes only across a level-2
+    parcel line and keeps the node where a shape ends inside a parcel, as the factory does: no
+    level-4 node sits inside a level-2 shape (0 of 20,873 on QY7, 0 of 27,272 on QY8), and a
+    shape end with nothing else differing keeps its node on 49% and 64%. Level 5 joins all it
+    can; the factory keeps 8% and 36% there."""
     owners = collections.defaultdict(set)
     for parent, links in per.items():
         for link in links:
@@ -195,6 +199,7 @@ def collapse(per):
                 # nor two link codes: a factory level-4 link and its end level-2 links share one, 24,373 of 24,373
                 if a.get('w4', 0) >> 12 != b.get('w4', 0) >> 12: continue
                 if shapes and (a.get('shape') is None or a.get('shape') != b.get('shape')): continue
+                if not shapes and level == 4 and node[0] != 'edge': continue
                 # only two links that run the same way join: the shapes under the merged link
                 # all run its way then, as the unit takes them to (Navi.exe 0x3605a0)
                 if (a['b'] == node) != (b['a'] == node): continue
@@ -350,7 +355,7 @@ def build_level(child, level, origin, country):
     for link in child['links']:
         if level not in link['up']: continue
         per[parent_of(level, link['parcel'])].append(dict(link))
-    collapse(per)
+    collapse(per, level)
     occurrences = collections.defaultdict(list); records = {}
     for parent, links in sorted(per.items()):
         gids = []

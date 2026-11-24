@@ -353,6 +353,21 @@ class TestCollapse(unittest.TestCase):
         lev_graph.collapse(per)
         self.assertEqual(sorted((l['direction'], l['length']) for l in per[(0, 0)]), [(0, 100.0), (0, 100.0), (1, 200.0)])
 
+    def test_level_4_keeps_the_node_where_a_level_2_shape_ends(self):
+        # factory: no level-4 node inside a level-2 shape (0 of 20,873 on QY7, 0 of 27,272 on
+        # QY8); a shape end inside a parcel keeps its node on 49% and 64%; a parcel line is joined over
+        import lev_graph
+        A, B, C, D = ((0, 0), 1), ((0, 0), 2), ((0, 0), 3), ((0, 0), 4)
+        E = ('edge', 2048, 100); F = ((0, 1), 0)
+        def link(a, b, shape):
+            return dict(a=a, b=b, length=100.0, cls=3, speed=80.0, direction=0, parcel=(0, 0), shape=shape,
+                        child=(0, 0), next_a=b, next_b=a, pa=(0, 0), pb=(0, 0), up=frozenset({4}))
+        make = lambda: {(0, 0): [link(A, B, 's1'), link(B, C, 's1'), link(C, D, 's2'), link(D, E, 's2'), link(E, F, 's3')]}
+        per = make(); lev_graph.collapse(per, 4)
+        self.assertEqual(sorted((l['a'], l['b']) for l in per[(0, 0)]), [(A, C), (C, F)])
+        per = make(); lev_graph.collapse(per, 5)
+        self.assertEqual([(l['a'], l['b']) for l in per[(0, 0)]], [(A, F)])
+
     def test_a_ring_link_does_not_join_the_road_through_it(self):
         import lev_graph
         def link(a, b, w4):
