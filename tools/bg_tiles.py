@@ -162,7 +162,7 @@ def encode_level_fast(level, y0, x0, land_local, coast, tree, coverage, sea=None
             if not pl.intersects(rect):          # open sea
                 sea_polys = [dict(type=L['seatype'], ref=0xffff,
                                   pts=bg_encode.densify([(0, 0), (0, 2047), (2047, 2047), (2047, 0), (0, 0)]))]
-                labels = [(0x4089, 0x2800, 1024, 1024, sea)]
+                labels = bg_encode.sea_labels(level, lon0, lat0, w, h, sea, (lon0 + w / 2, lat0 + h / 2))
                 if not sea: DROPPED['empty_sea_label'] += 1
             elif pl.contains(rect):
                 # all land: header-only record, so every parcel exists
@@ -197,8 +197,8 @@ def encode_level_fast(level, y0, x0, land_local, coast, tree, coverage, sea=None
                 if polys:
                     big = max(polys, key=lambda p: p.area)
                     rp = big.representative_point()
-                    labels = [(0x4089, 0x2800, bg_encode.quant(rp.x, lon0, w),
-                               bg_encode.quant(rp.y, lat0, h), sea)]
+                    labels = bg_encode.sea_labels(level, lon0, lat0, w, h, sea, (rp.x, rp.y),
+                                                  bg_encode.within(polys))
                     if not sea: DROPPED['empty_sea_label'] += 1
             out.setdefault(row, {})[col] = bg_encode.build_parcel_record(
                 level, y0, x0, row, col, sea_polys, coastl + extra_lines,

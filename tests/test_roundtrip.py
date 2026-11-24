@@ -595,6 +595,82 @@ class TestSeaPolygonHoles(unittest.TestCase):
             self.assertFalse(Polygon(s['pts']).contains(Point(cx, cy)), 'the island centre stays sea-free')
 
 
+@unittest.skipIf(bg_encode is None, 'needs shapely')
+class TestLabelBands(unittest.TestCase):
+    """A names entry draws only at the scales of its band bit, so each level writes its own bands."""
+
+    @staticmethod
+    def entries(plain):
+        names = clarion_bg.parse_record(plain)['sections'].get('names', b'')
+        if not names: return []
+        off, n = struct.unpack_from('>HH', names, 0)
+        out, q = [], off * 4
+        for _ in range(n):
+            typ, flags, x, y = struct.unpack_from('>HHHH', names, q)
+            q += 8
+            word = None
+            if flags & 0xe000 == 0x4000:
+                word, = struct.unpack_from('>H', names, q); q += 2
+            ln, = struct.unpack_from('>H', names, q)
+            out.append((typ, flags, x, y, word, names[q + 2:q + 2 + ln].rstrip(b'\0').decode()))
+            q += 2 + ln
+        return out
+
+    def open_sea(self, level):
+        from shapely.geometry import box
+        from shapely.strtree import STRtree
+
+        import bg_tiles
+        yb, xb = clarion_bg.tile_cell('B60R080R')
+        cell = box(clarion_bg.mesh_to_lon(xb), clarion_bg.mesh_to_lat(yb),
+                   clarion_bg.mesh_to_lon(xb + 1), clarion_bg.mesh_to_lat(yb + 1))
+        recs = bg_tiles.encode_level_fast(level, yb, xb, box(0, 0, 0, 0), [], STRtree([]), cell, sea='HAF')
+        return [self.entries(plain) for row in recs.values() for plain, _ in row.values()]
+
+    def test_bands_per_level(self):
+        self.assertEqual(bg_encode.band_labels(1, 0x88, 5, 6, 'VATN'),
+                         [(0x8088, 0x2800, 5, 6, 'VATN'), (0x4088, 0x2800, 5, 6, 'VATN')])
+        self.assertEqual([t for t, *_ in bg_encode.band_labels(2, 0x87, 0, 0, 'F')], [0x4087, 0x1087])
+        self.assertEqual([t for t, *_ in bg_encode.band_labels(3, 0x89, 0, 0, 'S')], [0x8089, 0x2089])
+        self.assertEqual([t for t, *_ in bg_encode.band_labels(5, 0x89, 0, 0, 'S')], [0x8089])
+
+    def test_level_2_sea_has_one_entry_per_band(self):
+        records = self.open_sea(2)
+        self.assertTrue(records)
+        for ents in records:
+            self.assertEqual([(t, f, x, y) for t, f, x, y, *_ in ents],
+                             [(0x4089, 0x2800, 1024, 1024), (0x1089, 0x2800, 1024, 1024)])
+
+    def test_level_1_sea_repeats_on_a_grid(self):
+        records = self.open_sea(1)
+        close = wide = 0
+        for ents in records:
+            types = [t for t, *_ in ents]
+            self.assertEqual(set(types) - {0x8089, 0x4089}, set(), 'no level-2 band at level 1')
+            self.assertIn(types.count(0x8089), (1, 2, 4))
+            self.assertLessEqual(types.count(0x4089), 1)
+            self.assertTrue(all(f == 0x2800 and text == 'HAF' for _, f, _, _, _, text in ents))
+            close += types.count(0x8089); wide += types.count(0x4089)
+        self.assertAlmostEqual(close / len(records), 1 / (0.8 * 0.64), delta=0.2)
+        self.assertAlmostEqual(wide / len(records), 1 / (1.6 * 1.28), delta=0.1)
+
+    def test_grid_keeps_off_the_land(self):
+        from shapely.geometry import LineString, box
+        from shapely.strtree import STRtree
+
+        import bg_tiles
+        level, y0, x0, row, col = 1, 96, 898, 7, 9
+        lon0, lat0, w, h = clarion_bg.parcel_geo(level, y0, x0, row, col)
+        land = box(lon0 - w, lat0 - h, lon0 + w * 0.9, lat0 + h * 2)       # sea only in the east tenth
+        coast = LineString(list(land.exterior.coords))
+        recs = bg_tiles.encode_level_fast(level, y0, x0, land, [coast], STRtree([coast]),
+                                          box(lon0, lat0, lon0 + w, lat0 + h), sea='HAF')
+        ents = self.entries(recs[row][col][0])
+        self.assertTrue(any(t == 0x8089 for t, *_ in ents), 'a sea parcel always has the closer band')
+        for _, _, x, _, _, _ in ents:
+            self.assertGreaterEqual(x, bg_encode.quant(lon0 + w * 0.9, lon0, w))
+
+
 class TestRoadGraph(unittest.TestCase):
     """rd_encode writes a section-2 record, clarion_rd reads it back."""
 
