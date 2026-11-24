@@ -664,6 +664,21 @@ class TestLabelBands(unittest.TestCase):
             self.assertEqual([(t, f, x, y) for t, f, x, y, *_ in ents],
                              [(0x4089, 0x2800, 1024, 1024), (0x1089, 0x2800, 1024, 1024)])
 
+    def test_coarse_levels_keep_one_sea_entry(self):
+        from shapely.geometry import box
+        from shapely.strtree import STRtree
+
+        import bg_tiles
+        import lev_build
+        for level in (5, 4):
+            lon0, lat0, w, h = clarion_bg.parcel_geo(level, 32, 904, 3, 2)
+            recs = bg_tiles.encode_level_fast(level, 32, 904, box(0, 0, 0, 0), [], STRtree([]),
+                                              box(lon0, lat0, lon0 + w, lat0 + h).buffer(-w / 10), sea='HAF')
+            D = lev_build.directory(level, 32, 904, recs)
+            kept = [r for row in D['rows'] if row for r in row if r]
+            self.assertEqual(len(kept), 1)
+            self.assertEqual([(t, f) for t, f, *_ in self.entries(kept[0]['plain'])], [(0x8089, 0x2800)])
+
     def test_level_1_sea_repeats_on_a_grid(self):
         records = self.open_sea(1)
         close = wide = 0
