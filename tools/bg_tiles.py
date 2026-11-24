@@ -13,7 +13,8 @@ from clarion_bg import LEVELS, tile_cell, mesh_to_lon, mesh_to_lat, parcel_geo
 BOUNDS = clarion_profile.EUROPE_BOUNDS
 LAND = dict(clarion_profile.LAND)
 SEA = ''
-# extra features drawn into every level: areas (polygon, label), lines (LineString), points (lon, lat, text)
+# extra features drawn into every level: areas (polygon, label), lines (LineString),
+# points (lon, lat, text[, code]) with code 0x68 (place) unless given
 MARKERS = dict(areas=[], lines=[], points=[])
 LANDUSE = {'items': [], 'tree': None}   # [(polygon, layer, class)] and an STRtree, set by load_landuse
 LANDUSE_MIN = {1: 1e-7, 2: 4e-6}        # smallest land-use polygon drawn per level, in square degrees
@@ -149,10 +150,11 @@ def encode_level_fast(level, y0, x0, land_local, coast, tree, coverage, sea=None
             for ln in MARKERS['lines']:
                 if ln.intersects(rect):
                     extra_lines += bg_encode.line_shapes(ln.intersection(rect), lon0, lat0, w, h, L['coasttype'])
-            for plon, plat, text in MARKERS['points']:
+            for plon, plat, text, *code in MARKERS['points']:
                 if lon0 <= plon < lon0 + w and lat0 <= plat < lat0 + h:
-                    extra_labels.append((0x4068, 0x4800, bg_encode.quant(plon, lon0, w),
-                                         bg_encode.quant(plat, lat0, h), text))
+                    extra_labels += bg_encode.point_labels(level, code[0] if code else 0x68,
+                                                           bg_encode.quant(plon, lon0, w),
+                                                           bg_encode.quant(plat, lat0, h), text)
             icons = poi_icons(level, lon0, lat0)
             if not pl.intersects(rect):
                 extra = {}

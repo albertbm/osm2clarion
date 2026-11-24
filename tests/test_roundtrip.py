@@ -634,6 +634,29 @@ class TestLabelBands(unittest.TestCase):
         self.assertEqual([t for t, *_ in bg_encode.band_labels(3, 0x89, 0, 0, 'S')], [0x8089, 0x2089])
         self.assertEqual([t for t, *_ in bg_encode.band_labels(5, 0x89, 0, 0, 'S')], [0x8089])
 
+    def test_point_label_in_both_bands(self):
+        from shapely.geometry import box
+        from shapely.strtree import STRtree
+
+        import bg_tiles
+        self.assertEqual(bg_encode.point_labels(1, 0x68, 7, 9, 'VIK'),
+                         [(0x8068, 0x4800, 7, 9, 'VIK', 0x34d9), (0x4068, 0x4800, 7, 9, 'VIK', 0x69b1)])
+        self.assertEqual([(t, o) for t, *_, o in bg_encode.point_labels(2, 0xcf, 0, 0, 'X')],
+                         [(0x40cf, 0x34d9), (0x10cf, 0x69b1)])
+        with self.assertRaises(AssertionError):
+            bg_encode.point_labels(1, 0x90, 0, 0, 'GOLF')       # the unit never draws 0x90-0x95
+        level, y0, x0, row, col = 2, 96, 896, 3, 5
+        lon0, lat0, w, h = clarion_bg.parcel_geo(level, y0, x0, row, col)
+        rect = box(lon0, lat0, lon0 + w, lat0 + h)
+        bg_tiles.MARKERS['points'] = [(lon0 + w / 4, lat0 + h / 2, 'VIK'), (lon0 + w / 2, lat0 + h / 2, 'BORG', 0x69)]
+        try:
+            recs = bg_tiles.encode_level_fast(level, y0, x0, rect.buffer(1), [], STRtree([]), rect)
+        finally:
+            bg_tiles.MARKERS['points'] = []
+        self.assertEqual(self.entries(recs[row][col][0]),
+                         [(0x4068, 0x4800, 512, 1024, 0x34d9, 'VIK'), (0x1068, 0x4800, 512, 1024, 0x69b1, 'VIK'),
+                          (0x4069, 0x4800, 1024, 1024, 0x34d9, 'BORG'), (0x1069, 0x4800, 1024, 1024, 0x69b1, 'BORG')])
+
     def test_level_2_sea_has_one_entry_per_band(self):
         records = self.open_sea(2)
         self.assertTrue(records)

@@ -16,6 +16,7 @@ def quant(v, v0, span):
 # (50/100 m and 200 m, 500 m and 1 km, 2 and 4 km). Closer band first.
 LABEL_BANDS = {1: (0x8000, 0x4000), 2: (0x4000, 0x1000), 3: (0x8000, 0x2000), 4: (0x8000,), 5: (0x8000,), 6: (0x8000,)}
 POINT_OFFSETS = (0x34d9, 0x69b1)   # text offset of a point label (dx, dy bytes), closer band then wider
+POINT_CODES = {0x68, 0x69} | set(range(0xc8, 0xd3))   # point label codes the unit draws
 SEA_GRID = (0.8, 0.64)             # spacing of repeated sea labels in parcels; the wider band doubles it
 SEA_GRID_LEVELS = (1, 3)           # level 2 and the coarse levels carry one entry per band
 
@@ -27,6 +28,11 @@ def band_labels(level, code, x, y, text, flags=0x2800, offsets=None):
         lab = (band | code, flags, x, y, text)
         out.append(lab + (offsets[i],) if offsets else lab)
     return out
+
+def point_labels(level, code, x, y, text):
+    """A place or landmark name beside its point, in both bands of the level."""
+    assert code in POINT_CODES, hex(code)
+    return band_labels(level, code, x, y, text, flags=0x4800, offsets=POINT_OFFSETS)
 
 def grid_points(lon0, lat0, w, h, sx, sy):
     """Points of a grid anchored at 0,0 that fall inside a parcel."""
@@ -158,7 +164,7 @@ def name_section(labels):
         typ, flags, x, y, text = lab[:5]
         raw = text.encode('utf-8')   # shipped names are UTF-8 (VIA NICÀ)
         if len(raw) % 2: raw += b'\0'
-        if flags & 0x4000:   # point labels carry an id word before the length
+        if flags & 0x4000:   # point labels carry a text offset (dx, dy bytes) before the length
             body += struct.pack('>HHHHHH', typ, flags, x, y, lab[5] if len(lab) > 5 else 0x35d8, len(raw)) + raw
         else:
             body += struct.pack('>HHHHH', typ, flags, x, y, len(raw)) + raw
