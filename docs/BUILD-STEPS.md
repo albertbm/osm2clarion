@@ -32,7 +32,7 @@ today only the emptied stage dirs keep one out.
 | `strip` | `road_strip.py`: removes the roads from every tile and from the coarse file |
 | `roads` | `rd_build.py`: the area's roads into each of its cells, from one `roads.json` so roads meet at cell edges |
 | `coarse` | `lev_add_roads.py`: coarse roads, and the level-2 graph when `coarse_graph` is set |
-| `sec4` | `sec4_write.py`: section-4 country records on each rebuilt tile when `[build] sec4` is set; without it the tile is copied as is |
+| `sec4` | `sec4_write.py`: section-4 country records on each rebuilt tile when `[build] sec4` is set, with the direction signs the `roads` step found when `[build] signposts` is set, then `sec4_check.py`; without `sec4` the tile is copied as is |
 | `addr` | with an `[addr]` table: checks the shape index against the finished tile, then `addr/build_addr_country.py` writes the country's street search from the addresses inside the area, or inside `--addr-area` when that names a smaller one |
 | `inter` | with `[build] inter`: `addr/build_inter.py` writes the country's intersection search from the rebuilt roads |
 | `point` | with `[build] point`: `extract_pois.py` reads the OSM facilities, then `addr/build_point.py` writes the country's POI search on the rebuilt tiles |

@@ -32,7 +32,7 @@ instead of tiles.
 | Link codes kept apart in shapes and the coarse graph | Built and checked, not yet driven |
 | POI search keys: Greek and Cyrillic (QY8), the factory's spelling of non-Latin-1 letters (QY7) | Built and checked, not yet driven |
 | House numbers on same-name streets and on links shared by two municipalities | Built and checked, not yet driven |
-| Signposts | Not built |
+| Signposts | Built and checked, not yet driven |
 | Lake, fjord and river names | Not built |
 | The card's own map version on screen | Not working |
 

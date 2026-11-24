@@ -5,8 +5,11 @@
 A wrong one hangs guidance in the car, so every link is walked both ways: ring keys land on
 a node record at the same x,y and come back round; each G names a sub-record whose node
 key names that node back; each (flag, ref) names the node record next along the approach
-link string; sub-records come in key order with a contiguous chain and a text block the
-header agrees with. Works on our tiles and on factory ones (mmap walk, no read_tile).
+link string; an entry's dir counts the ring steps from the sub-record's node to the in
+link's and names the side its far node lies on; a group header names the side the out link
+leaves on; sub-records come in key order with a contiguous chain and a text block the
+header agrees with. On our tiles every sign must also come back out of read_sign, a port of
+the unit's reader. Works on our tiles and on factory ones (mmap walk, no read_tile).
 
     sec4_check.py tile.DAT [--sidecar side.json] [-v] [--factory]
 
@@ -15,8 +18,42 @@ x,y is on one ring; it keeps a flyover's two nodes apart.
 """
 import os, struct, sys, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import fa_encode, sec4_write
+import clarion_format, fa_encode, sec4_write
 from tile_scan import TileScan
+
+
+def read_sign(road, sec4, in_node, in_dir, out_node, out_dir):
+    """The unit's signpost reader (Navi.exe 0x53a484): (status, text, in-link words).
+    road: words of the 0x00fa record from its geometry unit on; sec4: words of the section-4
+    record. Nodes are word offsets into road; in_dir and out_dir are 0 for travel in storage
+    order, 1 against it. Status 4 is no sign, 1 a bad node. It stops at the first entry that fits, and
+    reads a group's count from two bits and at most 50 list words, as the unit does."""
+    if road[out_node] & 0x1800 == 0x1800: return 1, None, None
+    y = road[out_node + 1]
+    if not y & 0x1000: return 4, None, None
+    L = road[out_node + 3 + (y >> 13 & 1)]
+    if sec4[L + 6] == 0xffff: return 4, None, None
+    hops, cur = 0, out_node
+    if in_node != out_node:
+        for hops in range(1, 17):
+            cur = road[cur + 2 + (road[cur + 1] >> 13 & 1)]
+            if cur in (in_node, 0xffff): break
+    xf = road[in_node] & 0x1800
+    if xf == 0x1800: return 1, None, None
+    side = 1 if xf == 0x0800 else 2 if xf == 0x1000 else 2 - in_dir
+    p = L + sec4[L + 6]
+    for _ in range(sec4[L + 7]):
+        fits = (sec4[p] >> 12 & 3) in (2 - (out_dir == 0), 3); count = sec4[p] & 3; p += 2
+        for _ in range(count):
+            n, size = min(sec4[p + 1] & 0xff, 50), min(sec4[p] & 0xff, 127)
+            q = p + (6 if sec4[p] & 0x2000 else 3)
+            p = q + n
+            if fits and size and sec4[q] >> 12 == hops and sec4[q] >> 10 & 3 == side:
+                t = sec4[6] + sec4[p]
+                raw = struct.pack('>%dH' % ((size + 1) // 2), *sec4[t:t + (size + 1) // 2])[:size]
+                return 0, raw[:-1] if size > 1 and raw.endswith(b'\0') else raw, sec4[q:q + n]
+            p += 1
+    return 0, None, None
 
 def key_base(plain):
     """Node keys and refs count record words from the geometry unit, 2 * w7 (22 in every record we write)."""
@@ -71,7 +108,7 @@ def ring_problems(strings, nodes, base, strict=True):
     return bad
 
 
-def check_pair(fa_plain, sec4_plain, sidecar_subs=None, strict=True):
+def check_pair(fa_plain, sec4_plain, sidecar_subs=None, strict=True, fmt=clarion_format.DEFAULT):
     """Problems in one parcel: the road record alone, then its section-4 record if any."""
     strings = fa_encode.link_strings(fa_plain)
     nodes = nodes_of(strings)
@@ -83,7 +120,8 @@ def check_pair(fa_plain, sec4_plain, sidecar_subs=None, strict=True):
     rec = sec4_write.decode(sec4_plain)
     w = struct.unpack('>%dH' % (len(sec4_plain) // 2), sec4_plain)
     if (w[0], w[1]) != struct.unpack_from('>HH', fa_plain, 0): bad.append('parcel codes differ')
-    if w[3] != (rec['toff'] if rec['toff'] != 0xffff else rec['nwords']) - 9: bad.append('w3 %d is not text offset - 9' % w[3])
+    if rec['toff'] != 0xffff and w[3] != rec['toff'] - 9: bad.append('w3 %d is not text offset - 9' % w[3])
+    if rec['toff'] == 0xffff and not 0 <= rec['nwords'] - 9 - w[3] < fmt.sec4_pad // 2: bad.append('w3 %d is not the record length - 9' % w[3])
     Ls = sec4_write.sub_offsets(rec['subs'])
     L = sec4_write.FIRST_L
     for n, s in enumerate(rec['subs']):
@@ -101,12 +139,41 @@ def check_pair(fa_plain, sec4_plain, sidecar_subs=None, strict=True):
         if nd['G'] != Ls[n]: bad.append('sub L=%d key -> w%d whose G is %s' % (Ls[n], off, nd['G']))
         signed[off] = Ls[n]
         J = strings[si]['pts'][k][1:3]
+        end = 1 if k == 0 else 2 if k == len(strings[si]['pts']) - 1 else None
         for g in s.get('groups', ()):
+            out_side = g['hdr'] >> 4 & 3
+            if out_side not in (1, 2) or end not in (None, out_side):
+                bad.append('sub L=%d group header %02x: the out link cannot leave on side %d' % (Ls[n], g['hdr'], out_side))
+            if strict and len(g['entries']) > sec4_write.MAX_ENTRIES:
+                bad.append('sub L=%d group of %d entries, the unit reads %d' % (Ls[n], len(g['entries']), sec4_write.MAX_ENTRIES))
             for e in g['entries']:
                 if e['dir'] & 0x0c00 not in (sec4_write.APPROACH_FWD, sec4_write.APPROACH_BWD):
                     bad.append('sub L=%d dir %04x has no approach bits' % (Ls[n], e['dir']))
-                if len(e['pairs']) != 1: continue   # a multi-hop approach may leave the parcel; we write one hop
+                # dir bits 15-12: ring steps from this node record to the in link's
+                cur = off
+                for _ in range(e['dir'] >> 12):
+                    key = strings[nodes[cur][0]]['pts'][nodes[cur][1]][5]['key'] if cur in nodes else 0xffff
+                    cur = key + base if key != 0xffff else None
+                    if cur == off: cur = None   # round the ring and back: the unit stops counting here
+                if cur not in nodes:
+                    bad.append('sub L=%d dir %04x: %d steps along the ring leave it' % (Ls[n], e['dir'], e['dir'] >> 12)); continue
+                ii, ki = nodes[cur]
+                in_end = sec4_write.APPROACH_BWD if ki == 0 else sec4_write.APPROACH_FWD if ki == len(strings[ii]['pts']) - 1 else None
+                if in_end not in (None, e['dir'] & 0x0c00):
+                    bad.append('sub L=%d dir %04x: the in link is on the other side of w%d' % (Ls[n], e['dir'], cur))
+                if strict:
+                    road = struct.unpack('>%dH' % ((len(fa_plain) - 2 * base) // 2), fa_plain[2 * base:])
+                    try:
+                        got = read_sign(road, w, cur - base, int(e['dir'] & 0x0c00 == sec4_write.APPROACH_BWD), off - base, out_side - 1)[1]
+                    except (IndexError, struct.error):
+                        got = None
+                    want = sec4_write.text_bytes(e['text'])
+                    if got != (want[:-1] if len(want) > 1 and want.endswith(b'\0') else want):
+                        bad.append('sub L=%d dir %04x: the reader returns %r' % (Ls[n], e['dir'], got and got[:24]))
+                if len(e['pairs']) != 1: continue   # a multi-hop approach may leave the parcel; we write one hop or none
                 _, ref = e['pairs'][0]
+                if nodes.get(ref + base, (None,))[0] != ii:
+                    bad.append('sub L=%d dir %04x: ref %04x is not on the in link of w%d' % (Ls[n], e['dir'], ref, cur))
                 roff = ref + base
                 if roff not in nodes: bad.append('sub L=%d ref %04x -> w%d is not a node record' % (Ls[n], ref, roff)); continue
                 ai, ka = nodes[roff]; a = strings[ai]
@@ -125,7 +192,7 @@ def check_pair(fa_plain, sec4_plain, sidecar_subs=None, strict=True):
     for off, G in g_nodes.items():
         if signed.get(off) != G: bad.append('node w%d G=%d names no sub-record with that key' % (off, G))
     if sidecar_subs is not None:
-        want = sec4_write.encode(dict(code=(w[0], w[1]), country=w[8], subs=sidecar_subs))
+        want = sec4_write.encode(dict(code=(w[0], w[1]), country=w[8], subs=sidecar_subs), fmt)
         if want != sec4_plain: bad.append('record differs from the sidecar')
     return bad
 
@@ -133,8 +200,9 @@ def check_pair(fa_plain, sec4_plain, sidecar_subs=None, strict=True):
 def check_tile(path, sidecar=None, verbose=False, strict=True):
     """(parcels checked, section-4 records, [problem strings]) over a whole tile."""
     signs = {}
+    with open(path, 'rb') as f: fmt = clarion_format.of_header(f.read(0x1000))
     if sidecar:
-        _, per = sec4_write.load_signs(sidecar)
+        _, per = sec4_write.load_signs(sidecar, fmt)
         signs = {(y * 32 + r, x * 32 + c): subs for (y, x), m in per.items() for (r, c), subs in m.items()}
     probs = []; n4 = 0; npar = 0
     with TileScan(path) as t:
@@ -152,14 +220,16 @@ def check_tile(path, sidecar=None, verbose=False, strict=True):
             if len(p) < 24 or struct.unpack_from('>H', p, 4)[0] != 9: continue
             s4[struct.unpack_from('>HH', p, 0)] = p
         for code, p in s4.items():
-            if code not in fa: probs.append('%04x %04x: section-4 record for a parcel with no 0x00fa record' % code)
+            # road_strip keeps a country-only record where the factory had one, roads or not
+            if code not in fa and any('groups' in s or 'ext' in s for s in sec4_write.decode(p)['subs']):
+                probs.append('%04x %04x: section-4 record for a parcel with no 0x00fa record' % code)
         for code, r in fa.items():
             npar += 1
             p4 = s4.get(code)
             if p4 is not None: n4 += 1
             row, col = decode_code(code)
             try:
-                bad = check_pair(r.plain(), p4, signs.get((row, col)) if signs else None, strict)
+                bad = check_pair(r.plain(), p4, signs.get((row, col)) if signs else None, strict, fmt)
             except (ValueError, IndexError, zlib.error) as e:
                 bad = ['not checked: %s' % e]
             probs += ['%04x %04x: %s' % (code + (b,)) for b in bad]

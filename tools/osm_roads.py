@@ -66,7 +66,8 @@ def keep(tags, hw=None):
     return None
 
 
-DEST = ('destination', 'destination:ref', 'destination:ref:to', 'destination:street', 'junction:ref')
+DEST = ('destination', 'destination:ref', 'destination:int_ref', 'destination:ref:to', 'destination:street',
+        'junction:ref')
 
 
 def dest_tags(t):

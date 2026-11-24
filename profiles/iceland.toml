@@ -83,6 +83,7 @@ landuse = "area"           # forest, parks and water from OSM, drawn under the r
 house = true               # building-scale map (HOUSE001)
 write = "lev,tiles,addr"   # what is written onto the card; the rest is only checked
 coarse_graph = true
+signposts = true           # direction signs at exits, from the OSM destination tags
 cameras = true             # speed cameras from the OSM extract; false leaves them off the card
 # every drivable public road of each area's relations is built; the areas are the [areas] tables
 cards_log = "CARDS.md"

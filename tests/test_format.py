@@ -183,7 +183,7 @@ class TestRoadStrip(unittest.TestCase):
         t = clarion_tile.read_tile(d)
         y, x = 0x68, 0xffb8
         D = sec4_write.make_dir(y, x, {}, 0, fmt=QY7)
-        sign = [dict(key=7, groups=[dict(hdr=sec4_write.GROUP_HDR, entries=[
+        sign = [dict(key=7, groups=[dict(hdr=0x14, entries=[
             dict(dir=0x2800, pairs=[(sec4_write.FLAG, 3)], text=b'0=OULU')])])]
         code = sec4_write.parcel_code(y * 32 + 5, 952 * 32 + 9)
         long = sec4_write.encode(dict(code=code, country=246, subs=sign))

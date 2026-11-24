@@ -25,7 +25,7 @@ sides get it from.
 Only our own tiles. Do not point this at a factory tile: it calls clarion_tile.read_tile,
 which is banned there.
 """
-import json, os, struct, sys
+import json, os, re, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_format
 import clarion_tile
@@ -43,11 +43,25 @@ TEMPLATE = bytes.fromhex(
 DIR_KIND, DIR_TYPE, SLOTS, PAIRS = 0x1046, 0x93, 32, 32
 ABSENT = struct.pack('>II', 0x7fffffff, 0x7fffffff)   # factory fill, not ffffffff
 FIRST_L = 11          # the first sub-record's link word
-GROUP_HDR = 0x14      # group header high byte: one of 14 near-equal values on B48R060R (1,669-2,122 each); meaning unsettled
-FLAG = 0x0140         # the (flag, ref) flag of a one-link approach: 6,692 of 6,692 single-pair entries
-APPROACH_FWD = 0x0800  # dir bits 11-10: the approach travels the link string in storage order (ref before the node)
-APPROACH_BWD = 0x0400  # against storage order (ref after the node); 13,284 of 13,286 factory entries fit
-EXIT_CODES = (0x2000, 0x1000, 0x3000, 0x4000, 0x5000)   # bits 14-12: one per exit of an approach, order not reproduced
+FLAG = 0x0140         # the (flag, ref) flag of a one-link approach: last pair, ref is a node
+APPROACH_FWD = 0x0800  # dir bits 11-10, the side of the in link: its far node is before the junction in storage order
+APPROACH_BWD = 0x0400  # the far node is after the junction; 96,617 of 96,617 entries on B48R060R
+MAX_ENTRIES = 3       # the unit reads a group's entry count from two bits
+MAX_TEXT = 127        # bytes of one sign text the unit copies
+MAX_NAMES = 5         # names of one field the unit can address
+
+
+def group_hdr(side, heading):
+    """High byte of a group header. side: 1 when the out link runs on to later points of its
+    string, 2 to earlier ones. heading: the out link's compass sixteenth, 0 east, counter-clockwise."""
+    return side << 4 | heading & 15
+
+
+def dir_word(hops, side):
+    """An entry's dir word. hops: steps along the identical-node keys from the out link's node
+    record to the in link's (the unit counts them, Navi.exe 0x53a63c). side: APPROACH_FWD or _BWD."""
+    assert 0 <= hops < 16
+    return hops << 12 | side
 
 
 def parcel_code(row, col):
@@ -78,22 +92,25 @@ def sub_offsets(subs):
     return out
 
 
-def encode(rec):
+def encode(rec, fmt=clarion_format.DEFAULT):
     """Record bytes from a decoded or prepared record: dict(code, country, subs, ext=[words]).
 
     A sub-record is dict(key, groups=[dict(hdr, entries=[dict(dir, pairs=[(flag, ref)], text,
     attr_hi=0x4000)])]) for a signpost, dict(key, ext=E) for the extended type, or dict(key)
     for the empty type; a signpost sub-record with ext=E too has E after its key (190 of
     30,943 on B48R060R). rec['ext'] holds the raw extended records between the chain and the
-    text block, addressed by the E words. Texts are shared by value, in first-appearance order."""
+    text block, addressed by the E words. Texts are shared by value, in the format's order."""
     subs = rec.get('subs') or [dict(key=0)]
     Ls = sub_offsets(subs)
-    texts = {}; block = b''
+    order = []
     for s in subs:
         for g in s.get('groups', ()):
             for e in g['entries']:
                 b = text_bytes(e['text'])
-                if b not in texts: texts[b] = len(block) // 2; block += b
+                if b not in order: order.append(b)
+    if fmt.sign_sorted: order.sort()
+    texts = {}; block = b''
+    for b in order: texts[b] = len(block) // 2; block += b
     body = []
     for n, s in enumerate(subs):
         nxt = Ls[n + 1] if n + 1 < len(subs) else 0xffff
@@ -101,7 +118,7 @@ def encode(rec):
         if 'groups' in s:
             w += [0xffff, 0, 0xffff, 0, 16, len(s['groups']), 0xffff, 0, 0xffff, 0, 0x4000 if 'ext' in s else 0, 0, 0, 0]
             for g in s['groups']:
-                w += [(g.get('hdr', GROUP_HDR) << 8) | len(g['entries']), 0]
+                w += [(g['hdr'] << 8) | len(g['entries']), 0]
                 for e in g['entries']:
                     b = text_bytes(e['text'])
                     w += [e.get('attr_hi', 0x4000) | len(b), 1 + 2 * len(e['pairs']), 0, e['dir']]
@@ -119,7 +136,8 @@ def encode(rec):
     toff = FIRST_L + len(body)
     hdr = [rec['code'][0], rec['code'][1], 0x0009, toff - 9, 0xffff, 0,
            toff if block else 0xffff, len(block) // 2, rec['country'], 0, 0]
-    return struct.pack('>%dH' % (11 + len(body)), *hdr, *body) + block
+    out = struct.pack('>%dH' % (11 + len(body)), *hdr, *body) + block
+    return out + bytes(-len(out) % fmt.sec4_pad)
 
 
 def decode(plain):
@@ -154,33 +172,44 @@ def decode(plain):
         if nxt == 0xffff: break
         L = nxt
     end = L + size
-    ext_end = toff if toff != 0xffff else len(w)
+    ext_end = toff if toff != 0xffff else w[3] + 9   # not len(w): a QY7 record is padded
     return dict(code=(w[0], w[1]), country=w[8], subs=subs, ext=list(w[end:ext_end]), toff=toff, nwords=len(w))
 
 
-def sign_text(dest, upper=False):
-    """KIWI name syntax from OSM destination tags: `0=PLACE\\x1fPLACE;2=REF;4=EXIT`, at most
-    six names per type, or None when the tags name nothing. destination:ref:to, the road
-    the exit leads to, goes in parentheses as the factory writes a via motorway."""
+def _refs(values):
+    """Road numbers as the factory writes them: E 75 as E75, bare numbers before E-roads
+    (2=4:E75 on 1,174 Finnish signs against 93 the other way)."""
+    out = [re.sub(r'^E ?(?=\d)', 'E', v) for v in values]
+    return [v for v in out if not re.match(r'E\d', v)] + [v for v in out if re.match(r'E\d', v)]
+
+
+def sign_text(dest, upper=False, fmt=clarion_format.DEFAULT):
+    """KIWI name syntax from OSM destination tags: `0=PLACE\\x1fPLACE;2=REF;4=EXIT`, or None
+    when the tags name nothing. destination:ref:to, the road the exit leads to, goes in
+    parentheses as the factory writes a via motorway. Names are dropped from the end until
+    the text fits what the unit copies."""
     def names(*keys):
         out = []
         for k in keys:
             for v in (dest.get(k) or '').split(';'):
-                v = v.strip()
+                v = re.sub(r'[:=\x1f\t]', ' ', v).strip()
                 if v and v not in out: out.append(v)
-        return out[:6]
-    places = names('destination', 'destination:street')
-    refs = names('destination:ref') + ['(%s)' % r for r in names('destination:ref:to')]
-    exits = names('junction:ref')
-    parts = [(0, places), (2, refs[:6]), (4, exits)]
-    text = ';'.join('%d=%s' % (t, '\x1f'.join(v)) for t, v in parts if v)
-    if not text: return None
-    return text.upper() if upper else text
+        return out
+    places = names('destination', 'destination:street')[:MAX_NAMES]
+    refs = (_refs(names('destination:ref', 'destination:int_ref')) + ['(%s)' % r for r in names('destination:ref:to')])[:MAX_NAMES]
+    # the unit reads digits and one letter (Navi.exe 0x5e09ac)
+    exits = [v for v in names('junction:ref') if re.fullmatch(r'\d+(?:[ -]?[A-Za-z])?', v)][:1]
+    while True:
+        text = ';'.join('%d=%s' % (t, fmt.sign_sep.join(v)) for t, v in ((0, places), (2, refs), (4, exits)) if v)
+        if not text: return None
+        if upper: text = text.upper()
+        if len(text_bytes(fmt.text(text))) <= MAX_TEXT: return text
+        (places if len(places) > 1 else refs if len(refs) > 1 else places or refs or exits).pop()
 
 
 def record(row, col, country, subs=None, fmt=clarion_format.DEFAULT):
     """(plain, compressed) for one parcel; without subs the 56-byte country-only form."""
-    p = encode(dict(code=parcel_code(row, col), country=country, subs=subs))
+    p = encode(dict(code=parcel_code(row, col), country=country, subs=subs), fmt)
     return p, fmt.deflate(p)
 
 
@@ -332,6 +361,8 @@ def main(argv):
         if side.get('country') not in (None, country):
             raise SystemExit('sidecar country %s, tile country %d' % (side.get('country'), country))
         nsigns = sum(len(s) for m in signs.values() for s in m.values())
+        # the sidecar names a mesh by its own x; a QY7 directory stores it less x_base
+        signs = {(y, (x - fmt.x_base) & 0xffff): v for (y, x), v in signs.items()}
     rows = road_parcels(t)
     if only is not None:
         rows = {m: v for m, v in rows.items() if m in only}

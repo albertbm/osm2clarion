@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tools'))
-import clarion_profile, fa_encode, sec4_write, sec4_check, rd_build, osm_roads
+import clarion_format, clarion_profile, fa_encode, sec4_write, sec4_check, rd_build, osm_roads
 
 TILE_ENV = 'OSM2CLARION_FACTORY_TILE'
 
@@ -70,13 +70,50 @@ class TestRecordLayout(unittest.TestCase):
                          '0=HVALFJÖRÐUR\x1fAKUREYRI\x1fAKRANES;2=47')
         self.assertEqual(f({'destination:ref': '1', 'destination:ref:to': '54'}), '2=1\x1f(54)')
         self.assertEqual(f({'junction:ref': '23', 'destination': 'Vík'}), '0=Vík;4=23')
-        self.assertEqual(f({'destination': 'a;b;c;d;e;f;g;h'}), '0=a\x1fb\x1fc\x1fd\x1fe\x1ff', 'six names at most')
+        self.assertEqual(f({'destination': 'a;b;c;d;e;f;g;h'}), '0=a\x1fb\x1fc\x1fd\x1fe', 'the unit addresses five names')
         self.assertIsNone(f({'destination': ' ; '}))
+
+    def test_sign_text_road_numbers(self):
+        f = sec4_write.sign_text
+        self.assertEqual(f({'destination:ref': 'E 75;4'}), '2=4\x1fE75', 'the bare number first, as on the factory card')
+        self.assertEqual(f({'destination:ref': '4', 'destination:int_ref': 'E 75'}), '2=4\x1fE75')
+        self.assertEqual(f({'destination:ref': '4;E75'}, fmt=clarion_format.X08_02), '2=4:E75')
+        self.assertEqual(f({'destination': 'Tampere: keskusta'}, fmt=clarion_format.X08_02), '0=Tampere  keskusta')
+
+    def test_sign_text_exit_number_is_one_the_unit_reads(self):
+        f = sec4_write.sign_text
+        self.assertEqual(f({'junction:ref': '23 A', 'destination': 'x'}), '0=x;4=23 A')
+        self.assertEqual(f({'junction:ref': '23;24', 'destination': 'x'}), '0=x;4=23')
+        self.assertEqual(f({'junction:ref': 'A23', 'destination': 'x'}), '0=x')
+
+    def test_sign_text_fits_what_the_unit_copies(self):
+        t = sec4_write.sign_text({'destination': ';'.join(['Kirkkonummi keskusta'] * 3 + ['Hanko', 'Karjaa', 'Lohja'][:2]),
+                                  'destination:ref': '51;E18;50;45;3'})
+        self.assertLessEqual(len(sec4_write.text_bytes(t.encode())), sec4_write.MAX_TEXT)
+        long = sec4_write.sign_text({'destination': ';'.join('Paikkakunta numero %d on pitkä' % i for i in range(5)), 'destination:ref': '4'})
+        self.assertLessEqual(len(sec4_write.text_bytes(long.encode())), sec4_write.MAX_TEXT)
+        self.assertTrue(long.endswith(';2=4'), 'names go before the road number does')
+
+    def test_qy7_record_sorts_its_texts_and_pads(self):
+        e = lambda t: dict(dir=0x1800, pairs=[], text=t)
+        subs = [dict(key=10, groups=[dict(hdr=0x14, entries=[e(b'2=78')])]),
+                dict(key=20, groups=[dict(hdr=0x24, entries=[e(b'0=SIIKAK\xc4M\xc4\x00')])])]
+        plain = sec4_write.encode(dict(code=(1, 2), country=246, subs=subs), clarion_format.X08_02)
+        w = words(plain)
+        self.assertEqual(len(plain) % 4, 0)
+        self.assertEqual(plain[2 * w[6]:2 * (w[6] + w[7])], b'0=SIIKAK\xc4M\xc4\x002=78')
+        self.assertEqual(w[11 + 19], 1, 'an entry without an approach list is one word long')
+        d = sec4_write.decode(plain)
+        self.assertEqual(sec4_write.encode(d, clarion_format.X08_02), plain)
+        # a record without text is padded too, and decodes without taking the pad for data
+        bare = sec4_write.encode(dict(code=(1, 2), country=246, subs=[dict(key=5, ext=31)], ext=[0, 0, 7]), clarion_format.X08_02)
+        self.assertEqual(len(bare) % 4, 0)
+        self.assertEqual(sec4_write.encode(sec4_write.decode(bare), clarion_format.X08_02), bare)
 
     def test_load_signs_drops_a_null_text_entry(self):
         # an older sidecar can still hold a blank sign written before rd_build skipped them
         side = dict(cell='x', country=352, parcels=[dict(y=0, x=0, row=0, col=0, subs=[
-            dict(key=1, groups=[dict(hdr=sec4_write.GROUP_HDR,
+            dict(key=1, groups=[dict(hdr=0x14,
                                       entries=[dict(dir=0x2800, pairs=[[0x0140, 5]], text=None)])])])])
         with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
             json.dump(side, f); path = f.name
@@ -390,9 +427,9 @@ class TestParcelInvariants(unittest.TestCase):
         dirs = [[L[k][10] for k in g] for g in groups]
         gs = {}
         for s in found: gs.setdefault(s['exit'][0], {})[s['exit'][1]] = 0
-        fa_encode.build_record(1, 96, 898, 7, 9, nodes, chains, hws=hws, styles=styles, country=352, dirs=dirs, gs=gs)
+        fa0, _ = fa_encode.build_record(1, 96, 898, 7, 9, nodes, chains, hws=hws, styles=styles, country=352, dirs=dirs, gs=gs)
         occ = fa_encode.occurrence_words(fa_encode.build_record.last_index)
-        subs = rd_build.signpost_subs(found, occ)
+        subs = rd_build.signpost_subs(found, occ, rd_build.ring_hops(fa0))
         for s, Lw in zip(subs, sec4_write.sub_offsets(subs)):
             for i, o in gs.items():
                 for n in o:
@@ -409,11 +446,19 @@ class TestParcelInvariants(unittest.TestCase):
         self.assertEqual(s['bits'], sec4_write.APPROACH_FWD, 'the road link runs west to east into the junction')
         self.assertEqual(len(subs), 1)
         e = subs[0]['groups'][0]['entries'][0]
-        self.assertEqual(e['dir'], 0x2800)
+        self.assertEqual(subs[0]['groups'][0]['hdr'], 0x11, 'the ramp leaves forward in storage order, heading east-north-east')
+        self.assertEqual(e['dir'] & 0x0fff, 0x0800)
         self.assertEqual(e['pairs'][0][0], 0x0140)
         S = fa_encode.link_strings(fa)
         nodes = sec4_check.nodes_of(S)
         J = nodes[subs[0]['key'] + 22]; R = nodes[e['pairs'][0][1] + 22]
+        # dir counts the ring steps from the ramp's node record to the road's
+        cur = subs[0]['key'] + 22
+        for _ in range(e['dir'] >> 12): cur = S[nodes[cur][0]]['pts'][nodes[cur][1]][5]['key'] + 22
+        self.assertEqual(nodes[cur][0], R[0], 'the steps end on the approach road\'s own record of the junction')
+        road = struct.unpack('>%dH' % (len(fa) // 2 - 22), fa[44:]); rec = struct.unpack('>%dH' % (len(s4) // 2), s4)
+        self.assertEqual(sec4_check.read_sign(road, rec, cur - 22, 0, subs[0]['key'], 0)[:2], (0, b'0=AKRANES;2=47'))
+        self.assertEqual(sec4_check.read_sign(road, rec, cur - 22, 1, subs[0]['key'], 0)[1], None, 'not from the east')
         self.assertEqual(S[J[0]]['pts'][J[1]][1:3], (1000, 1000), 'the key names the junction')
         self.assertEqual(S[R[0]]['pts'][R[1]][1:3], (100, 1000), 'the ref names the far end of the approach link')
         self.assertEqual(S[J[0]]['pts'][J[1]][5]['G'], 11)
@@ -434,6 +479,26 @@ class TestParcelInvariants(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]['exit'], (1, 0), 'signed where the ramp leaves Grove')
         self.assertEqual(found[0]['approach'], (0, 0), 'the approach is Grove, not the ramp\'s own destination road')
+
+    def test_a_wrong_dir_or_header_is_caught(self):
+        _, subs, fa, _ = self.build({20: {'destination': 'Akranes'}})
+        code = struct.unpack_from('>HH', fa, 0)
+        e = subs[0]['groups'][0]['entries'][0]
+        for change in (dict(dir=e['dir'] ^ 0x1000), dict(dir=e['dir'] ^ 0x0c00)):
+            bad = [dict(key=subs[0]['key'], groups=[dict(hdr=0x11, entries=[dict(e, **change)])])]
+            self.assertTrue(sec4_check.check_pair(fa, sec4_write.encode(dict(code=code, country=352, subs=bad))), change)
+        bad = [dict(key=subs[0]['key'], groups=[dict(hdr=0x21, entries=[e])])]
+        probs = sec4_check.check_pair(fa, sec4_write.encode(dict(code=code, country=352, subs=bad)))
+        self.assertTrue(any('cannot leave on side' in p for p in probs), probs)
+
+    def test_a_second_sign_for_one_in_link_is_dropped(self):
+        nodes, idx, L, groups, chains = self.parcel()
+        found = rd_build.find_signposts(L, nodes, idx, groups, {20: {'destination': 'Akranes'}}, upper=True)
+        rd_build.signpost_subs.dropped.clear()
+        subs = rd_build.signpost_subs(found + [dict(found[0], text='0=BORGARNES')], {i: list(range(0, 400, 20)) for i in range(3)},
+                                      lambda a, b: 1)
+        self.assertEqual(len(subs[0]['groups'][0]['entries']), 1)
+        self.assertEqual(rd_build.signpost_subs.dropped['second sign for one in link'], 1)
 
     def test_rings_survive_the_g_words(self):
         _, _, fa, _ = self.build({20: {'destination': 'Akranes'}})

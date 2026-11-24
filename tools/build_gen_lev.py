@@ -122,7 +122,7 @@ def extract(img, path, dest):
     raise SystemExit('%s not on %s' % (path, img))
 
 
-def road_steps(B, also, to=None, by=None, area=None, coarse_graph=False):
+def road_steps(B, also, to=None, by=None, area=None, coarse_graph=False, signposts=False):
     """Ways, then rd_build into step 1's tiles, then section 4: the card's tiles."""
     t = OSM; R = os.path.join(B, 'rd')
     turns_all = osm_paths(B)['turns']
@@ -142,9 +142,13 @@ def road_steps(B, also, to=None, by=None, area=None, coarse_graph=False):
         cmds.append([sys.executable, t + '/rd_build.py', '--profile', PROFILE, '--simplify', '2',
                      '--upper-names'] + (['--coarse-words'] if area and coarse_graph else [])   # lev fills them
                     + ['--turn-restrictions', turns, B + '/tiles/%s.DAT' % c, dest, c, roads,
-                       '--shape-index', R + '/%s.shapes.json' % c])
+                       '--shape-index', R + '/%s.shapes.json' % c]
+                    + (['--signposts', R + '/%s.signs.json' % c] if signposts and c in sec4 else []))
         if c in sec4:
-            cmds.append([sys.executable, t + '/sec4_write.py', dest, R + '/%s.DAT' % c, '--country', '352'])
+            cmds.append([sys.executable, t + '/sec4_write.py', dest, R + '/%s.DAT' % c, '--country', '352']
+                        + (['--signposts', R + '/%s.signs.json' % c] if signposts else []))
+            if signposts:
+                cmds.append([sys.executable, t + '/sec4_check.py', R + '/%s.DAT' % c, '--sidecar', R + '/%s.signs.json' % c])
             cmds.append([sys.executable, t + '/shape_index.py', 'verify', R + '/%s.shapes.json' % c, R + '/%s.DAT' % c])
     return [
         dict(name='roads', cwd=OSM_ROOT, cmds=[sel + (['--also', also] if also else []) + (['--to', to] if to else [])
@@ -154,7 +158,7 @@ def road_steps(B, also, to=None, by=None, area=None, coarse_graph=False):
         dict(name='rd', cwd=OSM_ROOT, cmds=cmds,
              inputs=[roads, turns, PROFILE] + [B + '/tiles/%s.DAT' % c for c in CELLS],
              tools=[t + '/rd_build.py', t + '/rd_encode.py', t + '/fa_encode.py', t + '/shape_index.py',
-                    t + '/clarion_tile.py', t + '/clarion_bg.py', t + '/sec4_write.py'],
+                    t + '/clarion_tile.py', t + '/clarion_bg.py', t + '/sec4_write.py', t + '/sec4_check.py'],
              products=[R + '/%s.shapes.json' % c for c in CELLS],
              outputs={'MAPAL001/%s.DAT' % c: ('file', R + '/%s.DAT' % c) for c in CELLS}),
     ]
@@ -265,7 +269,7 @@ def icode_step(B, icode_base):
 
 
 def steps(B, coast, icode_base, roads=False, also=None, to=None, by=None, area=None, landuse=None, kinds=None,
-          buildings=None, house=False, coarse_graph=False, city_buffer=HOUSE_CITY_BUFFER,
+          buildings=None, house=False, coarse_graph=False, signposts=False, city_buffer=HOUSE_CITY_BUFFER,
           landuse_buffer=HOUSE_LANDUSE_BUFFER):
     t = OSM
     lu = B + '/landuse/landuse.json'
@@ -288,7 +292,7 @@ def steps(B, coast, icode_base, roads=False, also=None, to=None, by=None, area=N
                     t + '/clarion_tile.py'],
              products=[p for _, p in tiles_out.values()] if roads else [],
              outputs={} if roads else tiles_out),
-    ] + (road_steps(B, also, to, by, area, coarse_graph) if roads else []) + \
+    ] + (road_steps(B, also, to, by, area, coarse_graph, signposts) if roads else []) + \
         (house_step(B, landuse, coast, city_buffer, landuse_buffer) if house else []) + [
         dict(name='lev', cwd=OSM_ROOT,
              cmd=[sys.executable, t + '/lev_build.py', '--profile', PROFILE, '--coastline', coast]
@@ -733,7 +737,7 @@ def main(argv):
         run_steps(pre[-1:], B, reuse)
     S = steps(B, coast or osm_paths(B)['coast'], icode_base, roads='--roads' in argv or bool(area), also=also,
               to=to, by=by, area=area, landuse=landuse, kinds=opt('--landuse-kinds'), buildings=opt('--buildings'),
-              house='--house' in argv, coarse_graph='--coarse-graph' in argv,
+              house='--house' in argv, coarse_graph='--coarse-graph' in argv, signposts='--signposts' in argv,
               city_buffer=city_buffer, landuse_buffer=landuse_buffer)
     if '--house' in argv:
         groups.append('house')
