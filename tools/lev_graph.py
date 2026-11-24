@@ -260,6 +260,14 @@ def next_ref(child, level, own, gid, next_gid, first_pc):
     return child_word(level, first_pc), min(copies)
 
 
+def length_top(level, up):
+    """Bits 14-15 of a coarse link's length word, the road's rank: 0 where level 5 has the
+    link, 1 on a level-4 link that level 5 has not. The unit weights a link's cost by it
+    (Navi.exe 0x32cf94). Factory level 4: 719,740 link ends carry 1 against 721,376 with no
+    level above on QY7; every level-5 end carries 0."""
+    return 1 if level == 4 and 5 not in up else 0
+
+
 def encode_level(child, records, level, origin, country, occurrences, hierarchy=None):
     """Encode prepared records after the next level's hierarchy membership is known."""
     hierarchy = hierarchy or set()
@@ -283,7 +291,8 @@ def encode_level(child, records, level, origin, country, occurrences, hierarchy=
         a, _ = rd_encode.build_record_edges(level, origin[0], origin[1], parent[0], parent[1],
                                             nodes, links, edges, compress=False, class_codes=classes,
                                             speeds=speeds, country=country, dirs=dirs, ids=ids,
-                                            node_flags=flags, link_w4=w4)
+                                            node_flags=flags, link_w4=w4,
+                                            tops=[length_top(level, l['up']) for l in R['links']])
         refs = R['refs']
         adjacency = [[] for _ in nodes]
         for l in R['links']:

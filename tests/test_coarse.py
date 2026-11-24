@@ -440,3 +440,18 @@ class TestNoLiftedStubs(unittest.TestCase):
         ways = self.roads(0.002)[:3] + [self.way(4, None, [(1, 60.002), (1, 60.1)], 'ferry'),
                                          self.way(5, None, [(1, 60.1), (1, 60.2)], 'residential')]
         self.assertEqual(fa_encode.stubs(ways[:4], ways), set())
+
+
+class TestCoarseRank(unittest.TestCase):
+    def test_a_level_4_link_off_level_5_ranks_one(self):
+        # factory QY7: 719,740 level-4 ends carry 1 against 721,376 with no level above; level 5 all 0
+        import lev_graph
+        self.assertEqual(lev_graph.length_top(4, frozenset({4})), 1)
+        self.assertEqual(lev_graph.length_top(4, frozenset({4, 5})), 0)
+        self.assertEqual(lev_graph.length_top(5, frozenset({4, 5})), 0)
+
+    def test_the_rank_reaches_the_length_word(self):
+        import rd_encode
+        a, b = rd_encode.cost_words(1500, 80, reserved=False, length_top=1)
+        self.assertEqual((b >> 14, a >> 15), (1, 0))
+        self.assertEqual(rd_encode.unscaled(b & 0x3fff), rd_encode.unscaled(rd_encode.cost_words(1500, 80, False)[1]))
