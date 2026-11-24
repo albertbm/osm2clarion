@@ -306,9 +306,9 @@ def encode_level(child, records, level, origin, country, occurrences, hierarchy=
 def link_shapes(level, records, origin, upper=None):
     """{parcel: [(class, route number, points, link id, level-5 link id, direction, ring)]}, one
     item per graph link, for lev_roads.graph_build. The unit draws a route link from the
-    section-1 shape that carries its class and id (Navi.exe 0x516604), so each link gets a
-    shape of its own, from its first node to the node whose entry carries the drawn-end
-    flag. A link has LINK_MAXPTS points at most; a longer run is simplified harder. upper is
+    section-1 shape that carries its class and id (Navi.exe 0x516604), so each link gets its
+    own points, from its first node to the node whose entry carries the drawn-end flag;
+    lev_roads.put chains them into shapes. A link has LINK_MAXPTS points at most; a longer run is simplified harder. upper is
     build()'s {level-2 link: {level: id}}, from which a level-4 shape names its level-5 link."""
     import lev_roads
     out = {}

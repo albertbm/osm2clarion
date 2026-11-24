@@ -150,6 +150,25 @@ class TestCoarseShapes(unittest.TestCase):
         runs = lev_roads.chains([a, b, c])
         self.assertEqual(sorted(len(r['nodes']) for r in runs), [2, 3])
 
+    def test_link_runs_chain_graph_links(self):
+        def it(lid, pts, cls=4, ref='41', up=None, way=0): return (cls, ref, pts, lid, up, way, False)
+        items = [it(2, [(5, 0), (9, 0)]), it(1, [(0, 0), (5, 0)]), it(3, [(9, 0), (9, 5)]),
+                 it(4, [(5, 0), (5, 5)], ref='42'),            # another route at the junction
+                 it(5, [(9, 5), (9, 9)], up=7),                # another level-5 link
+                 it(6, [(9, 9), (9, 1)], way=1)]               # one-way
+        runs = [[r[3] for r in run] for run in lev_roads.link_runs(items)]
+        self.assertEqual(sorted(runs), [[1, 2, 3], [4], [5], [6]])
+
+    def test_link_runs_take_the_next_id_at_a_fork(self):
+        items = [(4, '41', [(0, 0), (5, 0)], 1, None, 0, False), (4, '41', [(5, 0), (5, 9)], 3, None, 0, False),
+                 (4, '41', [(5, 0), (9, 0)], 2, None, 0, False)]
+        self.assertEqual([[r[3] for r in run] for run in lev_roads.link_runs(items)], [[1, 2], [3]])
+
+    def test_one_shape_for_a_run(self):
+        w = lev_roads.shape(4, 4, [[(0, 0), (5, 0)], [(9, 0)], [(9, 5)]], ids=[1, 2, 3])
+        s = lev_roads.decode(w, 4)
+        self.assertEqual([lid for lid, _ in s['links']], [1, 2, 3])
+
 
 class TestLevel2Chains(unittest.TestCase):
     NODES = [(100, 100), (300, 120), (500, 300)]

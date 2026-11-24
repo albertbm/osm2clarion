@@ -544,6 +544,45 @@ def kept_names(plain, country):
     return base, (seen.most_common(1)[0][0] if seen else (0, 0, 0))
 
 
+RUN_LINKS, RUN_WORDS = 100, 4000   # factory longest: 75 (QY7) and 102 (QY8) links at level 4
+
+
+def link_runs(items):
+    """Graph links chained into shapes as the factory chains them: a run goes on, through
+    junctions too, while the next link starts where the last ended under the same class,
+    route number, level-5 link, one-way sense and ring flag. Factory level 4 has 2.07 (QY7)
+    and 2.17 (QY8) links a shape, one header for all and the same y bits at 99% of joints.
+    Of two ways on, the next link id first (the factory steps by 1 at 98% and 100% of
+    joints), then the straighter. Items without a link id stay alone."""
+    def key(it): return it[0], it[1], it[4], it[5], bool(it[6])
+    starts, ends = collections.defaultdict(list), collections.defaultdict(set)
+    for i, it in enumerate(items):
+        if it[3] is not None:
+            starts[(key(it), it[2][0])].append(i); ends[(key(it), it[2][-1])].add(i)
+    ins = {i for i, it in enumerate(items) if it[3] is not None and ends.get((key(it), it[2][0]), set()) - {i}}
+
+    def turn(a, b):
+        (x0, y0), (x1, y1) = a[2][-2], a[2][-1]; (x2, y2) = b[2][1]
+        return abs(math.remainder(math.atan2(y2 - y1, x2 - x1) - math.atan2(y1 - y0, x1 - x0), math.tau))
+    used = set(); out = []
+    # runs open where nothing leads in, then whatever is left (rings, loops)
+    for i in sorted(range(len(items)), key=lambda i: (i in ins, i)):
+        if i in used: continue
+        used.add(i); run = [items[i]]
+        if items[i][3] is not None:
+            words = 10 + 2 * len(items[i][2])
+            while len(run) < RUN_LINKS:
+                last = run[-1]
+                nxt = [j for j in starts.get((key(last), last[2][-1]), ()) if j not in used]
+                if not nxt: break
+                j = min(nxt, key=lambda j: (items[j][3] != last[3] + 1, turn(last, items[j])))
+                words += 1 + 2 * (len(items[j][2]) - 1)
+                if words > RUN_WORDS: break
+                used.add(j); run.append(items[j])
+        out.append(run)
+    return out
+
+
 def put(D, level, row, col, items, country, keep):
     """Write one parcel's road shapes and route labels. items are (class, ref, points, link
     id, level-5 link id, direction, ring), link id and level-5 link id None for a shape no
@@ -557,8 +596,13 @@ def put(D, level, row, col, items, country, keep):
     labels = list(dict.fromkeys('2=' + it[1] for it in items if it[1]))
     base, area = kept_names(bg['plain'], country) if keep else ((b'', 0), None)
     _, offs = fa_encode.names_section(labels, [], base)
-    shapes = by_layer([shape(level, cls, [piece], offs['2=' + ref] if ref else 0xffff, [lid] if lid else None, up, way, bool(ring))
-                       for cls, ref, piece, lid, up, way, ring in items], level != 3)
+    shapes = []
+    for run in link_runs(items) if level != 3 else [[it] for it in items]:
+        cls, ref, _, lid, up, way, ring = run[0]
+        pieces = [run[0][2]] + [it[2][1:] for it in run[1:]]
+        shapes.append(shape(level, cls, pieces, offs['2=' + ref] if ref else 0xffff,
+                            [it[3] for it in run] if lid else None, up, way, bool(ring)))
+    shapes = by_layer(shapes, level != 3)
     subs = [fa_encode.item_words(sh, 2, sh[4], country, area) for sh in shapes]
     section, _ = fa_encode.names_section(labels, None if keep and level == 5 else subs, base)
     plain = rd_build.replace_names(bg['plain'], section) if keep else rd_build.merge_names(bg['plain'], section)
@@ -609,7 +653,7 @@ def build(levels, ways, origin, country, keep=False, only=(3, 4, 5)):
 
 def graph_build(levels, links, country, keep=False):
     """Levels 4 and 5 from the coarse graph: links is {level: {(row, col): [(class, ref,
-    points, link id, level-5 link id, direction, ring)]}} from lev_graph.link_shapes, one shape for
+    points, link id, level-5 link id, direction, ring)]}} from lev_graph.link_shapes, one item for
     each graph link, between its two nodes and under its class and id. Returns {level:
     (records, shapes, points, labels, links left without a shape)}."""
     stats = {}
