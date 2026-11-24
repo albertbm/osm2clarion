@@ -451,7 +451,7 @@ def link_groups(links, chain=True, upper=None):
     for k, l in enumerate(links):
         n = len(l[8]) + 1
         same = (upper is None or upper[k - 1] == upper[k]) and (not k or link_code(links[k - 1]) == link_code(l))
-        if chain and groups and links[k - 1][9] == l[9] and same and npts + n <= MAX_POINTS:
+        if chain and groups and links[k - 1][9] == l[9] and links[k - 1][1] == l[0] and same and npts + n <= MAX_POINTS:
             groups[-1].append(k); npts += n
         else:
             groups.append([k]); npts = n + 1
