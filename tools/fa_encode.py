@@ -170,6 +170,11 @@ OFF5 = frozenset()     # pick_level5 sets it: ways of a level-5 route left on le
 # is one piece but for a few islands: 36,320 of 36,432 nodes on QY7, 82,360 of 82,538 on QY8.
 LEVEL5_PART = 0.05     # a separate part stays on level 5 from this share of its km
 OFF4 = frozenset()     # pick_level5 sets it: numbered ways left off the coarse levels
+# A numbered secondary road (class 5) is a level-2 road: on the factory tiles 0.1 to 2.2% of
+# class-5 link ends have a level above in Finland and Britain, 10 and 24% on two Norwegian
+# tiles, where class 3 has 91% and up. A profile lifts them all, or names the routes that go up.
+LIFT_SECONDARY = False
+LIFT_ROUTES = frozenset()
 # A lifted road that stops where the road itself goes on is a dead end only the coarse graph
 # has. Factory level 4: 2 of 640 lifted dead ends on QY7 are at a place the level-2 road goes on,
 # and 0.03% (QY7) and 0.4% (QY8) of nodes have one link. A short one is taken off; a long one
@@ -178,7 +183,7 @@ STUB_KM = 1.0
 
 def coarse_levels(hw, ref=None, junction=None, wid=None):
     """The coarse levels that carry a level-2 link of this way, highest first. Class 6, a
-    main street with no number, stays off. An unnumbered motorway, trunk or primary way goes
+    main street with no number, stays off, and so does class 5 unless the profile lifts it. An unnumbered motorway, trunk or primary way goes
     in where it joins numbered roads (PIECES); ferries go in as the factory's do."""
     cls = CLASSES.get(hw, DEFAULT)[1]
     if cls not in NUMBERED and cls != 10 or wid in OFF4: return ()
@@ -186,6 +191,7 @@ def coarse_levels(hw, ref=None, junction=None, wid=None):
         if cls == 10: return (4,) if wid in OFF5 else (5, 4)
         if PIECES is not None: return PIECES.get(wid, ())
         return (5, 4) if hw.endswith('_link') or junction in JUNCTIONS else ()
+    if cls == 5 and not LIFT_SECONDARY and not LIFT_ROUTES & set(routes(ref)): return ()
     # a numbered ferry is part of its route: level 5 only with the rest of it
     if LEVEL5_ROUTES is None: return (5, 4)
     return (5, 4) if LEVEL5_ROUTES & set(routes(ref)) and wid not in OFF5 else (4,)

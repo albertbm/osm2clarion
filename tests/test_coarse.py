@@ -383,14 +383,14 @@ class TestLevel5OnePiece(unittest.TestCase):
     def test_a_far_stretch_of_a_route_stays_on_level_4(self):
         ways = [self.way(1, '1', [(0, 60), (1, 60)]), self.way(2, '1', [(1, 60), (2, 60)]),
                 self.way(3, '1', [(5, 60), (5.01, 60)]),            # the same number, joined to nothing
-                self.way(4, '100', [(1, 60), (1, 62)], 'secondary')]
+                self.way(4, '100', [(1, 60), (1, 62)], 'primary')]
         fa_encode.pick_level5(ways, share=0.3)
         self.assertEqual(fa_encode.coarse_levels('trunk', '1', None, 1), (5, 4))
         self.assertEqual(fa_encode.coarse_levels('trunk', '1', None, 3), (4,))
-        self.assertEqual(fa_encode.coarse_levels('secondary', '100', None, 4), (4,))
+        self.assertEqual(fa_encode.coarse_levels('primary', '100', None, 4), (4,))
 
     def test_a_ferry_that_joins_no_level_5_road_stays_on_level_4(self):
-        ways = [self.way(1, '1', [(0, 60), (2, 60)]), self.way(2, '100', [(2, 60), (2, 62)], 'secondary'),
+        ways = [self.way(1, '1', [(0, 60), (2, 60)]), self.way(2, '100', [(2, 60), (2, 62)], 'primary'),
                 self.way(3, None, [(2, 62), (2.1, 62)], 'ferry'), self.way(4, None, [(0, 60), (0, 59.9)], 'ferry')]
         fa_encode.pick_level5(ways, share=0.3)
         self.assertEqual(fa_encode.coarse_levels('ferry', None, None, 3), (4,))
@@ -455,3 +455,34 @@ class TestCoarseRank(unittest.TestCase):
         a, b = rd_encode.cost_words(1500, 80, reserved=False, length_top=1)
         self.assertEqual((b >> 14, a >> 15), (1, 0))
         self.assertEqual(rd_encode.unscaled(b & 0x3fff), rd_encode.unscaled(rd_encode.cost_words(1500, 80, False)[1]))
+
+
+class TestLiftLess(unittest.TestCase):
+    """Factory class 5 with a level above: 58 of 4,344 and 724 of 33,094 link ends on two Finnish
+    QY7 tiles, 32 of 34,278 on a British QY8 one, 7,524 of 31,372 on a Norwegian one."""
+
+    def setUp(self):
+        self.old = fa_encode.LIFT_SECONDARY, fa_encode.LIFT_ROUTES, fa_encode.LEVEL5_ROUTES, fa_encode.PIECES
+
+    def tearDown(self):
+        fa_encode.LIFT_SECONDARY, fa_encode.LIFT_ROUTES, fa_encode.LEVEL5_ROUTES, fa_encode.PIECES = self.old
+
+    def test_a_numbered_secondary_road_stays_on_level_2(self):
+        fa_encode.LEVEL5_ROUTES, fa_encode.PIECES = set(), {}
+        self.assertEqual(fa_encode.coarse_levels('secondary', '427'), ())
+        self.assertEqual(fa_encode.coarse_levels('primary', '41'), (4,))
+        self.assertEqual(fa_encode.coarse_levels('trunk', '1'), (4,))
+
+    def test_the_profile_lifts_them_all_or_by_route(self):
+        fa_encode.LEVEL5_ROUTES, fa_encode.PIECES = set(), {}
+        fa_encode.LIFT_ROUTES = frozenset({'427'})
+        self.assertEqual(fa_encode.coarse_levels('secondary', '427'), (4,))
+        self.assertEqual(fa_encode.coarse_levels('secondary', '4;427'), (4,))
+        self.assertEqual(fa_encode.coarse_levels('secondary', '428'), ())
+        fa_encode.LIFT_ROUTES, fa_encode.LIFT_SECONDARY = frozenset(), True
+        self.assertEqual(fa_encode.coarse_levels('secondary', '428'), (4,))
+
+    def test_the_profile_keys(self):
+        P = clarion_profile.load('iceland')
+        self.assertFalse(P.lift_secondary)
+        self.assertEqual(P.lift_routes, set())
