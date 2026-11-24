@@ -400,3 +400,43 @@ class TestLevel5OnePiece(unittest.TestCase):
         ways = [self.way(1, '1', [(0, 60), (2, 60)]), self.way(2, '1', [(5, 60), (6, 60)])]
         fa_encode.pick_level5(ways, share=1.0)
         self.assertEqual(fa_encode.OFF5, frozenset())
+
+
+class TestNoLiftedStubs(unittest.TestCase):
+    """A lifted road may not stop where the road goes on: 2 of 640 lifted dead ends do on the
+    QY7 factory tiles, and 0.03% (QY7) and 0.4% (QY8) of level-4 nodes have one link."""
+
+    def setUp(self):
+        self.old = fa_encode.LEVEL5_ROUTES, fa_encode.PIECES, fa_encode.OFF5, fa_encode.OFF4
+
+    def tearDown(self):
+        fa_encode.LEVEL5_ROUTES, fa_encode.PIECES, fa_encode.OFF5, fa_encode.OFF4 = self.old
+
+    def way(self, wid, ref, pts, hw='primary'):
+        return dict(id=wid, hw=hw, ref=ref, nodes=[list(p) for p in pts])
+
+    def roads(self, tail):
+        # road 1 west to east, road 50 north off it in two ways, then a street going on
+        return [self.way(1, '1', [(0, 60), (1, 60), (2, 60)], 'trunk'),
+                self.way(2, '50', [(1, 60), (1, 60.001)]), self.way(3, '50', [(1, 60.001), (1, 60 + tail)]),
+                self.way(4, None, [(1, 60 + tail), (1, 61)], 'residential')]
+
+    def test_a_short_stub_comes_off_back_to_the_junction(self):
+        ways = self.roads(0.002)
+        self.assertEqual(fa_encode.stubs(ways[:3], ways), {2, 3})
+        fa_encode.pick_level5(ways)
+        self.assertEqual(fa_encode.coarse_levels('primary', '50', None, 3), ())
+        self.assertTrue(fa_encode.coarse_levels('trunk', '1', None, 1))
+
+    def test_a_long_spur_stays(self):
+        ways = self.roads(0.5)
+        self.assertEqual(fa_encode.stubs(ways[:3], ways), set())
+
+    def test_a_real_dead_end_stays(self):
+        ways = self.roads(0.002)[:3]
+        self.assertEqual(fa_encode.stubs(ways, ways), set())
+
+    def test_a_ferry_and_the_road_to_it_stay(self):
+        ways = self.roads(0.002)[:3] + [self.way(4, None, [(1, 60.002), (1, 60.1)], 'ferry'),
+                                         self.way(5, None, [(1, 60.1), (1, 60.2)], 'residential')]
+        self.assertEqual(fa_encode.stubs(ways[:4], ways), set())
