@@ -70,6 +70,17 @@ def km(a, b):
     return math.hypot((a[0] - b[0]) * 111.2, (a[1] - b[1]) * 111.2 * math.cos(math.radians(a[0])))
 
 
+class TestFormatCheck(unittest.TestCase):
+    """point_io.Point reads the X08-03 layout only."""
+
+    def test_qy7_file_is_refused_by_name(self):
+        d = bytearray(0x1100)
+        d[0x1032:0x1034] = bytes((6, 1))          # the X08-02 trie: cr 12, kw 1
+        struct.pack_into('>I', d, 0x1016, 24 * 100)   # 100 rows of 24 bytes; 0x101a stays 0
+        with self.assertRaisesRegex(ValueError, 'point_v5.Point'):
+            point_io.Point(bytes(d))
+
+
 class TestPositionWords(unittest.TestCase):
     """The two words after the parcel code are 0x800 | x, then y."""
 

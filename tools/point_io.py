@@ -58,6 +58,9 @@ class Point:
         self.kw = d[0x1033]
         self.nodew = u32(d, 0x1006)
         self.recw = u16(d, 0x101a)
+        if not self.recw:    # an X08-02 file leaves this word 0
+            raise ValueError('not an X08-03 (QY8) POINT file: the record width at 0x101a is 0. '
+                             'An X08-02 (QY7) file is read with point_v5.Point')
         self.area = u16(d, 0x1040)   # REGION sits where ADDRE has nothing; 6 bytes past ADDRE's 0x103a
         self.rec_off = unaddr(u32(d, 0x1012))
         self.nrec = u32(d, 0x1016) // self.recw
