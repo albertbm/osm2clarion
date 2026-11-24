@@ -1849,8 +1849,8 @@ class TestLevelTwoDirectoryBoundary(unittest.TestCase):
 
 
 class TestMergeNames(unittest.TestCase):
-    """rd_build.merge_names drops a background record's names section from an earlier pass
-    instead of keeping it alongside the new one: stale labels would pile up on a re-run."""
+    """rd_build.merge_names drops the road labels of an earlier pass instead of keeping them
+    alongside the new ones: stale labels would pile up on a re-run. Other labels stay."""
 
     def test_replaces_instead_of_keeping(self):
         old_section, _ = fa_encode.names_section(['Gamlavegur'], [[0] * 9])
@@ -1861,6 +1861,29 @@ class TestMergeNames(unittest.TestCase):
         r = clarion_bg.parse_record(out)
         self.assertEqual(r['sections']['names'], new_section, 'the old pass is dropped, not merged in')
         self.assertEqual(rd_build.merge_names.stale_replaced, was + 1, 'the drop is counted for the build log')
+
+    def test_sea_lake_and_place_labels_survive(self):
+        lake = struct.pack('>HHHHH', 0x8088, 0x2800, 300, 400, 10) + b'LANGAVATN\0'
+        town = struct.pack('>HHHHHH', 0x4068, 0x4800, 500, 600, 0x69b1, 4) + b'BORG'
+        bg_names = struct.pack('>HH', 6, 2) + b'\xff\xff\x00\x00' * 5 + lake + town
+        plain, _ = background_record(1, 96, 898, 7, 9, sections={'names': bg_names})
+        for items in ([[0] * 9], None):                  # with a sub-table and without
+            roads, offs = fa_encode.names_section(['Nyjavegur', 'Gata'], items)
+            was = rd_build.merge_names.stale_replaced
+            once = rd_build.merge_names(plain, roads)
+            sec = clarion_bg.parse_record(once)['sections']['names']
+            sub_off = struct.unpack_from('>H', sec, 8)[0]
+            end = 4 * sub_off if items else len(sec)
+            road_len = len(rd_build.labels_unpadded(roads[24:4 * struct.unpack_from('>H', roads, 8)[0]] if items else roads[24:]))
+            self.assertEqual(sec[24:24 + road_len], roads[24:24 + road_len], 'road labels and their offsets unchanged')
+            self.assertEqual(rd_build.labels_unpadded(sec[24:end])[road_len:], lake + town)
+            self.assertEqual(struct.unpack_from('>H', sec, 2)[0], 4)
+            if items:
+                self.assertEqual(sec[end:], roads[4 * struct.unpack_from('>H', roads, 8)[0]:], 'the sub-table follows whole')
+            self.assertEqual(rd_build.merge_names.stale_replaced, was, 'nothing stale on a fresh tile')
+            again = rd_build.merge_names(once, roads)
+            self.assertEqual(again, once, 'a second pass gives the same record')
+            self.assertEqual(rd_build.merge_names.stale_replaced, was + 2, 'only the old road labels count as stale')
 
     def test_a_fresh_tile_has_nothing_to_replace(self):
         plain, _ = background_record(1, 96, 898, 7, 9)
