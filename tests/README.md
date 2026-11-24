@@ -72,6 +72,14 @@ country-only record staying the 56-byte form. Three cases decode factory records
 them back byte for byte; they need `OSM2CLARION_FACTORY_TILE` pointing at a tile with a
 section 4 (`B48R060R.DAT`, 6,810 records) and skip without it.
 
+## test_lanes.py
+
+Lane guidance: which exit a `turn:lanes` value picks, `rd_build.find_lanes` at a crossroads
+(one-way and two-way approaches, the way-end rule, a lane with no exit), the extended record
+`sec4_write.lane_words` writes in both formats, and a junction built the way
+`rd_build.py --signposts` builds it, checked by `sec4_check.py` and read back through
+`sec4_check.read_lanes`.
+
 ## test_pois.py
 
 Facility icons and POINT search records. The in-code cases check the position words (x

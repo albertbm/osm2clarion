@@ -278,6 +278,31 @@ record to four bytes and lists no approach for a sign reached over one link. A r
 gets a plate on the junction view only when a letter leads it (`E75`); the factory writes
 Finnish national roads bare and first (`2=4:E75`), and so do we.
 
+Lanes hang on the in link's node record instead. Its sub-record has `0x4000` in word 12
+and, after the key, the offset E of an extended record. Two zero words sit between the
+last sub-record and the first extended record. At E come five (offset, count) pairs, of
+which the fifth is the lane list, then `ffff 0000`. A lane entry is ten words: the offset
+of the next entry from E or `ffff`, the end code in bits 15-14 (1 when the in node is the
+last point of its string, 2 when the first), the lane count in bits 15-12 of the third,
+five zeros, a distance word (0 on QY8, `7f00` on QY7) and the exit count. Each exit is
+four words: `0x1000`, the ring steps from the in node record to the out link's in bits 8-5
+and the out link's side in bits 4-3; the lane mask, bit 15 the leftmost lane; `00ff`; and
+`8000` (QY7 `bfe0`). One zero word ends every entry and QY7 adds a second after the last.
+The unit reads this at Navi.exe `0x53b81c` and `0x53b440`, ported as
+`sec4_check.read_lanes`, and works the arrows out from the road shapes. On `B48R060R.DAT`
+the end code fits 12,762 of 12,762 entries on a string end, every one of 31,365 exits stays
+on the ring with a link on its side, and the masks cover every lane on 13,031 of 13,031
+entries. An exit can carry more word pairs, counted in the high byte of its third word:
+the rest of its path, one `(node record, side << 14)` per further link. The unit steps
+over them. `sec4_write.lane_words` rebuilds 9,210 of 9,210 factory lists that have no other
+list and the `8000` tail, paths included. `rd_build.py` writes no paths yet.
+
+`rd_build.py --signposts` takes the lanes from `turn:lanes` (`:forward` and `:backward`
+on a two-way road) at the node where the OSM way ends, when two or more links leave it.
+Each lane's values pick exits by their turn. An entry is written only when every lane
+finds an exit at that node, so a left-turn lane whose turn comes one node later, across
+the far carriageway of a divided road, is left out for now.
+
 Counted over every level-1 shape of the
 Tromso tile `B68R058R.DAT`, 7,520 shapes, `0x0800` is set on 7,520 start, 7,373 first-of-link
 and 15,797 inner points, and clear on 5,818 link ends and 7,520 last points, with no

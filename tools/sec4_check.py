@@ -8,8 +8,9 @@ key names that node back; each (flag, ref) names the node record next along the 
 link string; an entry's dir counts the ring steps from the sub-record's node to the in
 link's and names the side its far node lies on; a group header names the side the out link
 leaves on; sub-records come in key order with a contiguous chain and a text block the
-header agrees with. On our tiles every sign must also come back out of read_sign, a port of
-the unit's reader. Works on our tiles and on factory ones (mmap walk, no read_tile).
+header agrees with. A lane list is checked by lane_problems. On our tiles every sign must
+also come back out of read_sign and every lane exit out of read_lanes, ports of the unit's
+readers. Works on our tiles and on factory ones (mmap walk, no read_tile).
 
     sec4_check.py tile.DAT [--sidecar side.json] [-v] [--factory]
 
@@ -54,6 +55,59 @@ def read_sign(road, sec4, in_node, in_dir, out_node, out_dir):
                 return 0, raw[:-1] if size > 1 and raw.endswith(b'\0') else raw, sec4[q:q + n]
             p += 1
     return 0, None, None
+
+def ext_word(sec4, L):
+    """Where the unit looks for a sub-record's extended-record word (Navi.exe 0x5388c0), or
+    None: after the key, past the signpost groups if it has any. The forms we write only."""
+    if sec4[L + 12] & 0xc000 != 0x4000: return None
+    if any(sec4[L + i] != 0xffff and sec4[L + i + 1] for i in (2, 4, 8, 10)): return None
+    p = L + 16
+    if sec4[L + 6] != 0xffff and sec4[L + 7]:
+        p = L + sec4[L + 6]
+        for _ in range(sec4[L + 7]):
+            n = sec4[p] & 7; p += 2
+            for _ in range(n): p += (6 if sec4[p] & 0x2000 else 3) + (sec4[p + 1] & 0xff) + 1
+    return p + 1
+
+
+def read_lanes(road, sec4, in_node, in_dir, out_node, out_dir):
+    """The unit's lane reader (Navi.exe 0x53b81c and 0x53b440): (status, [(lanes, masks,
+    route)]), one per entry that fits the in link; masks are those of the exits it keeps and
+    route indexes the one the out link takes, or is None. Arguments and status as read_sign.
+    The arrows the unit then works out from the road shapes are not ported."""
+    xf = road[in_node] & 0x1800
+    if xf == 0x1800: return 1, []
+    end = 2 if xf == 0x0800 else 1 if xf == 0x1000 else 1 + in_dir
+    y = road[in_node + 1]
+    if not y & 0x1000: return 4, []
+    at = ext_word(sec4, road[in_node + 3 + (y >> 13 & 1)])
+    if at is None: return 4, []
+    E = sec4[at]
+    if sec4[E + 8] == 0xffff or not sec4[E + 9]: return 4, []
+    out = []; status = 0; q = E + sec4[E + 8]
+    for _ in range(sec4[E + 9]):
+        if sec4[q + 1] >> 14 != 3 - end:
+            masks = []; route = None; p = q + 10
+            for _ in range(sec4[q + 9]):
+                a, mask = sec4[p], sec4[p + 1]
+                nxt = p + 4 + 2 * min(sec4[p + 2] >> 8, 8) + {1: 2, 2: 3, 3: 5}.get(a >> 9 & 7, 0)
+                if mask and a >> 12:
+                    node = in_node
+                    for _ in range(a >> 5 & 15):
+                        node = road[node + 2 + (road[node + 1] >> 13 & 1)]
+                        if node == in_node: break
+                    side = a >> 3 & 3
+                    if side not in (1, 2): return 1, out
+                    if side == out_dir + 1 and node == out_node: route = len(masks)
+                    masks.append(mask)
+                    if len(masks) == 16: break
+                p = nxt
+            status = 0 if masks else 4
+            out.append((sec4[q + 2] >> 12, masks, route))
+        if sec4[q] == 0xffff: break
+        q = E + sec4[q]
+    return status, out
+
 
 def key_base(plain):
     """Node keys and refs count record words from the geometry unit, 2 * w7 (22 in every record we write)."""
@@ -108,6 +162,45 @@ def ring_problems(strings, nodes, base, strict=True):
     return bad
 
 
+def lane_problems(strings, nodes, base, fa_plain, w, sub, L, strict=True):
+    """Problems in the lane list of one sub-record: an entry's end code names the end of
+    the string its node is on; every exit's hops stay on the ring and the out link has a
+    point on its side; the masks cover every lane. On our tiles each exit must also come
+    back out of read_lanes with its mask, and no mask may be empty or name a lane the
+    approach does not have."""
+    try: entries = sec4_write.lane_entries(w, sub['ext'])
+    except IndexError: return ['sub L=%d: the lane list at %d runs off the record' % (L, sub['ext'])]
+    off = sub['key'] + base; si, k = nodes[off]; bad = []
+    end = 2 if k == 0 else 1 if k == len(strings[si]['pts']) - 1 else None
+    road = struct.unpack('>%dH' % ((len(fa_plain) - 2 * base) // 2), fa_plain[2 * base:]) if strict else None
+    for e in entries or ():
+        if end not in (None, e['end']) and (strict or e['end'] in (1, 2)):
+            bad.append('sub L=%d lane entry end %d: w%d is on the other end of its string' % (L, e['end'], off))
+        full = 0xffff << 16 - e['lanes'] & 0xffff; got = 0
+        for x in e['exits']: got |= x['mask']
+        if got & full != full: bad.append('sub L=%d: masks %04x leave one of %d lanes with no exit' % (L, got, e['lanes']))
+        if strict and (got != full or not 0 < e['lanes'] <= sec4_write.MAX_LANES or e['end'] not in (1, 2)):
+            bad.append('sub L=%d: lane entry end %d, %d lanes, masks %04x' % (L, e['end'], e['lanes'], got))
+        for x in e['exits']:
+            cur = off
+            for _ in range(x['hops']):
+                key = strings[nodes[cur][0]]['pts'][nodes[cur][1]][5]['key'] if cur in nodes else 0xffff
+                cur = key + base if key != 0xffff else None
+                if cur == off: cur = None
+            if cur not in nodes:
+                bad.append('sub L=%d lane exit %04x: %d steps along the ring leave it' % (L, x['a'], x['hops'])); continue
+            so, ko = nodes[cur]
+            if x['side'] not in (1, 2) or not 0 <= ko + (1 if x['side'] == 1 else -1) < len(strings[so]['pts']):
+                bad.append('sub L=%d lane exit %04x: w%d has no link on side %d' % (L, x['a'], cur, x['side'])); continue
+            if not strict: continue
+            if not x['mask']: bad.append('sub L=%d lane exit %04x has no lane' % (L, x['a']))
+            try: status, read = read_lanes(road, w, off - base, e['end'] - 1, cur - base, x['side'] - 1)
+            except IndexError: status, read = 1, []
+            if status or not any(n == e['lanes'] and r is not None and m[r] == x['mask'] for n, m, r in read):
+                bad.append('sub L=%d lane exit %04x: the reader returns status %d, %s' % (L, x['a'], status, read))
+    return bad
+
+
 def check_pair(fa_plain, sec4_plain, sidecar_subs=None, strict=True, fmt=clarion_format.DEFAULT):
     """Problems in one parcel: the road record alone, then its section-4 record if any."""
     strings = fa_encode.link_strings(fa_plain)
@@ -138,6 +231,7 @@ def check_pair(fa_plain, sec4_plain, sidecar_subs=None, strict=True, fmt=clarion
         si, k = nodes[off]; nd = strings[si]['pts'][k][5]
         if nd['G'] != Ls[n]: bad.append('sub L=%d key -> w%d whose G is %s' % (Ls[n], off, nd['G']))
         signed[off] = Ls[n]
+        if 'ext' in s: bad += lane_problems(strings, nodes, base, fa_plain, w, s, Ls[n], strict)
         J = strings[si]['pts'][k][1:3]
         end = 1 if k == 0 else 2 if k == len(strings[si]['pts']) - 1 else None
         for g in s.get('groups', ()):

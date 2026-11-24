@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Add a section 4 to one of our own tiles: one record per parcel that has a signpost, with
-the route-guidance sub-records rd_build.py prepared.
+"""Add a section 4 to one of our own tiles: one record per parcel that has a signpost or a
+lane list, with the route-guidance sub-records rd_build.py prepared.
 
 Section 4 (type 0x93) is the per-parcel route guidance index. Factory tiles carry it at
 level 1 only: one directory of kind 0x1046 per mesh, slot = parcel row, pair index = parcel
@@ -50,6 +50,10 @@ APPROACH_BWD = 0x0400  # the far node is after the junction; 96,617 of 96,617 en
 MAX_ENTRIES = 3       # the unit reads a group's entry count from two bits
 MAX_TEXT = 127        # bytes of one sign text the unit copies
 MAX_NAMES = 5         # names of one field the unit can address
+MAX_LANES = 7         # lanes of one approach; the unit drops an entry with none
+MAX_EXITS = 16        # exits the unit reads of one lane entry
+MAX_LANE_ENTRIES = 49 # lane entries of one extended record
+MAX_PATH = 8          # path pairs of one lane exit
 
 
 def group_hdr(side, heading):
@@ -63,6 +67,56 @@ def dir_word(hops, side):
     record to the in link's (the unit counts them, Navi.exe 0x53a63c). side: APPROACH_FWD or _BWD."""
     assert 0 <= hops < 16
     return hops << 12 | side
+
+
+def exit_word(hops, side):
+    """Word a of a lane exit. hops: ring steps from the in link's node record to the out
+    link's (Navi.exe 0x53b440). side: 1 when the out link runs on to later points, 2 to earlier."""
+    assert 0 <= hops < 16 and side in (1, 2)
+    return 0x1000 | hops << 5 | side << 3
+
+
+def lane_words(entries, fmt=clarion_format.DEFAULT):
+    """An extended record that holds one lane list. entries = [dict(end, lanes,
+    exits=[dict(hops, side, mask)])]: end is 1 when the in node is the last point of its
+    string and 2 when the first, mask has bit 15 for the leftmost lane. An exit may carry
+    path=[(node record, side << 14)], the links after the out link; the unit steps over at
+    most MAX_PATH of them. Offsets count from the record's first word."""
+    assert 0 < len(entries) <= MAX_LANE_ENTRIES
+    tail, zeros = fmt.lane_tail
+    w = [0xffff, 0] * 4 + [12, len(entries), 0xffff, 0]
+    for n, e in enumerate(entries):
+        assert e['end'] in (1, 2) and 0 < e['lanes'] <= MAX_LANES and 0 < len(e['exits']) <= MAX_EXITS
+        paths = [x.get('path', ()) for x in e['exits']]
+        assert all(len(p) <= MAX_PATH for p in paths)
+        nxt = len(w) + 11 + 4 * len(e['exits']) + 2 * sum(map(len, paths)) if n + 1 < len(entries) else 0xffff
+        w += [nxt, e['end'] << 14, e['lanes'] << 12, 0, 0, 0, 0, 0, fmt.lane_dist, len(e['exits'])]
+        for x, path in zip(e['exits'], paths):
+            w += [exit_word(x['hops'], x['side']), x['mask'], len(path) << 8 | 0x00ff, tail]
+            for pair in path: w += pair
+        w.append(0)   # after every entry, 6,144 of 6,144 lists
+    return w + [0] * (zeros - 1)
+
+
+def lane_entries(w, E):
+    """The lane list of the extended record at word E of a section-4 record, as lane_words
+    takes it, or None when it has none. Each entry also has dist (word 8) and each exit its
+    words a and b and its path pairs, so a caller can tell what lane_words would not rebuild."""
+    off, n = w[E + 8], w[E + 9]
+    if off == 0xffff or not n: return None
+    out = []; q = E + off
+    for _ in range(n):
+        e = dict(end=w[q + 1] >> 14, lanes=w[q + 2] >> 12, dist=w[q + 8], exits=[])
+        p = q + 10
+        for _ in range(w[q + 9]):
+            a, mask, c, b = w[p:p + 4]
+            e['exits'].append(dict(hops=a >> 5 & 15, side=a >> 3 & 3, mask=mask, a=a, b=b,
+                                   path=[(w[p + 4 + 2 * i], w[p + 5 + 2 * i]) for i in range(c >> 8)]))
+            p += 4 + 2 * (c >> 8)
+        out.append(e)
+        if w[q] == 0xffff: break
+        q = E + w[q]
+    return out
 
 
 def parcel_code(row, col):
@@ -81,8 +135,8 @@ def text_bytes(text):
 def sub_size(sub):
     """Words of one sub-record including its link word."""
     if 'groups' in sub:
-        return 17 + ('ext' in sub) + sum(2 + sum(4 + 1 + 2 * len(e['pairs']) for e in g['entries']) for g in sub['groups'])
-    return 18 if 'ext' in sub else 17
+        return 17 + ('ext' in sub or 'lanes' in sub) + sum(2 + sum(4 + 1 + 2 * len(e['pairs']) for e in g['entries']) for g in sub['groups'])
+    return 18 if 'ext' in sub or 'lanes' in sub else 17
 
 
 def sub_offsets(subs):
@@ -100,9 +154,20 @@ def encode(rec, fmt=clarion_format.DEFAULT):
     attr_hi=0x4000)])]) for a signpost, dict(key, ext=E) for the extended type, or dict(key)
     for the empty type; a signpost sub-record with ext=E too has E after its key (190 of
     30,943 on B48R060R). rec['ext'] holds the raw extended records between the chain and the
-    text block, addressed by the E words. Texts are shared by value, in the format's order."""
+    text block, addressed by the E words. A sub-record with lanes=[entries] instead gets
+    its extended record from lane_words, after the two zero words the factory puts between
+    the chain and the first one. Texts are shared by value, in the format's order."""
     subs = rec.get('subs') or [dict(key=0)]
     Ls = sub_offsets(subs)
+    ext = list(rec.get('ext', ()))
+    if any('lanes' in s for s in subs):
+        assert not ext, 'raw extended records and lane lists in one record'
+        subs = [dict(s) for s in subs]
+        ext = [0, 0]
+        for s in subs:
+            if 'lanes' not in s: continue
+            s['ext'] = Ls[-1] + sub_size(subs[-1]) + len(ext)
+            ext += lane_words(s['lanes'], fmt)
     order = []
     for s in subs:
         for g in s.get('groups', ()):
@@ -133,7 +198,7 @@ def encode(rec, fmt=clarion_format.DEFAULT):
             w += [0xffff, 0] * 5 + [0, 0, 0, 0x0900, s['key']]
         assert len(w) == sub_size(s)
         body += w
-    body += list(rec.get('ext', ()))
+    body += ext
     toff = FIRST_L + len(body)
     hdr = [rec['code'][0], rec['code'][1], 0x0009, toff - 9, 0xffff, 0,
            toff if block else 0xffff, len(block) // 2, rec['country'], 0, 0]
