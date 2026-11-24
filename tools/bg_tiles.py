@@ -17,8 +17,10 @@ SEA = ''
 # points (lon, lat, text[, code]) with code 0x68 (place) unless given
 MARKERS = dict(areas=[], lines=[], points=[])
 LANDUSE = {'items': [], 'tree': None}   # [(polygon, layer, class)] and an STRtree, set by load_landuse
-WATER_NAMES = {}                        # index into LANDUSE['items'] -> name, for the classes in NAME_CODES
-NAME_CODES = {0x015: 0x88}              # shape class -> label code: a lake's name
+WATER_NAMES = {}                        # index into LANDUSE['items'] -> (label code, name)
+NAME_CODES = {'water': 0x88, 'bay': 0x87}   # kind -> label code: lakes, and bays and fjords
+SEA_ITEMS = set()                       # indexes of the items that lie in the sea (bays)
+NOWHERE = box(0, 0, 0, 0)               # an empty land, for a parcel that is all sea
 # Smallest lake that gets a name, per (level, band), in level-1 parcel areas. Measured on a
 # shipped tile: half the lakes of that size carry the entry.
 NAME_MIN = {(1, 0x8000): 0.005, (1, 0x4000): 0.04, (2, 0x4000): 1.0, (2, 0x1000): 1.0}
@@ -52,7 +54,7 @@ def load_landuse(path, classes=None):
     import json
 
     from shapely.geometry import shape
-    items, names = [], {}
+    items, names, at_sea = [], {}, set()
     with open(path) as fh:
         feats = json.load(fh)['features']
     classes = {**clarion_bg.AREA_CLASSES, **(classes or {})}
@@ -64,10 +66,13 @@ def load_landuse(path, classes=None):
         g = shape(f['geometry'])
         for p in (g.geoms if hasattr(g, 'geoms') else [g]):
             if p.geom_type == 'Polygon' and not p.is_empty:
-                if cls in NAME_CODES and f['properties'].get('name'):
-                    names[len(items)] = f['properties']['name'].upper()
+                if kind in NAME_CODES and f['properties'].get('name'):
+                    names[len(items)] = (NAME_CODES[kind], f['properties']['name'].upper())
+                if kind == 'bay':
+                    at_sea.add(len(items))
                 items.append((p, layer, cls))
     WATER_NAMES.clear(); WATER_NAMES.update(names)
+    SEA_ITEMS.clear(); SEA_ITEMS.update(at_sea)
     LANDUSE['items'] = items
     LANDUSE['tree'] = STRtree([p for p, _, _ in items]) if items else None
     print(f'land use {len(items)} polygons from {path}')
@@ -96,9 +101,10 @@ def poi_icons(level, lon0, lat0):
     return POIS.get((level, round(lat0 * per_lat), round((lon0 + 924) * per_lon)), ())
 
 
-def landuse_layers(level, rect, lon0, lat0, w, h, land=None):
+def landuse_layers(level, rect, lon0, lat0, w, h, land=None, water=None):
     """{layer: shapes} of the land use inside one parcel, outer rings only. land, when
-    given, cuts woods and parks that run out over the sea to the parcel's actual land."""
+    given, cuts woods and parks that run out over the sea to the parcel's actual land.
+    Bays are cut to water, the parcel's sea, and left out where it has none."""
     if LANDUSE['tree'] is None:
         return {}
     prefix = LEVELS[level]['seatype'] & 0xf000
@@ -107,7 +113,12 @@ def landuse_layers(level, rect, lon0, lat0, w, h, land=None):
         poly, layer, cls = LANDUSE['items'][i]
         if not poly.intersects(rect):
             continue
-        inter = poly.intersection(rect if land is None else land)
+        if int(i) in SEA_ITEMS:
+            if water is None:
+                continue
+            inter = poly.intersection(water)
+        else:
+            inter = poly.intersection(rect if land is None else land)
         for p in (inter.geoms if hasattr(inter, 'geoms') else [inter]):
             if p.geom_type != 'Polygon':
                 continue
@@ -120,10 +131,19 @@ def landuse_layers(level, rect, lon0, lat0, w, h, land=None):
     return out
 
 
-def water_labels(level, rect, lon0, lat0, w, h):
-    """Names of the lakes in one parcel. A band's entries sit on the sea label's grid where
-    the lake is wide enough to hold a grid point; a smaller lake gets one entry at a point
-    inside it."""
+def bays_in(rect):
+    """The bays that reach into a parcel as one geometry, or None."""
+    if not SEA_ITEMS:
+        return None
+    hit = [LANDUSE['items'][i][0] for i in LANDUSE['tree'].query(rect) if int(i) in SEA_ITEMS]
+    hit = [p for p in hit if p.intersects(rect)]
+    return unary_union(hit) if hit else None
+
+
+def water_labels(level, rect, lon0, lat0, w, h, sea=None):
+    """Names of the lakes and bays in one parcel. A band's entries sit on the sea label's
+    grid where the water is wide enough to hold a grid point; a smaller one gets one entry
+    at a point inside it. A bay's entries stay on sea, the parcel's sea water."""
     from shapely.geometry import Point
     out = []
     if LANDUSE['tree'] is None or not WATER_NAMES or level not in bg_encode.LABEL_BANDS:
@@ -132,8 +152,10 @@ def water_labels(level, rect, lon0, lat0, w, h):
         text = WATER_NAMES.get(int(i))
         if text is None:
             continue
-        poly, _, cls = LANDUSE['items'][i]
-        if not poly.intersects(rect):
+        code, text = text
+        poly = LANDUSE['items'][i][0]
+        wet = int(i) in SEA_ITEMS and sea is not rect      # test each point against the parcel's sea
+        if (int(i) in SEA_ITEMS and sea is None) or not poly.intersects(rect):
             continue
         for k, band in enumerate(bg_encode.LABEL_BANDS[level]):
             floor = NAME_MIN.get((level, band))
@@ -147,12 +169,15 @@ def water_labels(level, rect, lon0, lat0, w, h):
             elif level in bg_encode.SEA_GRID_LEVELS:
                 rp = poly.representative_point()
                 pts = [(rp.x, rp.y)] if lon0 <= rp.x < lon0 + w and lat0 <= rp.y < lat0 + h else []
+                if pts and wet and not sea.contains(rp):   # the bay's own point is on land here
+                    part = poly.intersection(sea)
+                    pts = [part.representative_point().coords[0]] if part.area > 0 else []
             else:
                 inter = poly.intersection(rect)
                 rp = inter.representative_point() if not inter.is_empty and inter.area > 0 else None
                 pts = [(rp.x, rp.y)] if rp is not None else []
-            out += [(band | NAME_CODES[cls], 0x2800, bg_encode.quant(lon, lon0, w), bg_encode.quant(lat, lat0, h), text)
-                    for lon, lat in pts]
+            out += [(band | code, 0x2800, bg_encode.quant(lon, lon0, w), bg_encode.quant(lat, lat0, h), text)
+                    for lon, lat in pts if not wet or sea.contains(Point(lon, lat))]
     return out
 
 
@@ -202,12 +227,17 @@ def encode_level_fast(level, y0, x0, land_local, coast, tree, coverage, sea=None
                                                            bg_encode.quant(plat, lat0, h), text)
             icons = poi_icons(level, lon0, lat0)
             if not pl.intersects(rect):
-                extra = {}
+                wet = rect if SEA_ITEMS else None
+                extra = landuse_layers(level, rect, lon0, lat0, w, h, NOWHERE, wet) if SEA_ITEMS else {}
+            elif pl.contains(rect):
+                wet = None
+                extra = landuse_layers(level, rect, lon0, lat0, w, h)
             else:
-                extra_labels += water_labels(level, rect, lon0, lat0, w, h)
-                extra = landuse_layers(level, rect, lon0, lat0, w, h,
-                                       None if pl.contains(rect) else land_local.intersection(rect))
-            if not pl.intersects(rect):          # open sea
+                wet = rect.difference(land_local) if SEA_ITEMS else None
+                extra = landuse_layers(level, rect, lon0, lat0, w, h, land_local.intersection(rect), wet)
+            extra_labels += water_labels(level, rect, lon0, lat0, w, h, wet)
+            bays = bays_in(rect)
+            if not pl.intersects(rect) and bays is None:          # open sea
                 sea_polys = [dict(type=L['seatype'], ref=0xffff,
                                   pts=bg_encode.densify([(0, 0), (0, 2047), (2047, 2047), (2047, 0), (0, 0)]))]
                 labels = bg_encode.sea_labels(level, lon0, lat0, w, h, sea, (lon0 + w / 2, lat0 + h / 2))
@@ -220,6 +250,8 @@ def encode_level_fast(level, y0, x0, land_local, coast, tree, coverage, sea=None
                 continue
             else:
                 water = rect.difference(land_local)
+                if bays is not None:             # a bay has its own shape and name, as shipped
+                    water = water.difference(bays)
                 polys = [p for p in (water.geoms if hasattr(water, 'geoms') else [water])
                          if p.geom_type == 'Polygon' and not p.is_empty]
                 for p in polys:

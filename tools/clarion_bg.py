@@ -30,7 +30,7 @@ LEVELS = {5: dict(cols=11, rows=11, dir_meshes=88, typ=0x90, seatype=0x8012, coa
 # OSM kind -> (layer, class); class is the low 12 bits of the shape type, read off factory
 # tile B48R060R (Koeln): 01a forest, 01d park, 015 lake, 014 river.
 AREA_CLASSES = {'forest': (3, 0x01a), 'heath': (3, 0x01b), 'park': (3, 0x01d),
-                'water': (7, 0x015), 'river': (7, 0x014)}
+                'water': (7, 0x015), 'river': (7, 0x014), 'bay': (7, 0x014)}   # shipped bays and fjords are 014
 
 def tile_cell(name):
     """South-west mesh (y0, x0) of tile BbbRrrr: filenames are hexadecimal."""

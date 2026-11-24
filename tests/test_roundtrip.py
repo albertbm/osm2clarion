@@ -738,6 +738,49 @@ class TestLabelBands(unittest.TestCase):
         for ents in named:
             self.assertEqual([t for t, *_ in ents], [0x4088, 0x1088])
 
+    def test_bay_is_drawn_and_named_on_the_sea_only(self):
+        import json
+
+        from shapely.geometry import LineString, Point, Polygon, box
+        from shapely.strtree import STRtree
+
+        import bg_tiles
+        level, y0, x0, row, col = 1, 96, 898, 7, 9
+        lon0, lat0, w, h = clarion_bg.parcel_geo(level, y0, x0, row, col)
+        land = box(lon0 - w, lat0 - h, lon0 + w * 0.5, lat0 + h * 2)          # the west half is land
+        fjord = box(lon0 + w * 0.3, lat0 + h * 0.2, lon0 + w * 0.9, lat0 + h * 0.8)   # drawn 0.2 w over the land
+        fc = {'type': 'FeatureCollection', 'features': [
+            {'type': 'Feature', 'properties': {'kind': 'bay', 'name': 'Hvalfjörður'}, 'geometry': fjord.__geo_interface__}]}
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
+            json.dump(fc, f)
+        coast = LineString(list(land.exterior.coords))
+        try:
+            bg_tiles.load_landuse(f.name)
+            recs = bg_tiles.encode_level_fast(level, y0, x0, land, [coast], STRtree([coast]),
+                                              box(lon0, lat0, lon0 + w, lat0 + h), sea='HAF')
+        finally:
+            bg_tiles.LANDUSE.update(items=[], tree=None)
+            bg_tiles.WATER_NAMES.clear(); bg_tiles.SEA_ITEMS.clear()
+            os.unlink(f.name)
+        plain = recs[row][col][0]
+        shapes = [s for s in clarion_bg.parse_record(plain)['layers'][7]['shapes'] if s['type'] & 0xfff == 0x014]
+        self.assertEqual(len(shapes), 1)
+        shore = bg_encode.quant(lon0 + w * 0.5, lon0, w)
+        self.assertGreaterEqual(min(x for x, _ in shapes[0]['pts']), shore - 1, 'the bay shape stops at the shore')
+        fjord_shape = Polygon(shapes[0]['pts'])
+        for sea_shape in clarion_bg.parse_record(plain)['layers'][1]['shapes']:
+            self.assertLess(Polygon(sea_shape['pts']).intersection(fjord_shape).area, 0.01 * fjord_shape.area,
+                            'the sea shape leaves the bay out')
+        for t, _, x, y, _, _ in self.entries(plain):
+            if t & 0xff == 0x89:
+                self.assertFalse(fjord_shape.buffer(-2).contains(Point(x, y)), 'no sea name inside the bay')
+        bay = [e for e in self.entries(plain) if e[0] & 0xff == 0x87]
+        self.assertEqual(sorted(t for t, *_ in bay), [0x4087, 0x8087])
+        for _, flags, x, y, _, text in bay:
+            self.assertEqual((flags, text), (0x2800, 'HVALFJÖRÐUR'))
+            self.assertGreaterEqual(x, shore)
+            self.assertTrue(Polygon(shapes[0]['pts']).buffer(2).contains(Point(x, y)), 'the name sits in the bay shape')
+
     def test_level_1_sea_repeats_on_a_grid(self):
         records = self.open_sea(1)
         close = wide = 0
