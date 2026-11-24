@@ -679,6 +679,65 @@ class TestLabelBands(unittest.TestCase):
             self.assertEqual(len(kept), 1)
             self.assertEqual([(t, f) for t, f, *_ in self.entries(kept[0]['plain'])], [(0x8089, 0x2800)])
 
+    def lake_entries(self, level, lake, y0=96, x0=898):
+        import json
+
+        from shapely.geometry import box
+        from shapely.strtree import STRtree
+
+        import bg_tiles
+        fc = {'type': 'FeatureCollection', 'features': [
+            {'type': 'Feature', 'properties': {'kind': 'water', 'name': 'Langavatn'}, 'geometry': lake.__geo_interface__}]}
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
+            json.dump(fc, f)
+        try:
+            bg_tiles.load_landuse(f.name)
+            cover = lake.envelope.buffer(1e-6)
+            recs = bg_tiles.encode_level_fast(level, y0, x0, cover.buffer(1), [], STRtree([]), cover)
+        finally:
+            bg_tiles.LANDUSE.update(items=[], tree=None)
+            bg_tiles.WATER_NAMES.clear()
+            os.unlink(f.name)
+        return {(row, col): self.entries(plain) for row, cols in recs.items() for col, (plain, _) in cols.items()}
+
+    def test_small_lake_is_named_once_on_the_closer_band(self):
+        from shapely.geometry import box
+        lon0, lat0, w, h = clarion_bg.parcel_geo(1, 96, 898, 7, 9)
+        pond = box(lon0 + w * 0.5, lat0 + h * 0.5, lon0 + w * 0.6, lat0 + h * 0.6)       # 0.01 parcel
+        ents = [e for v in self.lake_entries(1, pond).values() for e in v]
+        self.assertEqual([(t, f, text) for t, f, _, _, _, text in ents], [(0x8088, 0x2800, 'LANGAVATN')])
+        x, y = ents[0][2:4]
+        self.assertTrue(bg_encode.quant(lon0 + w * 0.5, lon0, w) <= x <= bg_encode.quant(lon0 + w * 0.6, lon0, w))
+        self.assertTrue(bg_encode.quant(lat0 + h * 0.5, lat0, h) <= y <= bg_encode.quant(lat0 + h * 0.6, lat0, h))
+        speck = box(lon0 + w * 0.5, lat0 + h * 0.5, lon0 + w * 0.55, lat0 + h * 0.55)   # 0.0025 parcel
+        self.assertEqual([e for v in self.lake_entries(1, speck).values() for e in v], [])
+        self.assertEqual([e for v in self.lake_entries(2, pond, 96, 896).values() for e in v], [], 'too small for level 2')
+
+    def test_lake_gets_the_wider_band_from_its_size(self):
+        from shapely.geometry import box
+        lon0, lat0, w, h = clarion_bg.parcel_geo(1, 96, 898, 7, 9)
+        lake = box(lon0 + w * 0.3, lat0 + h * 0.3, lon0 + w * 0.55, lat0 + h * 0.55)     # 0.0625 parcel
+        types = sorted(t for v in self.lake_entries(1, lake).values() for t, *_ in v)
+        self.assertEqual(types, [0x4088, 0x8088])
+
+    def test_wide_lake_repeats_on_the_grid_and_reaches_level_2(self):
+        from shapely.geometry import Point, box
+        lon0, lat0, w, h = clarion_bg.parcel_geo(1, 96, 898, 4, 4)
+        lake = box(lon0, lat0, lon0 + w * 3, lat0 + h * 3)                               # 9 parcels
+        per = self.lake_entries(1, lake)
+        close = [t for v in per.values() for t, *_ in v].count(0x8088)
+        wide = [t for v in per.values() for t, *_ in v].count(0x4088)
+        self.assertTrue(12 <= close <= 20, close)     # 3 or 4 grid columns by 4 or 5 rows
+        self.assertTrue(2 <= wide <= 6, wide)
+        for (row, col), ents in per.items():
+            plon, plat, pw, ph = clarion_bg.parcel_geo(1, 96, 898, row, col)
+            for _, _, x, y, _, _ in ents:
+                self.assertTrue(lake.buffer(pw / 500).contains(Point(plon + x / 2048 * pw, plat + y / 2048 * ph)))
+        named = [ents for ents in self.lake_entries(2, lake, 96, 896).values() if ents]
+        self.assertTrue(named)
+        for ents in named:
+            self.assertEqual([t for t, *_ in ents], [0x4088, 0x1088])
+
     def test_level_1_sea_repeats_on_a_grid(self):
         records = self.open_sea(1)
         close = wide = 0

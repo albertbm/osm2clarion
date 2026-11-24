@@ -17,6 +17,12 @@ SEA = ''
 # points (lon, lat, text[, code]) with code 0x68 (place) unless given
 MARKERS = dict(areas=[], lines=[], points=[])
 LANDUSE = {'items': [], 'tree': None}   # [(polygon, layer, class)] and an STRtree, set by load_landuse
+WATER_NAMES = {}                        # index into LANDUSE['items'] -> name, for the classes in NAME_CODES
+NAME_CODES = {0x015: 0x88}              # shape class -> label code: a lake's name
+# Smallest lake that gets a name, per (level, band), in level-1 parcel areas. Measured on a
+# shipped tile: half the lakes of that size carry the entry.
+NAME_MIN = {(1, 0x8000): 0.005, (1, 0x4000): 0.04, (2, 0x4000): 1.0, (2, 0x1000): 1.0}
+L1_PARCEL = clarion_bg.MESH_W / 32 * clarion_bg.MESH_H / 32   # square degrees
 LANDUSE_MIN = {1: 1e-7, 2: 4e-6}        # smallest land-use polygon drawn per level, in square degrees
 POIS = {}                               # (level, row, col) -> [(x, y, code)], set by load_pois
 DROPPED = dict(sea_polys=0, coastl=0, landuse=0, empty_sea_label=0)   # silent drops, counted for the build log
@@ -46,7 +52,7 @@ def load_landuse(path, classes=None):
     import json
 
     from shapely.geometry import shape
-    items = []
+    items, names = [], {}
     with open(path) as fh:
         feats = json.load(fh)['features']
     classes = {**clarion_bg.AREA_CLASSES, **(classes or {})}
@@ -58,7 +64,10 @@ def load_landuse(path, classes=None):
         g = shape(f['geometry'])
         for p in (g.geoms if hasattr(g, 'geoms') else [g]):
             if p.geom_type == 'Polygon' and not p.is_empty:
+                if cls in NAME_CODES and f['properties'].get('name'):
+                    names[len(items)] = f['properties']['name'].upper()
                 items.append((p, layer, cls))
+    WATER_NAMES.clear(); WATER_NAMES.update(names)
     LANDUSE['items'] = items
     LANDUSE['tree'] = STRtree([p for p, _, _ in items]) if items else None
     print(f'land use {len(items)} polygons from {path}')
@@ -111,6 +120,42 @@ def landuse_layers(level, rect, lon0, lat0, w, h, land=None):
     return out
 
 
+def water_labels(level, rect, lon0, lat0, w, h):
+    """Names of the lakes in one parcel. A band's entries sit on the sea label's grid where
+    the lake is wide enough to hold a grid point; a smaller lake gets one entry at a point
+    inside it."""
+    from shapely.geometry import Point
+    out = []
+    if LANDUSE['tree'] is None or not WATER_NAMES or level not in bg_encode.LABEL_BANDS:
+        return out
+    for i in LANDUSE['tree'].query(rect):
+        text = WATER_NAMES.get(int(i))
+        if text is None:
+            continue
+        poly, _, cls = LANDUSE['items'][i]
+        if not poly.intersects(rect):
+            continue
+        for k, band in enumerate(bg_encode.LABEL_BANDS[level]):
+            floor = NAME_MIN.get((level, band))
+            if floor is None or poly.area < floor * L1_PARCEL:
+                continue
+            step = (bg_encode.SEA_GRID[0] * w * 2 ** k, bg_encode.SEA_GRID[1] * h * 2 ** k)
+            x0, y0, x1, y1 = poly.bounds
+            if level in bg_encode.SEA_GRID_LEVELS and any(
+                    poly.contains(Point(p)) for p in bg_encode.grid_points(x0, y0, x1 - x0, y1 - y0, *step)):
+                pts = [p for p in bg_encode.grid_points(lon0, lat0, w, h, *step) if poly.contains(Point(p))]
+            elif level in bg_encode.SEA_GRID_LEVELS:
+                rp = poly.representative_point()
+                pts = [(rp.x, rp.y)] if lon0 <= rp.x < lon0 + w and lat0 <= rp.y < lat0 + h else []
+            else:
+                inter = poly.intersection(rect)
+                rp = inter.representative_point() if not inter.is_empty and inter.area > 0 else None
+                pts = [(rp.x, rp.y)] if rp is not None else []
+            out += [(band | NAME_CODES[cls], 0x2800, bg_encode.quant(lon, lon0, w), bg_encode.quant(lat, lat0, h), text)
+                    for lon, lat in pts]
+    return out
+
+
 def clean_land(land, level):
     """Land, coast lines and their index for one level; islands below the level's area
     floor are dropped and the rest simplified."""
@@ -159,6 +204,7 @@ def encode_level_fast(level, y0, x0, land_local, coast, tree, coverage, sea=None
             if not pl.intersects(rect):
                 extra = {}
             else:
+                extra_labels += water_labels(level, rect, lon0, lat0, w, h)
                 extra = landuse_layers(level, rect, lon0, lat0, w, h,
                                        None if pl.contains(rect) else land_local.intersection(rect))
             if not pl.intersects(rect):          # open sea
