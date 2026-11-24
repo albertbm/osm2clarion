@@ -365,3 +365,38 @@ class TestCollapse(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestLevel5OnePiece(unittest.TestCase):
+    """Factory level 5 is one piece but for a few islands: 36,320 of 36,432 nodes on QY7 and
+    82,360 of 82,538 on QY8 are in the largest part."""
+
+    def setUp(self):
+        self.old = fa_encode.LEVEL5_ROUTES, fa_encode.PIECES, fa_encode.OFF5
+
+    def tearDown(self):
+        fa_encode.LEVEL5_ROUTES, fa_encode.PIECES, fa_encode.OFF5 = self.old
+
+    def way(self, wid, ref, pts, hw='trunk'):
+        return dict(id=wid, hw=hw, ref=ref, nodes=[list(p) for p in pts])
+
+    def test_a_far_stretch_of_a_route_stays_on_level_4(self):
+        ways = [self.way(1, '1', [(0, 60), (1, 60)]), self.way(2, '1', [(1, 60), (2, 60)]),
+                self.way(3, '1', [(5, 60), (5.01, 60)]),            # the same number, joined to nothing
+                self.way(4, '100', [(1, 60), (1, 62)], 'secondary')]
+        fa_encode.pick_level5(ways, share=0.3)
+        self.assertEqual(fa_encode.coarse_levels('trunk', '1', None, 1), (5, 4))
+        self.assertEqual(fa_encode.coarse_levels('trunk', '1', None, 3), (4,))
+        self.assertEqual(fa_encode.coarse_levels('secondary', '100', None, 4), (4,))
+
+    def test_a_ferry_that_joins_no_level_5_road_stays_on_level_4(self):
+        ways = [self.way(1, '1', [(0, 60), (2, 60)]), self.way(2, '100', [(2, 60), (2, 62)], 'secondary'),
+                self.way(3, None, [(2, 62), (2.1, 62)], 'ferry'), self.way(4, None, [(0, 60), (0, 59.9)], 'ferry')]
+        fa_encode.pick_level5(ways, share=0.3)
+        self.assertEqual(fa_encode.coarse_levels('ferry', None, None, 3), (4,))
+        self.assertEqual(fa_encode.coarse_levels('ferry', None, None, 4), (5, 4))
+
+    def test_two_large_parts_both_stay(self):
+        ways = [self.way(1, '1', [(0, 60), (2, 60)]), self.way(2, '1', [(5, 60), (6, 60)])]
+        fa_encode.pick_level5(ways, share=1.0)
+        self.assertEqual(fa_encode.OFF5, frozenset())

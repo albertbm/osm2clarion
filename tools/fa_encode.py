@@ -165,6 +165,10 @@ JUNCTIONS = ('roundabout', 'circular')
 LEVEL5_SHARE = 0.40
 LEVEL5_ROUTES = None   # pick_level5 sets it; None puts every level-4 road on level 5
 PIECES = None          # pick_level5 sets it: {way id: levels} of the unnumbered pieces kept
+OFF5 = frozenset()     # pick_level5 sets it: ways of a level-5 route left on level 4
+# A stretch of level 5 that joins nothing is no use to a search across it. The factory's level 5
+# is one piece but for a few islands: 36,320 of 36,432 nodes on QY7, 82,360 of 82,538 on QY8.
+LEVEL5_PART = 0.05     # a separate part stays on level 5 from this share of its km
 
 def coarse_levels(hw, ref=None, junction=None, wid=None):
     """The coarse levels that carry a level-2 link of this way, highest first. Class 6, a
@@ -173,12 +177,12 @@ def coarse_levels(hw, ref=None, junction=None, wid=None):
     cls = CLASSES.get(hw, DEFAULT)[1]
     if cls not in NUMBERED and cls != 10: return ()
     if not ref:
-        if cls == 10: return (5, 4)
+        if cls == 10: return (4,) if wid in OFF5 else (5, 4)
         if PIECES is not None: return PIECES.get(wid, ())
         return (5, 4) if hw.endswith('_link') or junction in JUNCTIONS else ()
     # a numbered ferry is part of its route: level 5 only with the rest of it
-    if LEVEL5_ROUTES is None or LEVEL5_ROUTES & set(routes(ref)): return (5, 4)
-    return (4,)
+    if LEVEL5_ROUTES is None: return (5, 4)
+    return (5, 4) if LEVEL5_ROUTES & set(routes(ref)) and wid not in OFF5 else (4,)
 
 def routes(ref):
     """The route numbers of one ref tag ('4;13' is on two routes)."""
@@ -217,12 +221,25 @@ def bridging(pieces, roads):
         for p in pieces[k]['nodes']: todo += at[tuple(p)] & alive
     return [pieces[k] for k in sorted(alive)]
 
+def parts(ways):
+    """The ways in connected parts, two ways joined wherever they share a point."""
+    root = list(range(len(ways)))
+    def find(k):
+        while root[k] != k: root[k] = root[root[k]]; k = root[k]
+        return k
+    first = {}
+    for k, w in enumerate(ways):
+        for p in w['nodes']: root[find(k)] = find(first.setdefault(tuple(p), k))
+    out = collections.defaultdict(list)
+    for k, w in enumerate(ways): out[find(k)].append(w)
+    return list(out.values())
+
 def pick_level5(ways, share=LEVEL5_SHARE):
     """Set PIECES and LEVEL5_ROUTES. Level 4 keeps the unnumbered pieces between its roads;
     level 5 takes whole routes by route_rank until it has `share` of the level-4 km, then the
     pieces between its own roads. Returns (level-5 km, level-4 km)."""
-    global LEVEL5_ROUTES, PIECES
-    LEVEL5_ROUTES, PIECES = set(), {}
+    global LEVEL5_ROUTES, PIECES, OFF5
+    LEVEL5_ROUTES, PIECES, OFF5 = set(), {}, frozenset()
     numbered = [w for w in ways if w.get('ref') and coarse_levels(w['hw'], w['ref'])]
     ferries = [w for w in ways if not w.get('ref') and w['hw'] == 'ferry']
     pieces = [w for w in ways if not w.get('ref') and CLASSES.get(w['hw'], DEFAULT)[1] in NUMBERED]
@@ -238,8 +255,16 @@ def pick_level5(ways, share=LEVEL5_SHARE):
         LEVEL5_ROUTES.add(r)
         for w in per[r]:
             if id(w) not in taken: taken.add(id(w)); km5 += way_km(w['nodes'])
-    pieces5 = bridging(pieces4, [w for w in numbered if id(w) in taken] + ferries)
-    km5 += sum(way_km(w['nodes']) for w in pieces5)
+    roads5 = [w for w in numbered if id(w) in taken] + ferries
+    pieces5 = bridging(pieces4, roads5)
+    # small separate parts go back to level 4, and the pieces that only joined them with them
+    whole = parts(roads5 + pieces5)
+    size = [sum(way_km(w['nodes']) for w in part) for part in whole]
+    off = [w for part, km in zip(whole, size) if km < LEVEL5_PART * sum(size) and km < max(size) for w in part]
+    OFF5 = frozenset(w['id'] for w in off)
+    roads5 = [w for w in roads5 if w['id'] not in OFF5]
+    pieces5 = bridging([w for w in pieces5 if w['id'] not in OFF5], roads5)
+    km5 = sum(way_km(w['nodes']) for w in roads5 + pieces5)
     PIECES = {w['id']: (4,) for w in pieces4}
     PIECES.update({w['id']: (5, 4) for w in pieces5})
     return km5, km4
