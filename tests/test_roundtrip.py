@@ -657,12 +657,21 @@ class TestLabelBands(unittest.TestCase):
                          [(0x4068, 0x4800, 512, 1024, 0x34d9, 'VIK'), (0x1068, 0x4800, 512, 1024, 0x69b1, 'VIK'),
                           (0x4069, 0x4800, 1024, 1024, 0x34d9, 'BORG'), (0x1069, 0x4800, 1024, 1024, 0x69b1, 'BORG')])
 
-    def test_level_2_sea_has_one_entry_per_band(self):
+    def test_level_2_sea_repeats_on_the_level_1_grid(self):
         records = self.open_sea(2)
         self.assertTrue(records)
+        close = wide = 0
         for ents in records:
-            self.assertEqual([(t, f, x, y) for t, f, x, y, *_ in ents],
-                             [(0x4089, 0x2800, 1024, 1024), (0x1089, 0x2800, 1024, 1024)])
+            types = [t for t, *_ in ents]
+            self.assertEqual(set(types) - {0x4089, 0x1089}, set())
+            self.assertIn(types.count(0x4089), (1, 2, 4))
+            self.assertLessEqual(types.count(0x1089), 1)
+            spots = {(x, y) for t, _, x, y, *_ in ents if t == 0x4089}
+            self.assertTrue(all((x, y) in spots for t, _, x, y, *_ in ents if t == 0x1089),
+                            'the wider band takes every other point of the closer one')
+            close += types.count(0x4089); wide += types.count(0x1089)
+        self.assertAlmostEqual(close / len(records), 1 / (0.8 * 0.64), delta=0.3)
+        self.assertAlmostEqual(wide / len(records), 1 / (1.6 * 1.28), delta=0.2)
 
     def test_coarse_levels_keep_one_sea_entry(self):
         from shapely.geometry import box
@@ -737,6 +746,24 @@ class TestLabelBands(unittest.TestCase):
         self.assertTrue(named)
         for ents in named:
             self.assertEqual([t for t, *_ in ents], [0x4088, 0x1088])
+
+    def test_level_2_lake_is_on_the_grid_or_at_its_own_point(self):
+        from shapely.geometry import Point, box
+        lon0, lat0, w, h = clarion_bg.parcel_geo(2, 96, 896, 0, 2)
+        lake = box(lon0 + w * 0.1, lat0 + h * 0.1, lon0 + w * 1.5, lat0 + h * 1.2)    # 1.5 level-2 parcels
+        x0, y0, x1, y1 = lake.bounds
+        grid = [p for p in bg_encode.grid_points(x0, y0, x1 - x0, y1 - y0, 0.8 * w, 0.64 * h) if lake.contains(Point(p))]
+        wide = [p for p in bg_encode.grid_points(x0, y0, x1 - x0, y1 - y0, 1.6 * w, 1.28 * h) if lake.contains(Point(p))]
+        self.assertTrue(grid)
+        self.assertFalse(wide, 'the test wants a lake the wider grid misses')
+        ents = [(t, plon + x / 2048 * pw, plat + y / 2048 * ph)
+                for (row, col), v in self.lake_entries(2, lake, 96, 896).items()
+                for plon, plat, pw, ph in [clarion_bg.parcel_geo(2, 96, 896, row, col)] for t, _, x, y, _, _ in v]
+        self.assertEqual(sum(t == 0x4088 for t, *_ in ents), len(grid))
+        self.assertEqual(sum(t == 0x1088 for t, *_ in ents), 1, 'one entry at the polygon point')
+        rp = lake.representative_point()
+        self.assertTrue(any(t == 0x1088 and abs(lon - rp.x) < w / 1000 and abs(lat - rp.y) < h / 1000
+                            for t, lon, lat in ents))
 
     def test_bay_is_drawn_and_named_on_the_sea_only(self):
         import json

@@ -166,16 +166,12 @@ def water_labels(level, rect, lon0, lat0, w, h, sea=None):
             if level in bg_encode.SEA_GRID_LEVELS and any(
                     poly.contains(Point(p)) for p in bg_encode.grid_points(x0, y0, x1 - x0, y1 - y0, *step)):
                 pts = [p for p in bg_encode.grid_points(lon0, lat0, w, h, *step) if poly.contains(Point(p))]
-            elif level in bg_encode.SEA_GRID_LEVELS:
+            else:
                 rp = poly.representative_point()
                 pts = [(rp.x, rp.y)] if lon0 <= rp.x < lon0 + w and lat0 <= rp.y < lat0 + h else []
                 if pts and wet and not sea.contains(rp):   # the bay's own point is on land here
                     part = poly.intersection(sea)
                     pts = [part.representative_point().coords[0]] if part.area > 0 else []
-            else:
-                inter = poly.intersection(rect)
-                rp = inter.representative_point() if not inter.is_empty and inter.area > 0 else None
-                pts = [(rp.x, rp.y)] if rp is not None else []
             out += [(band | code, 0x2800, bg_encode.quant(lon, lon0, w), bg_encode.quant(lat, lat0, h), text)
                     for lon, lat in pts if not wet or sea.contains(Point(lon, lat))]
     return out

@@ -18,7 +18,7 @@ LABEL_BANDS = {1: (0x8000, 0x4000), 2: (0x4000, 0x1000), 3: (0x8000, 0x2000), 4:
 POINT_OFFSETS = (0x34d9, 0x69b1)   # text offset of a point label (dx, dy bytes), closer band then wider
 POINT_CODES = {0x68, 0x69} | set(range(0xc8, 0xd3))   # point label codes the unit draws
 SEA_GRID = (0.8, 0.64)             # spacing of repeated sea labels in parcels; the wider band doubles it
-SEA_GRID_LEVELS = (1, 3)           # level 2 and the coarse levels carry one entry per band
+SEA_GRID_LEVELS = (1, 2, 3)        # the coarse levels carry one entry per band
 
 def band_labels(level, code, x, y, text, flags=0x2800, offsets=None):
     """One names entry per scale band of the level: [(type, flags, x, y, text[, offset])]."""
@@ -42,7 +42,7 @@ def grid_points(lon0, lat0, w, h, sx, sy):
     return [(i * sx, j * sy) for j in ys for i in xs]
 
 def sea_labels(level, lon0, lat0, w, h, text, at, inside=None):
-    """Sea name entries for a parcel. Levels 1 and 3 repeat the name on a grid, as the shipped
+    """Sea name entries for a parcel. Levels 1 to 3 repeat the name on a grid, as the shipped
     tiles do (one to four entries on the closer band, at most one on the wider); `at` (lon, lat)
     is used where the grid gives none. `inside(lon, lat)` keeps the grid off the land."""
     if level not in SEA_GRID_LEVELS:
