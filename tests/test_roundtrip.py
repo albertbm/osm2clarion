@@ -765,6 +765,53 @@ class TestLabelBands(unittest.TestCase):
         self.assertTrue(any(t == 0x1088 and abs(lon - rp.x) < w / 1000 and abs(lat - rp.y) < h / 1000
                             for t, lon, lat in ents))
 
+    def test_no_two_water_names_share_a_spot(self):
+        import json
+
+        from shapely.geometry import Point, box
+        from shapely.strtree import STRtree
+
+        import bg_tiles
+        y0, x0 = 96, 896
+        lon0, lat0, w, h = clarion_bg.parcel_geo(2, y0, x0, 1, 1)
+        sound = box(lon0, lat0, lon0 + w * 2, lat0 + h * 2)                                # 2 x 2 level-2 parcels
+        cove = box(lon0 + w * 0.2, lat0 + h * 0.2, lon0 + w * 1.1, lat0 + h * 1.0)       # a third of it, in the sound
+        tarn = box(lon0 + w * 1.3, lat0 + h * 1.3, lon0 + w * 1.4, lat0 + h * 1.4)       # a named lake in the sound
+        fc = {'type': 'FeatureCollection', 'features': [
+            {'type': 'Feature', 'properties': {'kind': k, 'name': n}, 'geometry': g.__geo_interface__}
+            for k, n, g in (('bay', 'Kollafjörður', sound), ('bay', 'Elliðaárvogur', cove), ('water', 'Tjörn', tarn))]}
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
+            json.dump(fc, f)
+        try:
+            bg_tiles.load_landuse(f.name)
+            per = {}
+            for level in (1, 2):
+                n = clarion_bg.LEVELS[level]['dir_meshes']
+                for dy in range(0, 2, n):
+                    for dx in range(0, 2, n):
+                        recs = bg_tiles.encode_level_fast(level, y0 + dy, x0 + dx, box(0, 0, 0, 0), [], STRtree([]),
+                                                          sound.buffer(w / 100), sea='HAF')
+                        for row, cols in recs.items():
+                            for col, (plain, _) in cols.items():
+                                plon, plat, pw, ph = clarion_bg.parcel_geo(level, y0 + dy, x0 + dx, row, col)
+                                for t, _, x, y, _, text in self.entries(plain):
+                                    if t & 0xff in (0x87, 0x88, 0x89):
+                                        per.setdefault((level, y0 + dy, x0 + dx, row, col, x, y), set()).add(text)
+                                        per[(level, y0 + dy, x0 + dx, row, col, x, y)].add(
+                                            ('at', round(plon + x / 2048 * pw, 6), round(plat + y / 2048 * ph, 6)))
+        finally:
+            bg_tiles.LANDUSE.update(items=[], tree=None)
+            bg_tiles.WATER_NAMES.clear(); bg_tiles.SEA_ITEMS.clear(); bg_tiles.NAME_SHAPES.clear()
+            os.unlink(f.name)
+        names = {k: {t for t in v if isinstance(t, str)} for k, v in per.items()}
+        self.assertEqual([k for k, v in names.items() if len(v) > 1], [])
+        seen = set().union(*names.values())
+        self.assertTrue({'KOLLAFJÖRÐUR', 'ELLIÐAÁRVOGUR', 'TJÖRN'} <= seen, seen)
+        for k, v in per.items():
+            (_, lon, lat), = [t for t in v if not isinstance(t, str)]
+            if 'KOLLAFJÖRÐUR' in v:
+                self.assertFalse(cove.buffer(-w / 100).contains(Point(lon, lat)), 'the sound is named off the cove')
+
     def test_bay_is_drawn_and_named_on_the_sea_only(self):
         import json
 

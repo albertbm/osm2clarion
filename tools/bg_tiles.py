@@ -18,6 +18,7 @@ SEA = ''
 MARKERS = dict(areas=[], lines=[], points=[])
 LANDUSE = {'items': [], 'tree': None}   # [(polygon, layer, class)] and an STRtree, set by load_landuse
 WATER_NAMES = {}                        # index into LANDUSE['items'] -> (label code, name)
+NAME_SHAPES = {}                        # index -> the named water less the smaller named water inside it
 NAME_CODES = {'water': 0x88, 'bay': 0x87}   # kind -> label code: lakes, and bays and fjords
 SEA_ITEMS = set()                       # indexes of the items that lie in the sea (bays)
 NOWHERE = box(0, 0, 0, 0)               # an empty land, for a parcel that is all sea
@@ -54,7 +55,7 @@ def load_landuse(path, classes=None):
     import json
 
     from shapely.geometry import shape
-    items, names, at_sea = [], {}, set()
+    items, names, at_sea, size = [], {}, set(), {}
     with open(path) as fh:
         feats = json.load(fh)['features']
     classes = {**clarion_bg.AREA_CLASSES, **(classes or {})}
@@ -68,6 +69,7 @@ def load_landuse(path, classes=None):
             if p.geom_type == 'Polygon' and not p.is_empty:
                 if kind in NAME_CODES and f['properties'].get('name'):
                     names[len(items)] = (NAME_CODES[kind], f['properties']['name'].upper())
+                    size[len(items)] = (p.area, g.area)
                 if kind == 'bay':
                     at_sea.add(len(items))
                 items.append((p, layer, cls))
@@ -75,6 +77,14 @@ def load_landuse(path, classes=None):
     SEA_ITEMS.clear(); SEA_ITEMS.update(at_sea)
     LANDUSE['items'] = items
     LANDUSE['tree'] = STRtree([p for p, _, _ in items]) if items else None
+    NAME_SHAPES.clear()
+    for i in names:
+        poly = items[i][0]
+        # a lake that is also one part of a named group of lakes keeps its own name
+        inner = [items[j][0] for j in map(int, LANDUSE['tree'].query(poly))
+                 if j in names and size[j] < size[i] and items[j][0].intersects(poly)]
+        if inner:   # factory water shapes never overlap, so a spot carries one name
+            NAME_SHAPES[i] = poly.difference(unary_union(inner))
     print(f'land use {len(items)} polygons from {path}')
 
 
@@ -153,7 +163,7 @@ def water_labels(level, rect, lon0, lat0, w, h, sea=None):
         if text is None:
             continue
         code, text = text
-        poly = LANDUSE['items'][i][0]
+        poly = NAME_SHAPES.get(int(i), LANDUSE['items'][i][0])
         wet = int(i) in SEA_ITEMS and sea is not rect      # test each point against the parcel's sea
         if (int(i) in SEA_ITEMS and sea is None) or not poly.intersects(rect):
             continue
