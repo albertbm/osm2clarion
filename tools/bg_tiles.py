@@ -26,6 +26,7 @@ NOWHERE = box(0, 0, 0, 0)               # an empty land, for a parcel that is al
 # shipped tile: half the lakes of that size carry the entry.
 NAME_MIN = {(1, 0x8000): 0.005, (1, 0x4000): 0.04, (2, 0x4000): 1.0, (2, 0x1000): 1.0}
 L1_PARCEL = clarion_bg.MESH_W / 32 * clarion_bg.MESH_H / 32   # square degrees
+WATER_CLASSES = (0x014, 0x015)          # bays and rivers, lakes
 LANDUSE_MIN = {1: 1e-7, 2: 4e-6}        # smallest land-use polygon drawn per level, in square degrees
 POIS = {}                               # (level, row, col) -> [(x, y, code)], set by load_pois
 DROPPED = dict(sea_polys=0, coastl=0, landuse=0, empty_sea_label=0)   # silent drops, counted for the build log
@@ -114,8 +115,8 @@ def poi_icons(level, lon0, lat0):
 def landuse_layers(level, rect, lon0, lat0, w, h, land=None, water=None):
     """{layer: shapes} of the land use inside one parcel, outer rings only. land, when
     given, cuts woods and parks that run out over the sea to the parcel's actual land.
-    Bays are cut to water, the parcel's sea, and left out where it has none; they keep
-    their holes and have no area floor."""
+    Bays are cut to water, the parcel's sea, and left out where it has none; they have no
+    area floor. Water (bays, lakes, rivers) keeps its holes."""
     if LANDUSE['tree'] is None:
         return {}
     prefix = LEVELS[level]['seatype'] & 0xf000
@@ -140,8 +141,8 @@ def landuse_layers(level, rect, lon0, lat0, w, h, land=None, water=None):
                 continue
             if p.is_empty:
                 continue
-            # an island inside a bay is a hole in it, and a ring fills its holes
-            for q in (bg_encode.no_holes(p) if bay else [p]):
+            # an island in a bay or a lake is a hole in it, and a ring fills its holes
+            for q in (bg_encode.no_holes(p) if cls in WATER_CLASSES else [p]):
                 s = bg_encode.ring_shape(q.exterior, lon0, lat0, w, h, prefix | cls)
                 if s:
                     out.setdefault(layer, []).append(s)

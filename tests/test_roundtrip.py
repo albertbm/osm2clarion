@@ -898,6 +898,33 @@ class TestLabelBands(unittest.TestCase):
         self.assertLess(drawn.intersection(island).area, 0.02 * island.area)
         self.assertGreater(drawn.area, 0.99 * (2047 * 2047 - island.area), 'the bay still fills the water')
 
+    def test_island_in_a_lake_stays_land(self):
+        import json
+
+        from shapely.geometry import Point, Polygon, box
+        from shapely.ops import unary_union
+
+        import bg_tiles
+        lon0, lat0, w, h = clarion_bg.parcel_geo(1, 96, 898, 7, 9)
+        lake = box(lon0 + w * 0.2, lat0 + h * 0.2, lon0 + w * 0.8, lat0 + h * 0.8).difference(
+            box(lon0 + w * 0.4, lat0 + h * 0.4, lon0 + w * 0.6, lat0 + h * 0.6))
+        fc = {'type': 'FeatureCollection', 'features': [
+            {'type': 'Feature', 'properties': {'kind': 'water'}, 'geometry': lake.__geo_interface__}]}
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
+            json.dump(fc, f)
+        try:
+            bg_tiles.load_landuse(f.name)
+            extra = bg_tiles.landuse_layers(1, box(lon0, lat0, lon0 + w, lat0 + h), lon0, lat0, w, h)
+        finally:
+            bg_tiles.LANDUSE.update(items=[], tree=None)
+            os.unlink(f.name)
+        self.assertEqual({s['type'] for s in extra[7]}, {0xc015})
+        drawn = unary_union([Polygon(s['pts']) for s in extra[7]])
+        island = box(819, 819, 1229, 1229)                       # the middle fifth, in parcel units
+        self.assertFalse(drawn.contains(Point(1024, 1024)), 'no lake shape over the island')
+        self.assertLess(drawn.intersection(island).area, 0.02 * island.area)
+        self.assertGreater(drawn.area, 0.99 * (1229 * 1229 - island.area), 'the lake still fills the water')
+
     def test_small_bay_piece_is_still_water(self):
         from shapely.geometry import Point, box
         import bg_tiles
