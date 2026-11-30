@@ -416,10 +416,18 @@ class TestLevel5OnePiece(unittest.TestCase):
         fa_encode.pick_level5(ways, share=1.0)
         self.assertEqual(fa_encode.OFF5, frozenset())
 
+    def test_a_long_ferry_that_lands_on_no_level_5_road_stays_on_level_4(self):
+        ways = [self.way(1, '1', [(0, 60), (2, 60)]), self.way(2, '100', [(2, 60), (2, 62)], 'primary'),
+                self.way(3, None, [(2, 62), (20, 62)], 'ferry')]            # longer than every road together
+        fa_encode.pick_level5(ways, share=0.3)
+        self.assertEqual(fa_encode.coarse_levels('ferry', None, None, 3), (4,))
+        self.assertEqual(fa_encode.coarse_levels('trunk', '1', None, 1), (5, 4))
+
 
 class TestLevel5Order(unittest.TestCase):
     """Factory level 5 falls with the class: motorway and trunk km are on it at 79% (QY7) and 84%
-    (QY8) of their level-4 km, the next class at 18 and 25%."""
+    (QY8) of their level-4 km, the next class at 18 and 25%. Its share of the level-4 road km is
+    43 and 46%, ferries left out."""
 
     def setUp(self):
         self.old = fa_encode.LEVEL5_ROUTES, fa_encode.PIECES, fa_encode.OFF5, fa_encode.OFF4
@@ -448,6 +456,15 @@ class TestLevel5Order(unittest.TestCase):
                 self.way(3, '5', [(2, 60), (3, 60)])]
         fa_encode.pick_level5(ways, share=0.3)
         self.assertEqual(fa_encode.LEVEL5_ROUTES, {'3'})
+
+    def test_ferries_take_none_of_the_share(self):
+        ways = [self.way(1, '1', [(0, 60), (1, 60)], 'trunk'), self.way(2, '2', [(1, 60), (2, 60)], 'trunk'),
+                self.way(3, '3', [(2, 60), (3, 60)], 'trunk'), self.way(4, '4', [(3, 60), (4, 60)], 'trunk'),
+                self.way(5, None, [(0, 60), (0, 20)], 'ferry')]            # lands on road 1, far longer than the roads
+        km5, km4 = fa_encode.pick_level5(ways, share=0.5)
+        self.assertEqual(fa_encode.LEVEL5_ROUTES, {'1', '2'}, 'half of the road km, whatever the ferry is')
+        self.assertEqual(fa_encode.coarse_levels('ferry', None, None, 5), (5, 4), 'it lands on a level-5 road')
+        self.assertGreater(km5, 0.9 * km4, 'the km handed back count the ferry')
 
 
 class TestNoLiftedStubs(unittest.TestCase):
