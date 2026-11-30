@@ -149,9 +149,43 @@ Layers and types seen (level 2 uses `0x50xx`, level 1 the same low byte with `0x
 
 Names section: `u16 6, u16 count` then five `ffff 0000` pairs, then entries
 `u16 type, u16 flags, u16 x, u16 y, u16 len, text` (0x4089/0x8089 area labels such as
-MAR MEDITERRANEO; 0x4068 point labels carry an extra u16 id before the length;
-0x00ff 0x2000 entries are road and ferry names, `1=name;2=ref` style). Level-1 records with
-roads carry further sub-blocks here that are not decoded.
+MAR MEDITERRANEO; 0x00ff 0x2000 entries are road and ferry names, `1=name;2=ref` style).
+Level-1 records with roads carry further sub-blocks here that are not decoded.
+
+The flags' top three bits give the entry's form. 0x2000 is the plain form above, drawn
+centred on x, y. 0x4000 has one more word before the length: two signed bytes, the text's x
+and y offset from the point in parcel units. Place labels (0x68) use it, with about 0x34d9
+on the closer band and 0x69b1 on the wider. 0x6000 has two more words, the second an angle.
+`len` is even and counts the padding byte.
+
+The type's low byte is the label code and its high byte a set of band bits. The unit draws
+an entry only while the map scale's band is among them, and each level is shown at two
+scales or more, so a name is written once per band:
+
+| level | scales | band |
+|---|---|---|
+| 1 | 50 m, 100 m | 0x8000 |
+| 1 | 200 m | 0x4000 |
+| 2 | 500 m | 0x4000 |
+| 2 | 1 km | 0x1000 |
+| 3 | 2 km | 0x8000 |
+| 3 | 4 km | 0x2000 |
+| 4 | 10 km, 16 km | 0x8000 |
+| 5 | 64 km | 0x8000 |
+| 6 | 160 km and wider | 0x8000 |
+
+Measured on the shipped QY8 tiles: level 1 carries water and place names as 0x80cc and
+0x40cc, level 2 as 0x40cc and 0x10cc, level 3 as 0x80cc and 0x20cc, levels 4 and 5 as
+0x80cc alone. Sea, bay and lake names repeat on a grid inside their own polygon at levels 1
+to 3. The grid step is the same in parcel units at every level: about 0.8 parcel east-west
+and 0.64 north-south on the closer band (one to four entries a parcel), and every other point
+both ways on the wider band (at most one). Water too small to hold a grid point gets one
+entry at a single point of its polygon, the same point at every level and band where it is
+big enough. On the Leeds tile the North Sea has 1,101 level-2 entries on 0x4089 in 524
+parcels and 217 on 0x1089, so most level-2 parcels carry no sea name on the 1 km band. Codes
+0x82 to 0x89 (river, canal, island, bay, lake, sea) and 0x68, 0x69, 0xc8 to 0xd2 (places
+and landmarks) draw. Codes 0x8c to 0x95 (forest, park, reserve, golf, airport) are on the
+tiles but the unit never draws them.
 
 ### Section 2
 

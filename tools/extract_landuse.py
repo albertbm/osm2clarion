@@ -20,6 +20,7 @@ RULES = [
     ('natural', {'water'}, 'water'),
     ('landuse', {'reservoir', 'basin'}, 'water'),
     ('waterway', {'riverbank', 'dock', 'canal'}, 'river'),
+    ('natural', {'bay', 'strait'}, 'bay'),
     ('landuse', {'forest'}, 'forest'),
     ('natural', {'wood'}, 'forest'),
     ('natural', {'heath', 'scrub'}, 'heath'),

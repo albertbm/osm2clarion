@@ -595,6 +595,296 @@ class TestSeaPolygonHoles(unittest.TestCase):
             self.assertFalse(Polygon(s['pts']).contains(Point(cx, cy)), 'the island centre stays sea-free')
 
 
+@unittest.skipIf(bg_encode is None, 'needs shapely')
+class TestLabelBands(unittest.TestCase):
+    """A names entry draws only at the scales of its band bit, so each level writes its own bands."""
+
+    @staticmethod
+    def entries(plain):
+        names = clarion_bg.parse_record(plain)['sections'].get('names', b'')
+        if not names: return []
+        off, n = struct.unpack_from('>HH', names, 0)
+        out, q = [], off * 4
+        for _ in range(n):
+            typ, flags, x, y = struct.unpack_from('>HHHH', names, q)
+            q += 8
+            word = None
+            if flags & 0xe000 == 0x4000:
+                word, = struct.unpack_from('>H', names, q); q += 2
+            ln, = struct.unpack_from('>H', names, q)
+            out.append((typ, flags, x, y, word, names[q + 2:q + 2 + ln].rstrip(b'\0').decode()))
+            q += 2 + ln
+        return out
+
+    def open_sea(self, level):
+        from shapely.geometry import box
+        from shapely.strtree import STRtree
+
+        import bg_tiles
+        yb, xb = clarion_bg.tile_cell('B60R080R')
+        cell = box(clarion_bg.mesh_to_lon(xb), clarion_bg.mesh_to_lat(yb),
+                   clarion_bg.mesh_to_lon(xb + 1), clarion_bg.mesh_to_lat(yb + 1))
+        recs = bg_tiles.encode_level_fast(level, yb, xb, box(0, 0, 0, 0), [], STRtree([]), cell, sea='HAF')
+        return [self.entries(plain) for row in recs.values() for plain, _ in row.values()]
+
+    def test_bands_per_level(self):
+        self.assertEqual(bg_encode.band_labels(1, 0x88, 5, 6, 'VATN'),
+                         [(0x8088, 0x2800, 5, 6, 'VATN'), (0x4088, 0x2800, 5, 6, 'VATN')])
+        self.assertEqual([t for t, *_ in bg_encode.band_labels(2, 0x87, 0, 0, 'F')], [0x4087, 0x1087])
+        self.assertEqual([t for t, *_ in bg_encode.band_labels(3, 0x89, 0, 0, 'S')], [0x8089, 0x2089])
+        self.assertEqual([t for t, *_ in bg_encode.band_labels(5, 0x89, 0, 0, 'S')], [0x8089])
+
+    def test_point_label_in_both_bands(self):
+        from shapely.geometry import box
+        from shapely.strtree import STRtree
+
+        import bg_tiles
+        self.assertEqual(bg_encode.point_labels(1, 0x68, 7, 9, 'VIK'),
+                         [(0x8068, 0x4800, 7, 9, 'VIK', 0x34d9), (0x4068, 0x4800, 7, 9, 'VIK', 0x69b1)])
+        self.assertEqual([(t, o) for t, *_, o in bg_encode.point_labels(2, 0xcf, 0, 0, 'X')],
+                         [(0x40cf, 0x34d9), (0x10cf, 0x69b1)])
+        with self.assertRaises(AssertionError):
+            bg_encode.point_labels(1, 0x90, 0, 0, 'GOLF')       # the unit never draws 0x90-0x95
+        level, y0, x0, row, col = 2, 96, 896, 3, 5
+        lon0, lat0, w, h = clarion_bg.parcel_geo(level, y0, x0, row, col)
+        rect = box(lon0, lat0, lon0 + w, lat0 + h)
+        bg_tiles.MARKERS['points'] = [(lon0 + w / 4, lat0 + h / 2, 'VIK'), (lon0 + w / 2, lat0 + h / 2, 'BORG', 0x69)]
+        try:
+            recs = bg_tiles.encode_level_fast(level, y0, x0, rect.buffer(1), [], STRtree([]), rect)
+        finally:
+            bg_tiles.MARKERS['points'] = []
+        self.assertEqual(self.entries(recs[row][col][0]),
+                         [(0x4068, 0x4800, 512, 1024, 0x34d9, 'VIK'), (0x1068, 0x4800, 512, 1024, 0x69b1, 'VIK'),
+                          (0x4069, 0x4800, 1024, 1024, 0x34d9, 'BORG'), (0x1069, 0x4800, 1024, 1024, 0x69b1, 'BORG')])
+
+    def test_level_2_sea_repeats_on_the_level_1_grid(self):
+        records = self.open_sea(2)
+        self.assertTrue(records)
+        close = wide = 0
+        for ents in records:
+            types = [t for t, *_ in ents]
+            self.assertEqual(set(types) - {0x4089, 0x1089}, set())
+            self.assertIn(types.count(0x4089), (1, 2, 4))
+            self.assertLessEqual(types.count(0x1089), 1)
+            spots = {(x, y) for t, _, x, y, *_ in ents if t == 0x4089}
+            self.assertTrue(all((x, y) in spots for t, _, x, y, *_ in ents if t == 0x1089),
+                            'the wider band takes every other point of the closer one')
+            close += types.count(0x4089); wide += types.count(0x1089)
+        self.assertAlmostEqual(close / len(records), 1 / (0.8 * 0.64), delta=0.3)
+        self.assertAlmostEqual(wide / len(records), 1 / (1.6 * 1.28), delta=0.2)
+
+    def test_coarse_levels_keep_one_sea_entry(self):
+        from shapely.geometry import box
+        from shapely.strtree import STRtree
+
+        import bg_tiles
+        import lev_build
+        for level in (5, 4):
+            lon0, lat0, w, h = clarion_bg.parcel_geo(level, 32, 904, 3, 2)
+            recs = bg_tiles.encode_level_fast(level, 32, 904, box(0, 0, 0, 0), [], STRtree([]),
+                                              box(lon0, lat0, lon0 + w, lat0 + h).buffer(-w / 10), sea='HAF')
+            D = lev_build.directory(level, 32, 904, recs)
+            kept = [r for row in D['rows'] if row for r in row if r]
+            self.assertEqual(len(kept), 1)
+            self.assertEqual([(t, f) for t, f, *_ in self.entries(kept[0]['plain'])], [(0x8089, 0x2800)])
+
+    def lake_entries(self, level, lake, y0=96, x0=898):
+        import json
+
+        from shapely.geometry import box
+        from shapely.strtree import STRtree
+
+        import bg_tiles
+        fc = {'type': 'FeatureCollection', 'features': [
+            {'type': 'Feature', 'properties': {'kind': 'water', 'name': 'Langavatn'}, 'geometry': lake.__geo_interface__}]}
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
+            json.dump(fc, f)
+        try:
+            bg_tiles.load_landuse(f.name)
+            cover = lake.envelope.buffer(1e-6)
+            recs = bg_tiles.encode_level_fast(level, y0, x0, cover.buffer(1), [], STRtree([]), cover)
+        finally:
+            bg_tiles.LANDUSE.update(items=[], tree=None)
+            bg_tiles.WATER_NAMES.clear()
+            os.unlink(f.name)
+        return {(row, col): self.entries(plain) for row, cols in recs.items() for col, (plain, _) in cols.items()}
+
+    def test_small_lake_is_named_once_on_the_closer_band(self):
+        from shapely.geometry import box
+        lon0, lat0, w, h = clarion_bg.parcel_geo(1, 96, 898, 7, 9)
+        pond = box(lon0 + w * 0.5, lat0 + h * 0.5, lon0 + w * 0.6, lat0 + h * 0.6)       # 0.01 parcel
+        ents = [e for v in self.lake_entries(1, pond).values() for e in v]
+        self.assertEqual([(t, f, text) for t, f, _, _, _, text in ents], [(0x8088, 0x2800, 'LANGAVATN')])
+        x, y = ents[0][2:4]
+        self.assertTrue(bg_encode.quant(lon0 + w * 0.5, lon0, w) <= x <= bg_encode.quant(lon0 + w * 0.6, lon0, w))
+        self.assertTrue(bg_encode.quant(lat0 + h * 0.5, lat0, h) <= y <= bg_encode.quant(lat0 + h * 0.6, lat0, h))
+        speck = box(lon0 + w * 0.5, lat0 + h * 0.5, lon0 + w * 0.55, lat0 + h * 0.55)   # 0.0025 parcel
+        self.assertEqual([e for v in self.lake_entries(1, speck).values() for e in v], [])
+        self.assertEqual([e for v in self.lake_entries(2, pond, 96, 896).values() for e in v], [], 'too small for level 2')
+
+    def test_lake_gets_the_wider_band_from_its_size(self):
+        from shapely.geometry import box
+        lon0, lat0, w, h = clarion_bg.parcel_geo(1, 96, 898, 7, 9)
+        lake = box(lon0 + w * 0.3, lat0 + h * 0.3, lon0 + w * 0.55, lat0 + h * 0.55)     # 0.0625 parcel
+        types = sorted(t for v in self.lake_entries(1, lake).values() for t, *_ in v)
+        self.assertEqual(types, [0x4088, 0x8088])
+
+    def test_wide_lake_repeats_on_the_grid_and_reaches_level_2(self):
+        from shapely.geometry import Point, box
+        lon0, lat0, w, h = clarion_bg.parcel_geo(1, 96, 898, 4, 4)
+        lake = box(lon0, lat0, lon0 + w * 3, lat0 + h * 3)                               # 9 parcels
+        per = self.lake_entries(1, lake)
+        close = [t for v in per.values() for t, *_ in v].count(0x8088)
+        wide = [t for v in per.values() for t, *_ in v].count(0x4088)
+        self.assertTrue(12 <= close <= 20, close)     # 3 or 4 grid columns by 4 or 5 rows
+        self.assertTrue(2 <= wide <= 6, wide)
+        for (row, col), ents in per.items():
+            plon, plat, pw, ph = clarion_bg.parcel_geo(1, 96, 898, row, col)
+            for _, _, x, y, _, _ in ents:
+                self.assertTrue(lake.buffer(pw / 500).contains(Point(plon + x / 2048 * pw, plat + y / 2048 * ph)))
+        named = [ents for ents in self.lake_entries(2, lake, 96, 896).values() if ents]
+        self.assertTrue(named)
+        for ents in named:
+            self.assertEqual([t for t, *_ in ents], [0x4088, 0x1088])
+
+    def test_level_2_lake_is_on_the_grid_or_at_its_own_point(self):
+        from shapely.geometry import Point, box
+        lon0, lat0, w, h = clarion_bg.parcel_geo(2, 96, 896, 0, 2)
+        lake = box(lon0 + w * 0.1, lat0 + h * 0.1, lon0 + w * 1.5, lat0 + h * 1.2)    # 1.5 level-2 parcels
+        x0, y0, x1, y1 = lake.bounds
+        grid = [p for p in bg_encode.grid_points(x0, y0, x1 - x0, y1 - y0, 0.8 * w, 0.64 * h) if lake.contains(Point(p))]
+        wide = [p for p in bg_encode.grid_points(x0, y0, x1 - x0, y1 - y0, 1.6 * w, 1.28 * h) if lake.contains(Point(p))]
+        self.assertTrue(grid)
+        self.assertFalse(wide, 'the test wants a lake the wider grid misses')
+        ents = [(t, plon + x / 2048 * pw, plat + y / 2048 * ph)
+                for (row, col), v in self.lake_entries(2, lake, 96, 896).items()
+                for plon, plat, pw, ph in [clarion_bg.parcel_geo(2, 96, 896, row, col)] for t, _, x, y, _, _ in v]
+        self.assertEqual(sum(t == 0x4088 for t, *_ in ents), len(grid))
+        self.assertEqual(sum(t == 0x1088 for t, *_ in ents), 1, 'one entry at the polygon point')
+        rp = lake.representative_point()
+        self.assertTrue(any(t == 0x1088 and abs(lon - rp.x) < w / 1000 and abs(lat - rp.y) < h / 1000
+                            for t, lon, lat in ents))
+
+    def test_no_two_water_names_share_a_spot(self):
+        import json
+
+        from shapely.geometry import Point, box
+        from shapely.strtree import STRtree
+
+        import bg_tiles
+        y0, x0 = 96, 896
+        lon0, lat0, w, h = clarion_bg.parcel_geo(2, y0, x0, 1, 1)
+        sound = box(lon0, lat0, lon0 + w * 2, lat0 + h * 2)                                # 2 x 2 level-2 parcels
+        cove = box(lon0 + w * 0.2, lat0 + h * 0.2, lon0 + w * 1.1, lat0 + h * 1.0)       # a third of it, in the sound
+        tarn = box(lon0 + w * 1.3, lat0 + h * 1.3, lon0 + w * 1.4, lat0 + h * 1.4)       # a named lake in the sound
+        fc = {'type': 'FeatureCollection', 'features': [
+            {'type': 'Feature', 'properties': {'kind': k, 'name': n}, 'geometry': g.__geo_interface__}
+            for k, n, g in (('bay', 'Kollafjörður', sound), ('bay', 'Elliðaárvogur', cove), ('water', 'Tjörn', tarn))]}
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
+            json.dump(fc, f)
+        try:
+            bg_tiles.load_landuse(f.name)
+            per = {}
+            for level in (1, 2):
+                n = clarion_bg.LEVELS[level]['dir_meshes']
+                for dy in range(0, 2, n):
+                    for dx in range(0, 2, n):
+                        recs = bg_tiles.encode_level_fast(level, y0 + dy, x0 + dx, box(0, 0, 0, 0), [], STRtree([]),
+                                                          sound.buffer(w / 100), sea='HAF')
+                        for row, cols in recs.items():
+                            for col, (plain, _) in cols.items():
+                                plon, plat, pw, ph = clarion_bg.parcel_geo(level, y0 + dy, x0 + dx, row, col)
+                                for t, _, x, y, _, text in self.entries(plain):
+                                    if t & 0xff in (0x87, 0x88, 0x89):
+                                        per.setdefault((level, y0 + dy, x0 + dx, row, col, x, y), set()).add(text)
+                                        per[(level, y0 + dy, x0 + dx, row, col, x, y)].add(
+                                            ('at', round(plon + x / 2048 * pw, 6), round(plat + y / 2048 * ph, 6)))
+        finally:
+            bg_tiles.LANDUSE.update(items=[], tree=None)
+            bg_tiles.WATER_NAMES.clear(); bg_tiles.SEA_ITEMS.clear(); bg_tiles.NAME_SHAPES.clear()
+            os.unlink(f.name)
+        names = {k: {t for t in v if isinstance(t, str)} for k, v in per.items()}
+        self.assertEqual([k for k, v in names.items() if len(v) > 1], [])
+        seen = set().union(*names.values())
+        self.assertTrue({'KOLLAFJÖRÐUR', 'ELLIÐAÁRVOGUR', 'TJÖRN'} <= seen, seen)
+        for k, v in per.items():
+            (_, lon, lat), = [t for t in v if not isinstance(t, str)]
+            if 'KOLLAFJÖRÐUR' in v:
+                self.assertFalse(cove.buffer(-w / 100).contains(Point(lon, lat)), 'the sound is named off the cove')
+
+    def test_bay_is_drawn_and_named_on_the_sea_only(self):
+        import json
+
+        from shapely.geometry import LineString, Point, Polygon, box
+        from shapely.strtree import STRtree
+
+        import bg_tiles
+        level, y0, x0, row, col = 1, 96, 898, 7, 9
+        lon0, lat0, w, h = clarion_bg.parcel_geo(level, y0, x0, row, col)
+        land = box(lon0 - w, lat0 - h, lon0 + w * 0.5, lat0 + h * 2)          # the west half is land
+        fjord = box(lon0 + w * 0.3, lat0 + h * 0.2, lon0 + w * 0.9, lat0 + h * 0.8)   # drawn 0.2 w over the land
+        fc = {'type': 'FeatureCollection', 'features': [
+            {'type': 'Feature', 'properties': {'kind': 'bay', 'name': 'Hvalfjörður'}, 'geometry': fjord.__geo_interface__}]}
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
+            json.dump(fc, f)
+        coast = LineString(list(land.exterior.coords))
+        try:
+            bg_tiles.load_landuse(f.name)
+            recs = bg_tiles.encode_level_fast(level, y0, x0, land, [coast], STRtree([coast]),
+                                              box(lon0, lat0, lon0 + w, lat0 + h), sea='HAF')
+        finally:
+            bg_tiles.LANDUSE.update(items=[], tree=None)
+            bg_tiles.WATER_NAMES.clear(); bg_tiles.SEA_ITEMS.clear()
+            os.unlink(f.name)
+        plain = recs[row][col][0]
+        shapes = [s for s in clarion_bg.parse_record(plain)['layers'][7]['shapes'] if s['type'] & 0xfff == 0x014]
+        self.assertEqual(len(shapes), 1)
+        shore = bg_encode.quant(lon0 + w * 0.5, lon0, w)
+        self.assertGreaterEqual(min(x for x, _ in shapes[0]['pts']), shore - 1, 'the bay shape stops at the shore')
+        fjord_shape = Polygon(shapes[0]['pts'])
+        for sea_shape in clarion_bg.parse_record(plain)['layers'][1]['shapes']:
+            self.assertLess(Polygon(sea_shape['pts']).intersection(fjord_shape).area, 0.01 * fjord_shape.area,
+                            'the sea shape leaves the bay out')
+        for t, _, x, y, _, _ in self.entries(plain):
+            if t & 0xff == 0x89:
+                self.assertFalse(fjord_shape.buffer(-2).contains(Point(x, y)), 'no sea name inside the bay')
+        bay = [e for e in self.entries(plain) if e[0] & 0xff == 0x87]
+        self.assertEqual(sorted(t for t, *_ in bay), [0x4087, 0x8087])
+        for _, flags, x, y, _, text in bay:
+            self.assertEqual((flags, text), (0x2800, 'HVALFJÖRÐUR'))
+            self.assertGreaterEqual(x, shore)
+            self.assertTrue(Polygon(shapes[0]['pts']).buffer(2).contains(Point(x, y)), 'the name sits in the bay shape')
+
+    def test_level_1_sea_repeats_on_a_grid(self):
+        records = self.open_sea(1)
+        close = wide = 0
+        for ents in records:
+            types = [t for t, *_ in ents]
+            self.assertEqual(set(types) - {0x8089, 0x4089}, set(), 'no level-2 band at level 1')
+            self.assertIn(types.count(0x8089), (1, 2, 4))
+            self.assertLessEqual(types.count(0x4089), 1)
+            self.assertTrue(all(f == 0x2800 and text == 'HAF' for _, f, _, _, _, text in ents))
+            close += types.count(0x8089); wide += types.count(0x4089)
+        self.assertAlmostEqual(close / len(records), 1 / (0.8 * 0.64), delta=0.2)
+        self.assertAlmostEqual(wide / len(records), 1 / (1.6 * 1.28), delta=0.1)
+
+    def test_grid_keeps_off_the_land(self):
+        from shapely.geometry import LineString, box
+        from shapely.strtree import STRtree
+
+        import bg_tiles
+        level, y0, x0, row, col = 1, 96, 898, 7, 9
+        lon0, lat0, w, h = clarion_bg.parcel_geo(level, y0, x0, row, col)
+        land = box(lon0 - w, lat0 - h, lon0 + w * 0.9, lat0 + h * 2)       # sea only in the east tenth
+        coast = LineString(list(land.exterior.coords))
+        recs = bg_tiles.encode_level_fast(level, y0, x0, land, [coast], STRtree([coast]),
+                                          box(lon0, lat0, lon0 + w, lat0 + h), sea='HAF')
+        ents = self.entries(recs[row][col][0])
+        self.assertTrue(any(t == 0x8089 for t, *_ in ents), 'a sea parcel always has the closer band')
+        for _, _, x, _, _, _ in ents:
+            self.assertGreaterEqual(x, bg_encode.quant(lon0 + w * 0.9, lon0, w))
+
+
 class TestRoadGraph(unittest.TestCase):
     """rd_encode writes a section-2 record, clarion_rd reads it back."""
 
@@ -1676,8 +1966,8 @@ class TestLevelTwoDirectoryBoundary(unittest.TestCase):
 
 
 class TestMergeNames(unittest.TestCase):
-    """rd_build.merge_names drops a background record's names section from an earlier pass
-    instead of keeping it alongside the new one: stale labels would pile up on a re-run."""
+    """rd_build.merge_names drops the road labels of an earlier pass instead of keeping them
+    alongside the new ones: stale labels would pile up on a re-run. Other labels stay."""
 
     def test_replaces_instead_of_keeping(self):
         old_section, _ = fa_encode.names_section(['Gamlavegur'], [[0] * 9])
@@ -1688,6 +1978,29 @@ class TestMergeNames(unittest.TestCase):
         r = clarion_bg.parse_record(out)
         self.assertEqual(r['sections']['names'], new_section, 'the old pass is dropped, not merged in')
         self.assertEqual(rd_build.merge_names.stale_replaced, was + 1, 'the drop is counted for the build log')
+
+    def test_sea_lake_and_place_labels_survive(self):
+        lake = struct.pack('>HHHHH', 0x8088, 0x2800, 300, 400, 10) + b'LANGAVATN\0'
+        town = struct.pack('>HHHHHH', 0x4068, 0x4800, 500, 600, 0x69b1, 4) + b'BORG'
+        bg_names = struct.pack('>HH', 6, 2) + b'\xff\xff\x00\x00' * 5 + lake + town
+        plain, _ = background_record(1, 96, 898, 7, 9, sections={'names': bg_names})
+        for items in ([[0] * 9], None):                  # with a sub-table and without
+            roads, offs = fa_encode.names_section(['Nyjavegur', 'Gata'], items)
+            was = rd_build.merge_names.stale_replaced
+            once = rd_build.merge_names(plain, roads)
+            sec = clarion_bg.parse_record(once)['sections']['names']
+            sub_off = struct.unpack_from('>H', sec, 8)[0]
+            end = 4 * sub_off if items else len(sec)
+            road_len = len(rd_build.labels_unpadded(roads[24:4 * struct.unpack_from('>H', roads, 8)[0]] if items else roads[24:]))
+            self.assertEqual(sec[24:24 + road_len], roads[24:24 + road_len], 'road labels and their offsets unchanged')
+            self.assertEqual(rd_build.labels_unpadded(sec[24:end])[road_len:], lake + town)
+            self.assertEqual(struct.unpack_from('>H', sec, 2)[0], 4)
+            if items:
+                self.assertEqual(sec[end:], roads[4 * struct.unpack_from('>H', roads, 8)[0]:], 'the sub-table follows whole')
+            self.assertEqual(rd_build.merge_names.stale_replaced, was, 'nothing stale on a fresh tile')
+            again = rd_build.merge_names(once, roads)
+            self.assertEqual(again, once, 'a second pass gives the same record')
+            self.assertEqual(rd_build.merge_names.stale_replaced, was + 2, 'only the old road labels count as stale')
 
     def test_a_fresh_tile_has_nothing_to_replace(self):
         plain, _ = background_record(1, 96, 898, 7, 9)

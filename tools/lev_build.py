@@ -10,7 +10,8 @@ container from lev_file.write and the header from lev_file.header.
     level 4   one 44 x 44 directory the same way, the record in the odd pair of its column
     level 3   one 16 x 16 directory per 8-mesh square of the cells
 
-Parcels outside the profile's cells are left absent. The sea label goes on level 3 only.
+Parcels outside the profile's cells are left absent. Levels 5, 4 and 3 carry the sea label;
+the shipped level-6 record has none.
 
     lev_build.py --profile iceland [--coastline PATH]
                  [--roads roads.json --l2-tile TILE ... [--graph-bbox lon0,lat0,lon1,lat1]]
@@ -99,13 +100,7 @@ def level6(dbm, land):
     return rec + bytes(len(rec) % 2), len(polys), len(coast)
 
 
-def strip_names(plain):
-    r = clarion_bg.parse_record(plain)
-    r['sections'].pop('names', None)
-    return clarion_bg.build_record(r)
-
-
-def directory(level, y0, x0, recs, labels):
+def directory(level, y0, x0, recs):
     """recs {row: {col: (plain, comp)}} as a lev_file directory."""
     L = LEVELS.get(level, dict(rows=1, cols=1, dir_meshes=None))
     typ, ppc, xoff = DIRS[level]
@@ -115,7 +110,7 @@ def directory(level, y0, x0, recs, labels):
     for row, byc in recs.items():
         pairs = [None] * (cols * ppc)
         for col, (plain, _) in byc.items():
-            pairs[col * ppc + ppc - 1] = lev_file.zrec(plain if labels else strip_names(plain))
+            pairs[col * ppc + ppc - 1] = lev_file.zrec(plain)
         D['rows'][row] = pairs
     return D
 
@@ -138,7 +133,7 @@ def build(P, coast_path, data_version, ways=None, l2_tiles=None, graph_bbox=None
     for level in (5, 4):
         land_l, coast_l, tree_l = bg_tiles.clean_land(land, level)
         recs = bg_tiles.encode_level_fast(level, dby0, dbx0, land_l, coast_l, tree_l, cover)
-        D = directory(level, dby0, dbx0, recs, labels=False)
+        D = directory(level, dby0, dbx0, recs)
         D['box'] = dbbox
         levels[level] = [D]
         print('level %d: %d parcels' % (level, sum(len(c) for c in recs.values())))
@@ -149,7 +144,7 @@ def build(P, coast_path, data_version, ways=None, l2_tiles=None, graph_bbox=None
         for x0 in range(cx0, cx1, 8):
             recs = bg_tiles.encode_level_fast(3, y0, x0, land3, coast3, tree3, cover)
             if recs:
-                D = directory(3, y0, x0, recs, labels=True)
+                D = directory(3, y0, x0, recs)
                 D['box'] = (y0 + 8, y0, x0, x0 + 8)
                 levels[3].append(D)
     print('level 3: %d directories, %d parcels' % (

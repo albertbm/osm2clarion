@@ -2,7 +2,7 @@
 """Land polygons and coastline ways into Clarion background records and a tile. Level 2 is one directory per 4x4-mesh quadrant (parcel 7.5' x 5'), level 1 one per mesh (parcel 1.875' x 1.25'); slot pair index = 2*col + 1, parcel coordinates run 0..2047."""
 import math, os, struct, sys, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from shapely.geometry import box, LineString, MultiLineString, Polygon, MultiPolygon, GeometryCollection
+from shapely.geometry import box, LineString, MultiLineString, Point, Polygon, MultiPolygon, GeometryCollection
 from shapely.ops import unary_union
 import clarion_bg, clarion_tile, tile_header
 
@@ -11,6 +11,53 @@ ZWBITS = 13   # 8 KiB window, as in the shipped files
 
 def quant(v, v0, span):
     return max(0, min(UNITS - 1, int(round((v - v0) / span * UNITS))))
+
+# A names entry draws only at the scales of its band bit, and each level is shown at two
+# (50/100 m and 200 m, 500 m and 1 km, 2 and 4 km). Closer band first.
+LABEL_BANDS = {1: (0x8000, 0x4000), 2: (0x4000, 0x1000), 3: (0x8000, 0x2000), 4: (0x8000,), 5: (0x8000,), 6: (0x8000,)}
+POINT_OFFSETS = (0x34d9, 0x69b1)   # text offset of a point label (dx, dy bytes), closer band then wider
+POINT_CODES = {0x68, 0x69} | set(range(0xc8, 0xd3))   # point label codes the unit draws
+SEA_GRID = (0.8, 0.64)             # spacing of repeated sea labels in parcels; the wider band doubles it
+SEA_GRID_LEVELS = (1, 2, 3)        # the coarse levels carry one entry per band
+
+def band_labels(level, code, x, y, text, flags=0x2800, offsets=None):
+    """One names entry per scale band of the level: [(type, flags, x, y, text[, offset])]."""
+    assert 0 < code < 0x100, hex(code)
+    out = []
+    for i, band in enumerate(LABEL_BANDS[level]):
+        lab = (band | code, flags, x, y, text)
+        out.append(lab + (offsets[i],) if offsets else lab)
+    return out
+
+def point_labels(level, code, x, y, text):
+    """A place or landmark name beside its point, in both bands of the level."""
+    assert code in POINT_CODES, hex(code)
+    return band_labels(level, code, x, y, text, flags=0x4800, offsets=POINT_OFFSETS)
+
+def grid_points(lon0, lat0, w, h, sx, sy):
+    """Points of a grid anchored at 0,0 that fall inside a parcel."""
+    eps = 1e-9
+    xs = range(math.ceil(lon0 / sx - eps), math.ceil((lon0 + w) / sx - eps))
+    ys = range(math.ceil(lat0 / sy - eps), math.ceil((lat0 + h) / sy - eps))
+    return [(i * sx, j * sy) for j in ys for i in xs]
+
+def sea_labels(level, lon0, lat0, w, h, text, at, inside=None):
+    """Sea name entries for a parcel. Levels 1 to 3 repeat the name on a grid, as the shipped
+    tiles do (one to four entries on the closer band, at most one on the wider); `at` (lon, lat)
+    is used where the grid gives none. `inside(lon, lat)` keeps the grid off the land."""
+    if level not in SEA_GRID_LEVELS:
+        return band_labels(level, 0x89, quant(at[0], lon0, w), quant(at[1], lat0, h), text)
+    out = []
+    for i, band in enumerate(LABEL_BANDS[level]):
+        pts = [p for p in grid_points(lon0, lat0, w, h, SEA_GRID[0] * w * 2 ** i, SEA_GRID[1] * h * 2 ** i)
+               if inside is None or inside(*p)]
+        if not pts and i == 0: pts = [at]
+        out += [(band | 0x89, 0x2800, quant(lon, lon0, w), quant(lat, lat0, h), text) for lon, lat in pts]
+    return out
+
+def within(polys):
+    """A point test over a parcel's water polygons, for sea_labels."""
+    return lambda lon, lat: any(p.contains(Point(lon, lat)) for p in polys)
 
 def solid(p):
     """p without the holes clipping noise leaves (1e-29 deg^2 on a 1e-08 polygon): a cut can
@@ -117,7 +164,7 @@ def name_section(labels):
         typ, flags, x, y, text = lab[:5]
         raw = text.encode('utf-8')   # shipped names are UTF-8 (VIA NICÀ)
         if len(raw) % 2: raw += b'\0'
-        if flags & 0x4000:   # point labels carry an id word before the length
+        if flags & 0x4000:   # point labels carry a text offset (dx, dy bytes) before the length
             body += struct.pack('>HHHHHH', typ, flags, x, y, lab[5] if len(lab) > 5 else 0x35d8, len(raw)) + raw
         else:
             body += struct.pack('>HHHHH', typ, flags, x, y, len(raw)) + raw
@@ -188,7 +235,8 @@ def encode_level(level, y0, x0, land, coast_lines, coverage, sea_name):
             if sea_polys and sea_name:
                 big = max((p for p in polys if isinstance(p, Polygon)), key=lambda p: p.area)
                 rp = big.representative_point()
-                labels.append((0x4089, 0x2800, quant(rp.x, lon0, w), quant(rp.y, lat0, h), sea_name))
+                labels = sea_labels(level, lon0, lat0, w, h, sea_name, (rp.x, rp.y),
+                                    within([p for p in polys if isinstance(p, Polygon)]))
             if not sea_polys and not coast: continue
             out.setdefault(row, {})[col] = build_parcel_record(level, y0, x0, row, col, sea_polys, coast, labels)
     return out

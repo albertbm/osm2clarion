@@ -1290,19 +1290,33 @@ def main():
 
 
 def merge_names(plain, section):
-    """A background record with its road names section replaced (never kept: the names slot
-    only ever holds a prior rd_build pass's own labels, so keeping them would leave stale,
-    dead labels behind on a second run over the same tile)."""
+    """A background record with its names section replaced by the road pass's. Road labels of
+    an earlier pass are dropped, so a second run leaves no dead ones behind. Sea, lake and
+    place labels are kept: they go after the new road labels, whose offsets stay as they are."""
     r = clarion_bg.parse_record(plain)
     old = r['sections'].get('names')
     if old:
         sub_off = struct.unpack_from('>H', old, 8)[0]
-        stale = labels_unpadded(old[24:4 * sub_off] if sub_off != 0xffff else old[24:])
-        n = count_labels(stale)
+        was = labels_unpadded(old[24:4 * sub_off] if sub_off != 0xffff else old[24:])
+        kept, nkept = other_labels(was)
+        n = count_labels(was) - nkept
         if n: merge_names.stale_replaced += n
+        if nkept: section = append_labels(section, kept, nkept)
     r['sections']['names'] = section
     return clarion_bg.build_record(r)
 merge_names.stale_replaced = 0
+
+
+def append_labels(section, labels, n):
+    """A names section with n more label entries after its own, ahead of the sub-table."""
+    count, sub_off = struct.unpack_from('>H', section, 2)[0], struct.unpack_from('>H', section, 8)[0]
+    has_sub = sub_off != 0xffff
+    body = labels_unpadded(section[24:4 * sub_off] if has_sub else section[24:]) + labels
+    body += bytes(-len(body) % 4)
+    hdr = bytearray(section[:24])
+    struct.pack_into('>H', hdr, 2, count + n)
+    if has_sub: struct.pack_into('>H', hdr, 8, (24 + len(body)) // 4)
+    return bytes(hdr) + body + (section[4 * sub_off:] if has_sub else b'')
 
 
 def factory_labels(sec1):
