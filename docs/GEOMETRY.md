@@ -331,6 +331,18 @@ the rest of its path, one `(node record, side << 14)` per further link. The unit
 over them. `sec4_write.lane_words` rebuilds 9,210 of 9,210 factory lists that have no other
 list and the `8000` tail, paths included. `rd_build.py` writes no paths yet.
 
+The reader runs only for a route that arrives on a link of class 0, 1 or 2 (`0x555adc`), at
+a crossing whose kind is 5 to 17 or 23 (`0x5555c4`), and the unit keeps the lanes only at a
+fork it recognises (`0x538ca0`): two exits kept for patterns 2 to 7, three for 8, 11 and 14.
+It fills straight, half-left and half-right arrows and no others. `sec4_check.py` ports the
+kind for a class 0-2 arrival (`0x5e75c8`, `0x5ec80c`), the fork pattern (`0x5ea908`,
+`0x5ed5bc`, `0x5ee068`, `0x554a2c`) and the filter, as `crossing_kind`, `fork_pattern` and
+`lanes_shown`, and prints how many entries of a tile would be drawn for some route. On
+`B48R060R.DAT` that is 2,734 of 14,320: 11,546 sit on class 3 to 9 and are never read, and
+2,734 of the 2,763 with lanes on class 1 or 2 pass. The left and right the port works out
+agree with the factory masks on 4,769 of 4,807 two-way routes. Headings grow leftwards. A
+route that stays on a carriageway past a slip road is kind `0x16` and gets no lanes.
+
 `rd_build.py --signposts` takes the lanes from `turn:lanes` (`:forward` and `:backward`
 on a two-way road) at the node where the OSM way ends, when two or more links leave it.
 Each lane's values pick exits by their turn. An entry is written only when every lane

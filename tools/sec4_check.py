@@ -12,12 +12,15 @@ header agrees with. A lane list is checked by lane_problems. On our tiles every 
 also come back out of read_sign and every lane exit out of read_lanes, ports of the unit's
 readers. Works on our tiles and on factory ones (mmap walk, no read_tile).
 
+It also counts the lane entries the unit would draw: written, readable, drawn, and why the
+rest drop. lane_fate ports the gates between the reader and the screen (Navi.exe G214).
+
     sec4_check.py tile.DAT [--sidecar side.json] [-v] [--factory]
 
 --factory relaxes the one check factory data does not meet, that every occurrence of an
 x,y is on one ring; it keeps a flyover's two nodes apart.
 """
-import os, struct, sys, zlib
+import collections, math, os, struct, sys, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_format, fa_encode, sec4_write
 from tile_scan import TileScan
@@ -107,6 +110,286 @@ def read_lanes(road, sec4, in_node, in_dir, out_node, out_dir):
         if sec4[q] == 0xffff: break
         q = E + sec4[q]
     return status, out
+
+
+Row = collections.namedtuple('Row', 'h cls rank closed code f4 f8 f5')
+STRAIGHT, HALF_LEFT, HALF_RIGHT = 'straight', 'half_left', 'half_right'
+
+
+def road(code):
+    """Link codes that count as a road (Navi.exe 0x5eb378)."""
+    return code in (0, 1, 4, 5)
+
+
+def rank_of(cls, f5):
+    """Rank of a class, EUR market (0x5ec790); 0x5e8aa8 zeroes it when word 3 bits 5-4 are 3."""
+    return 0 if f5 == 3 or cls < 3 else 5 if cls < 8 else 11 if cls < 10 else 15
+
+
+def sdiff(a, b):
+    d = (a - b) % 3600
+    return d - 3600 if d > 1800 else d
+
+
+def adiff(a, b):
+    return abs(sdiff(a, b))
+
+
+def sides(rows, t, hi, ref, open_only, side=0):
+    """Which side of row ref the other arms of rank up to hi lie on, within t tenths of a
+    degree (0x5ea628): 1 an arm to its right, 2 to its left, 3 both. Headings grow leftwards."""
+    out = 0
+    for a in rows[2:]:
+        if (open_only and a.closed) or a.rank > hi: continue
+        d = sdiff(rows[ref].h, a.h)
+        if ref == 1 and d == 0: continue
+        if side in (0, 2) and -t <= d <= 0: out |= 2
+        if side in (0, 1) and 0 <= d <= t: out |= 1
+    return out
+
+
+def within(a, b, t):
+    """0x5eb3e0 on two rows."""
+    return -t < sdiff(a.h, b.h) < t
+
+
+def sector(e, x):
+    """Sector of the exit seen from the reversed entry, 4 straight on (0x5eb17c). The bands
+    are read; their numbers come from a jump table and are taken in angle order."""
+    v = (x.h - e.h - 1800) % 3600
+    for k, top in enumerate((100, 200, 1350, 1700, 1900, 2250, 3400, 3500)):
+        if v <= top: return k
+    return 8
+
+
+def passes_straight(rows):
+    """0x5eb8d8 with its last argument 0."""
+    e, x = rows[0], rows[1]
+    if not road(x.code) or not within(e, x, 470): return False
+    if not any(within(e, a, 470) and (road(a.code) or a.code == 3) for a in rows[2:]): return True
+    return sides(rows, 300, 15, 1, True) == 3
+
+
+def same_rank_kind(rows):
+    """Crossing kind where both links are motorway rank (0x5ec80c), EUR market."""
+    e, x = rows[0], rows[1]; arms = rows[2:]
+    leave, stay, slip = {0: 9, 1: 10, 2: 12}.get(e.rank, 0), {0: 5, 1: 6, 2: 8}.get(e.rank, 0), {0: 13, 1: 14, 2: 16}.get(e.rank, 0)
+    if sides(rows, 900, 15, 0, True) == 0 and within(e, x, 450): return 0
+    first = None; road_arm = False
+    for a in arms:
+        if a.closed: continue
+        first = a.code
+        if road(a.code): road_arm = True; break
+    if first is None: return 0
+    if road(e.code):
+        if not road(x.code):
+            return stay if x.code == 2 else 0x11 if x.code == 6 else leave
+        if first in (2, 3, 6): return {2: 0x17, 3: 0x16, 6: 0x15}[first]
+        if any(a.cls == 3 and road(a.code) and a.f4 not in (1, 2) for a in arms): return 0
+        # setting 0 taken as 1000 (0x5defa8): a class 8 or 9 road arm ends it
+        if any(a.cls in (8, 9) and road(a.code) for a in arms): return 0
+        if road_arm and passes_straight(rows) and sides(rows, 300, 15, 1, True) == 0: return 0
+        return stay
+    if not road(x.code):
+        if e.code == 2 and x.code == 3: return leave
+        if x.code == 6 and e.code != 6: return 0x11
+        if not road_arm:
+            if e.code == 3 and x.code == 3 and first in (2, 6): return 0
+            return slip   # 0x16 for one three-arm case that reads an unknown row field: taken as this
+    return 0 if passes_straight(rows) else stay
+
+
+def crossing_kind(rows):
+    """Crossing kind for a route arriving on a rank-0 link (0x5e75c8, 0x5eb72c), EUR market:
+    (kind, sure). Outside the motorway rules only 0, 0x13, 0x14 and one kind 9 come back; where
+    that 9 is possible sure is False, as the rules before it are not ported."""
+    e, x = rows[0], rows[1]
+    if sides(rows, 1800, 14, 0, False) == 0: return 0, True
+    if e.f4 not in (1, 2) and x.f4 not in (1, 2):
+        if x.rank < 5:
+            if e.code == 2 and road(x.code):
+                return (5 if any(a.rank == 0 and not a.closed for a in rows[2:]) else 0), True
+            return same_rank_kind(rows), True
+        # settings 0 and 4 pick 5 or 9 here; both are lane kinds
+        if sides(rows, 470, 4, 0, True): return 5, True
+    if road(e.code) and x.code == 6: return 9, False
+    return 0, True
+
+
+def lane_kind(kind, rows):
+    """Case 7 of 0x555400: the lane step runs for kinds 5..17 and 23, or when 0x5e2abc is non-zero."""
+    if 5 <= kind <= 17 or kind == 23: return True
+    return rows[0].f5 != 2 and rows[1].f5 != 2 and (rows[0].f8 in (4, 7) or rows[1].f8 in (4, 7))
+
+
+def turn_dir(rows):
+    """Turn direction for a rank-0 arrival (0x5e9d10, 0x5ed50c, 0x5ed204): 0-2 right, 3 on, 4-6 left, 8 back."""
+    e, x = rows[0], rows[1]
+    if adiff(e.h, x.h) == 1800: return 8
+    if within(e, x, 450) and (x.rank < 5 or sides(rows, 450, 15, 0, True)):
+        s = sides(rows, 900, 15, 1, True)
+        if s: return {1: 5, 2: 1, 3: 3}[s]
+    sec = sector(e, x)
+    full = collections.Counter(sector(e, a) for a in rows[2:] if not a.closed)
+    if full[sec] and sec in (3, 4, 5):
+        mid = (1525, 1800, 2075)[sec - 3]
+        rel = lambda r: (r.h - e.h - 1800) % 3600
+        near = next((a for a in rows[2:] if not a.closed and sector(e, a) == sec and abs(rel(a) - mid) < abs(rel(x) - mid)), None)
+        if near is not None:
+            step = 1 if rel(near) < rel(x) else -1
+            if not full[sec + step]: sec += step
+    # setting 4 taken as 0 (0x5defa8): sectors 7 and 8 turn back
+    return (0, 0, 1, 2, 3, 4, 5, 8, 8)[sec]
+
+
+def fork_pattern(rows):
+    """Fork pattern of a crossing, byte 7 of its guidance entry (0x5563c4, 0x5ea908, 0x5ed5bc,
+    0x5ee068, cleared by 0x554a2c), EUR market: 2-7 a two-way fork, 8/11/14 three-way, 0 none.
+    The unit re-measures a three-arm crossing 30 m along its links first; that is not ported."""
+    e, x = rows[0], rows[1]; n = len(rows)
+    opened = [a for a in rows[2:] if not a.closed]
+    if e.rank > 4 or len(opened) not in (1, 2): return 0
+    pat = _fork(rows, opened, n)
+    d = turn_dir(rows)
+    if d in (0, 1, 2) and pat in (2, 3, 7) or d in (4, 5, 6) and pat in (4, 5, 6): return 0
+    if pat > 7 and (d == 3 and pat != 14 or d in (4, 5, 6) and pat != 8 or d in (0, 1, 2) and pat != 11): return 0
+    return pat
+
+
+def _fork(rows, opened, n):
+    e, x = rows[0], rows[1]; arm = opened[-1]
+    side = lambda s=0: sides(rows, 900, 12, 1, True, s)
+    if n == 4 and len(opened) == 2:
+        if e.code not in (0, 1, 2) or any(adiff(r.h, e.h) > 600 for r in rows[1:]): return 0
+        return 14 if side() == 3 else 8 if side(1) else 11 if side(2) else 0
+    flagged_open = flagged_shut = 0
+    for r in rows[1:]:
+        if r.f4 in (1, 2): flagged_shut += r.closed; flagged_open += not r.closed
+        d = adiff(e.h, r.h)
+        if d > 450 and flagged_open and flagged_shut or d > 600 and not r.closed: return 0
+    s = side(); pick = lambda left, right: left if s == 1 else right if s == 2 else 0
+    dx, da = adiff(x.h, e.h), adiff(arm.h, e.h)
+    by_angle = pick(2, 4) if abs(da - dx) < 50 and dx > 39 and da > 39 else pick(3, 5) if da < dx else pick(7, 6)
+    ce, cx, ca = e.code, x.code, arm.code
+    if ce in (0, 1):
+        if cx in (0, 1): return pick(2, 4) if ca in (0, 1) else pick(7, 6) if ca in (2, 3) else 0
+        if cx == 2: return pick(3, 5) if ca in (0, 1) else pick(7, 5) if ca == 2 else by_angle if ca == 3 else 0
+        if cx in (3, 6): return pick(3, 5) if ca in (0, 1) else by_angle if ca in (2, 3) else 0
+    elif ce == 2:
+        if cx in (0, 1): return by_angle if ca in (0, 1, 2, 3) else 0
+        if cx == 2: return by_angle if ca in (0, 1) else pick(2, 4) if ca == 2 else pick(7, 6) if ca == 3 else 0
+        if cx in (3, 6): return by_angle if ca in (0, 1, 3) else pick(3, 5) if ca == 2 else 0
+    return 0
+
+
+def lanes_shown(pattern, masks, route, in_h=0, exit_h=()):
+    """The lane block the unit keeps for a crossing (0x538ca0), or None when it clears it:
+    {'guide': arrow of the route, 'lanes': its mask, arrow: mask}. masks are those of the
+    exits the reader kept, route the index of the one the route takes; the headings, of
+    the arriving link and of each exit, order a three-way fork."""
+    if route is None: return None
+    n = len(masks)
+    two = {2: (HALF_LEFT, HALF_RIGHT), 3: (HALF_LEFT, STRAIGHT), 4: (HALF_RIGHT, HALF_LEFT), 5: (HALF_RIGHT, STRAIGHT),
+           6: (STRAIGHT, HALF_LEFT), 7: (STRAIGHT, HALF_RIGHT)}
+    if n == 2 and pattern in two:
+        mine, other = two[pattern]
+        return {'guide': mine, 'lanes': masks[route], mine: masks[route], other: masks[1 - route]}
+    three = {8: (HALF_LEFT, STRAIGHT, HALF_RIGHT), 11: (HALF_RIGHT, HALF_LEFT, STRAIGHT), 14: (STRAIGHT, HALF_LEFT, HALF_RIGHT)}
+    if n == 3 and pattern in three:
+        mine, left, right = three[pattern]
+        a, b = [i for i in range(3) if i != route]
+        turn = [sdiff(in_h, h) for h in exit_h]
+        if turn[a] >= turn[b]: a, b = b, a   # a is the exit further left; a tie goes to the later one
+        return {'guide': mine, 'lanes': masks[route], mine: masks[route], left: masks[a], right: masks[b]}
+    return None
+
+
+def node_arms(strings, nodes, base, off, lat):
+    """{(node offset, step): (Row fields, leave)} for each link end on the ring of node
+    record off: step +1 is the link to the next point of its string, -1 to the one before.
+    The heading is that first segment's. None when the ring leaves the record."""
+    kx, ky = math.cos(math.radians(lat)) / 32, 1 / 48
+    out = {}; cur = off
+    for _ in range(17):
+        if cur not in nodes: return None
+        si, k = nodes[cur]; s = strings[si]; pts = s['pts']
+        cls, w3 = s['hdr'][0] >> 12, s['hdr'][1]
+        code = 7 if w3 >> 12 == 8 else w3 >> 12
+        for step in (1, -1):
+            j = k + step
+            if not 0 <= j < len(pts): continue
+            oneway = pts[min(k, j)][4] >> 3   # 1 forward only, 2 backward only; a factory string's last point can differ
+            h = round(10 * math.degrees(math.atan2((pts[j][2] - pts[k][2]) * ky, (pts[j][1] - pts[k][1]) * kx))) % 3600
+            out[(cur, step)] = (h, cls, code, w3 >> 9 & 7, w3 >> 6 & 7, w3 >> 4 & 3, oneway != (2 if step == 1 else 1))
+        key = pts[k][5]['key']
+        if key == 0xffff: return out
+        cur = key + base
+        if cur == off: return out
+    return None
+
+
+def crossing_rows(arms, entry, exit_):
+    """The unit's table for a route through a node: the arriving link, the leaving one, then
+    the other arms; an arm traffic cannot leave by is closed."""
+    def row(key, h=None, closed=None):
+        ah, cls, code, f4, f8, f5, leave = arms[key]
+        return Row(ah if h is None else h, cls, rank_of(cls, f5), (not leave) if closed is None else closed, code, f4, f8, f5)
+    rows = [row(entry, (arms[entry][0] + 1800) % 3600, False), row(exit_, closed=False)]
+    return rows + [row(k) for k in arms if k not in (entry, exit_)]
+
+
+WRITTEN, READABLE, DRAWN = 'written', 'readable', 'drawn'
+DROPS = ('no lanes on the approach', 'reader finds none of its exits', 'approach is class 3 or more',
+         'ring leaves the parcel', 'crossing kind gets no lanes', 'not a fork the unit knows',
+         'fork pattern and exit count differ')
+
+
+def lane_fate(strings, nodes, base, road, w, sub, lat):
+    """[(fate, class of the approach)] per lane entry of a sub-record: DRAWN when some route
+    through it would get lanes on screen, else the first gate that stops every route, in the
+    unit's order: the class gate 0x555adc, the reader 0x53b81c, the kind gate 0x5555c4, the
+    fork filter 0x538ca0. A route is any exit the entry lists; the unit needs it to be the
+    guided one, which a tile cannot say, so this is the most it would draw."""
+    off = sub['key'] + base; si, k = nodes[off]; out = []
+    cls = strings[si]['hdr'][0] >> 12
+    for e in sec4_write.lane_entries(w, sub['ext']) or ():
+        best = 1
+        kept = [x for x in e['exits'] if x['mask'] and x['a'] >> 12]
+        in_dirs = [d for d in (0, 1) if e['end'] != 2 - d and 0 <= k + (-1 if d == 0 else 1) < len(strings[si]['pts'])]
+        arms = node_arms(strings, nodes, base, off, lat)
+        for d in in_dirs:
+            for x in kept:
+                cur = off
+                for _ in range(x['hops']):
+                    key = strings[nodes[cur][0]]['pts'][nodes[cur][1]][5]['key'] if cur in nodes else 0xffff
+                    cur = key + base if key != 0xffff else None
+                    if cur == off: break
+                if cur not in nodes or x['side'] not in (1, 2): continue
+                try: status, read = read_lanes(road, w, off - base, d, cur - base, x['side'] - 1)
+                except IndexError: continue
+                hit = [(m, r) for n, m, r in read if n == e['lanes'] and r is not None and m == [y['mask'] for y in kept]]
+                if status or not hit: continue
+                masks, route = hit[0]
+                best = max(best, 2)
+                if cls >= 3 or not e['lanes']: continue
+                entry, exit_ = (off, -1 if d == 0 else 1), (cur, 1 if x['side'] == 1 else -1)
+                if arms is None or entry not in arms or exit_ not in arms or entry == exit_: best = max(best, 3); continue
+                rows = crossing_rows(arms, entry, exit_)
+                kind, sure = crossing_kind(rows)
+                if not lane_kind(kind, rows): best = max(best, 4); continue
+                pat = fork_pattern(rows)
+                if not pat: best = max(best, 5); continue
+                ring = [off] + [c for c, _ in arms if c != off]   # ring order, as the hops count it
+                hs = [arms.get((ring[y['hops'] % len(ring)], 1 if y['side'] == 1 else -1), (0,))[0] for y in kept]
+                if lanes_shown(pat, masks, route, rows[0].h, hs) is None: best = max(best, 6); continue
+                best = 7
+        if best == 7: fate = DRAWN
+        elif not e['lanes']: fate = DROPS[0]
+        elif best == 1: fate = DROPS[1]
+        elif cls >= 3: fate = DROPS[2]
+        else: fate = DROPS[best]
+        out.append((fate, cls))
+    return out
 
 
 def key_base(plain):
@@ -291,8 +574,22 @@ def check_pair(fa_plain, sec4_plain, sidecar_subs=None, strict=True, fmt=clarion
     return bad
 
 
-def check_tile(path, sidecar=None, verbose=False, strict=True):
-    """(parcels checked, section-4 records, [problem strings]) over a whole tile."""
+def lane_tally(fa_plain, sec4_plain, lat, tally):
+    """Add one parcel's lane entries to tally: WRITTEN, READABLE, DRAWN, each drop reason,
+    and ('class', fate, class of the approach)."""
+    strings = fa_encode.link_strings(fa_plain); nodes = nodes_of(strings); base = key_base(fa_plain)
+    w = struct.unpack('>%dH' % (len(sec4_plain) // 2), sec4_plain)
+    road = struct.unpack('>%dH' % ((len(fa_plain) - 2 * base) // 2), fa_plain[2 * base:])
+    for s in sec4_write.decode(sec4_plain)['subs']:
+        if 'ext' not in s or s['key'] + base not in nodes: continue
+        for fate, cls in lane_fate(strings, nodes, base, road, w, s, lat):
+            tally[WRITTEN] += 1; tally[fate] += 1; tally[('class', fate, cls)] += 1
+            if fate != DROPS[1]: tally[READABLE] += 1
+
+
+def check_tile(path, sidecar=None, verbose=False, strict=True, lanes=None):
+    """(parcels checked, section-4 records, [problem strings]) over a whole tile. lanes, a
+    Counter, takes the lane_tally of every parcel."""
     signs = {}
     with open(path, 'rb') as f: fmt = clarion_format.of_header(f.read(0x1000))
     if sidecar:
@@ -327,6 +624,9 @@ def check_tile(path, sidecar=None, verbose=False, strict=True):
             except (ValueError, IndexError, zlib.error) as e:
                 bad = ['not checked: %s' % e]
             probs += ['%04x %04x: %s' % (code + (b,)) for b in bad]
+            if lanes is not None and p4 is not None:
+                try: lane_tally(r.plain(), p4, row / 48, lanes)
+                except (ValueError, IndexError, KeyError, zlib.error): lanes['not counted'] += 1
             if verbose and p4 is not None: print('%04x %04x: %d sub-records, %d problems' % (code + (len(sec4_write.decode(p4)['subs']), len(bad))))
         for key in signs:
             if sec4_write.parcel_code(*key) not in s4: probs.append('sidecar parcel %s has no section-4 record' % (key,))
@@ -351,7 +651,14 @@ if __name__ == '__main__':
     if verbose: argv.remove('-v')
     strict = '--factory' not in argv
     if not strict: argv.remove('--factory')
-    npar, n4, probs = check_tile(argv[0], side, verbose, strict)
+    lanes = collections.Counter()
+    npar, n4, probs = check_tile(argv[0], side, verbose, strict, lanes)
     print('%s: %d road parcels, %d with a section-4 record, %d problems' % (argv[0].split('/')[-1], npar, n4, len(probs)))
+    print('  lane entries: %d written, %d readable, %d would be drawn' % (lanes[WRITTEN], lanes[READABLE], lanes[DRAWN]))
+    for why in DROPS + ('not counted',):
+        if lanes[why]: print('    %6d %s' % (lanes[why], why))
+    for fate in (WRITTEN, DRAWN):
+        by = {c: sum(n for k, n in lanes.items() if isinstance(k, tuple) and k[2] == c and fate in (WRITTEN, k[1])) for c in range(16)}
+        if lanes[fate]: print('    %s by class of the approach: %s' % (fate, ', '.join('%d: %d' % (c, n) for c, n in by.items() if n)))
     for p in probs[:40]: print('  ' + p)
     sys.exit(1 if probs else 0)
