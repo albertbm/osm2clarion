@@ -70,5 +70,67 @@ class RoadClip(unittest.TestCase):
         self.assertEqual(self.runs(pts, {'route': 'ferry'}, 'ferry'), ([pts], 'ferry kept whole'))
 
 
+@unittest.skipUnless(shapely, 'needs shapely')
+class FerryPier(unittest.TestCase):
+    """A shore up to y = 1 in degrees near the equator, so 0.001 is about 111 m."""
+    def setUp(self):
+        self.g = shapely.box(0, 0, 1, 1)
+        self.inside, self.cross = osm_roads.predicates(self.g)
+        self.road = [(0.5, 0.999), (0.5, 1.001), (0.5, 1.002)]
+        self.pier = [(0.5, 1.002), (0.5, 1.003)]
+        self.ferry = [(0.5, 1.003), (0.5, 1.5), (0.5, 3.0)]
+
+    def landing(self, *ways):
+        return osm_roads.landings(list(ways), self.inside)
+
+    def runs(self, pts, hw, landing):
+        return osm_roads.way_runs(pts, {}, hw, self.inside, self.cross, self.g, landing)
+
+    def test_ferry_off_a_pier_is_kept_and_the_pier_reaches_it(self):
+        land = self.landing((self.road, 'secondary'), (self.pier, 'service'), (self.ferry, 'ferry'))
+        self.assertEqual(land, {(0.5, 1.001), (0.5, 1.002), (0.5, 1.003)})
+        self.assertEqual(self.runs(self.ferry, 'ferry', land), ([self.ferry], 'ferry kept whole'))
+        self.assertEqual(self.runs(self.road, 'secondary', land), ([self.road], None))
+        self.assertEqual(self.runs(self.pier, 'service', land), ([self.pier], None))
+
+    def test_without_the_pier_rule_both_are_lost(self):
+        self.assertEqual(self.runs(self.ferry, 'ferry', ()), ([], 'outside'))
+        self.assertEqual(len(self.runs(self.road, 'secondary', ())[0][0]), 2)
+
+    def test_pier_is_cut_at_the_ferry_not_kept_to_its_tip(self):
+        road = self.road + [(0.5, 1.003), (0.5, 1.004)]
+        land = self.landing((road, 'secondary'), (self.ferry, 'ferry'))
+        self.assertEqual(self.runs(road, 'secondary', land), ([road[:4]], 'clipped at the boundary'))
+
+    def test_other_roads_over_the_edge_are_still_cut(self):
+        other = [(0.2, 0.999), (0.2, 1.001), (0.2, 1.002)]
+        land = self.landing((self.road, 'secondary'), (self.pier, 'service'), (self.ferry, 'ferry'), (other, 'service'))
+        (run,), note = self.runs(other, 'service', land)
+        self.assertEqual(note, 'clipped at the boundary')
+        self.assertAlmostEqual(run[-1][1], 1.0)
+
+    def test_road_too_long_to_be_a_pier_is_not_followed(self):
+        far = [(0.5, 0.999), (0.5, 1.003), (0.5, 1.006)]
+        ferry = [(0.5, 1.006), (0.5, 3.0)]
+        land = self.landing((far, 'secondary'), (ferry, 'ferry'))
+        self.assertEqual(land, set())
+        self.assertEqual(self.runs(ferry, 'ferry', land), ([], 'outside'))
+
+    def test_ferry_end_on_a_road_that_never_reaches_the_region(self):
+        # the far harbour: its streets are another region's
+        street = [(0.5, 3.0), (0.5, 3.001), (0.6, 3.001)]
+        land = self.landing((self.road, 'secondary'), (self.pier, 'service'), (self.ferry, 'ferry'), (street, 'residential'))
+        self.assertNotIn((0.5, 3.0), land)
+        self.assertEqual(self.runs(street, 'residential', land), ([], 'outside'))
+
+    def test_one_ferry_does_not_carry_the_next(self):
+        onward = [(0.5, 3.0), (0.5, 5.0)]
+        land = self.landing((self.road, 'secondary'), (self.pier, 'service'), (self.ferry, 'ferry'), (onward, 'ferry'))
+        self.assertEqual(self.runs(onward, 'ferry', land), ([], 'outside'))
+
+    def test_no_ferry_no_landing(self):
+        self.assertEqual(self.landing((self.road, 'secondary'), (self.pier, 'service')), set())
+
+
 if __name__ == '__main__':
     unittest.main()
