@@ -416,6 +416,56 @@ class TestLevel5OnePiece(unittest.TestCase):
         fa_encode.pick_level5(ways, share=1.0)
         self.assertEqual(fa_encode.OFF5, frozenset())
 
+    def test_a_long_ferry_that_lands_on_no_level_5_road_stays_on_level_4(self):
+        ways = [self.way(1, '1', [(0, 60), (2, 60)]), self.way(2, '100', [(2, 60), (2, 62)], 'primary'),
+                self.way(3, None, [(2, 62), (20, 62)], 'ferry')]            # longer than every road together
+        fa_encode.pick_level5(ways, share=0.3)
+        self.assertEqual(fa_encode.coarse_levels('ferry', None, None, 3), (4,))
+        self.assertEqual(fa_encode.coarse_levels('trunk', '1', None, 1), (5, 4))
+
+
+class TestLevel5Order(unittest.TestCase):
+    """Factory level 5 falls with the class: motorway and trunk km are on it at 79% (QY7) and 84%
+    (QY8) of their level-4 km, the next class at 18 and 25%. Its share of the level-4 road km is
+    43 and 46%, ferries left out."""
+
+    def setUp(self):
+        self.old = fa_encode.LEVEL5_ROUTES, fa_encode.PIECES, fa_encode.OFF5, fa_encode.OFF4
+
+    def tearDown(self):
+        fa_encode.LEVEL5_ROUTES, fa_encode.PIECES, fa_encode.OFF5, fa_encode.OFF4 = self.old
+
+    def way(self, wid, ref, pts, hw='primary'):
+        return dict(id=wid, hw=hw, ref=ref, nodes=[list(p) for p in pts])
+
+    def test_a_trunk_route_goes_before_a_primary_with_a_lower_number(self):
+        ways = [self.way(1, '22', [(0, 60), (1, 60)]), self.way(2, '30', [(1, 60), (2, 60)]),
+                self.way(3, '41', [(2, 60), (3, 60)], 'trunk')]
+        fa_encode.pick_level5(ways, share=0.3)
+        self.assertEqual(fa_encode.LEVEL5_ROUTES, {'41'})
+
+    def test_a_route_is_of_the_class_most_of_it_has(self):
+        ways = [self.way(1, '22', [(0, 60), (1, 60)]), self.way(2, '30', [(1, 60), (1.1, 60)], 'trunk'),
+                self.way(3, '30', [(1.1, 60), (2, 60)])]
+        self.assertEqual(fa_encode.route_class(ways[1:]), 4)
+        fa_encode.pick_level5(ways, share=0.3)
+        self.assertEqual(fa_encode.LEVEL5_ROUTES, {'22'})
+
+    def test_motorway_and_trunk_are_one_tier_in_number_order(self):
+        ways = [self.way(1, '3', [(0, 60), (1, 60)], 'trunk'), self.way(2, '9', [(1, 60), (2, 60)], 'motorway'),
+                self.way(3, '5', [(2, 60), (3, 60)])]
+        fa_encode.pick_level5(ways, share=0.3)
+        self.assertEqual(fa_encode.LEVEL5_ROUTES, {'3'})
+
+    def test_ferries_take_none_of_the_share(self):
+        ways = [self.way(1, '1', [(0, 60), (1, 60)], 'trunk'), self.way(2, '2', [(1, 60), (2, 60)], 'trunk'),
+                self.way(3, '3', [(2, 60), (3, 60)], 'trunk'), self.way(4, '4', [(3, 60), (4, 60)], 'trunk'),
+                self.way(5, None, [(0, 60), (0, 20)], 'ferry')]            # lands on road 1, far longer than the roads
+        km5, km4 = fa_encode.pick_level5(ways, share=0.5)
+        self.assertEqual(fa_encode.LEVEL5_ROUTES, {'1', '2'}, 'half of the road km, whatever the ferry is')
+        self.assertEqual(fa_encode.coarse_levels('ferry', None, None, 5), (5, 4), 'it lands on a level-5 road')
+        self.assertGreater(km5, 0.9 * km4, 'the km handed back count the ferry')
+
 
 class TestNoLiftedStubs(unittest.TestCase):
     """A lifted road may not stop where the road goes on: 2 of 640 lifted dead ends do on the
