@@ -57,6 +57,15 @@ class FerryEncoding(unittest.TestCase):
         a, b = rd_encode.cost_words(13300, rd_encode.speed_of('ferry'))
         self.assertEqual(a & 0xfff, 3167)                      # round(13300 / 4.2)
 
+    def test_qy7_ferry_is_150_and_ignores_maxspeed(self):
+        import clarion_format
+        old = rd_encode.FMT
+        try:
+            rd_encode.FMT = clarion_format.X08_02
+            self.assertEqual(rd_encode.speed_of('ferry', '20'), 150)   # 25/6 m a time step on every QY7 ferry
+        finally:
+            rd_encode.FMT = old
+
     def test_l2_classes_always_includes_ferry(self):
         import clarion_profile
         self.assertIn('ferry', clarion_profile.l2_classes('narrow'))

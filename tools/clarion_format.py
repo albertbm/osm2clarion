@@ -50,7 +50,7 @@ FORMAT_OFF = 0xa0
 class Format:
     def __init__(self, name, unit, ident, consts, zero, table_fill, sect_slots, levels, zmagic, wbits, pad, x_base,
                  codec, shape_w19, ends_by_link, shape_w3=0x0004, shape_w5=0x8004, twoway=0x1000,
-                 ferry_style=0x001e, tail_runs=True, area_items=False, label_flags=0x2000, coarse_unnamed=(0x3000, 0x4000), l3_points=0, marker_shift=0,
+                 ferry_style=0x001e, ferry_kmh=151.2, tail_runs=True, area_items=False, label_flags=0x2000, coarse_unnamed=(0x3000, 0x4000), l3_points=0, marker_shift=0,
                  level_count=True, refer_v5=False, style_every_link=False, colon_names=False, slip_code=0x3000,
                  class_flag=0x80, class_plain=10, reg_exit=0, oneway_end_words=True, pairing_by_child=False, next_across=False,
                  sign_sep='\x1f', sign_sorted=False, sign_bare=False, sec4_pad=2, lane_dist=0, lane_tail=(0x8000, 1)):
@@ -72,6 +72,7 @@ class Format:
         self.shape_w5 = shape_w5        # word 5 of a level-1 link string
         self.twoway = twoway            # style word bit of a two-way link
         self.ferry_style = ferry_style  # style word of a ferry link
+        self.ferry_kmh = ferry_kmh      # every ferry link's length over its time: 4.2 m a step on QY8, 25/6 m on QY7
         self.tail_runs = tail_runs      # a record with nothing restricted still has a tail of plain runs
         self.area_items = area_items    # a names item ends in the parcel's three area codes
         self.label_flags = label_flags  # flags word of a road label entry
@@ -146,7 +147,7 @@ X08_02 = Format(
     table_fill=0x00, sect_slots=341,
     levels={1: _SEC1, 2: [(5, 0x91), (4, 0x91), (2, 0x91), (1, 0x90)], 4: _SEC4},
     zmagic=b'\x78\x9c', wbits=15, pad=4, x_base=1024, codec='latin-1', shape_w19=0, ends_by_link=True,
-    shape_w3=0, shape_w5=0, twoway=0x2000, ferry_style=0x201e, tail_runs=False, area_items=True, label_flags=0x2800, coarse_unnamed=(0, 0), l3_points=0x8000, marker_shift=1,
+    shape_w3=0, shape_w5=0, twoway=0x2000, ferry_style=0x201e, ferry_kmh=150, tail_runs=False, area_items=True, label_flags=0x2800, coarse_unnamed=(0, 0), l3_points=0x8000, marker_shift=1,
     level_count=False, refer_v5=True, style_every_link=True, colon_names=True,
     class_flag=0, class_plain=11, reg_exit=3, oneway_end_words=False, pairing_by_child=True, next_across=True,
     sign_sep=':', sign_sorted=True, sign_bare=True, sec4_pad=4, lane_dist=0x7f00, lane_tail=(0xbfe0, 2))

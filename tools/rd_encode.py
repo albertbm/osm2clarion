@@ -32,13 +32,13 @@ SPEED_KMH = {
     'living_street': 15,
     'service': 30,
     'track': 30,
-    'ferry': 151.2,   # reproduces the factory's class-10 ratio: a = round(L_m / 4.2)
 }
 DEFAULT_SPEED_KMH = 50
 
 def speed_of(hw, maxspeed=None, unit='km/h'):
     """km/h for one link: the way's own maxspeed (a bare number read in `unit`) when it
     parses, else the class default. Shares its parsing with fa_encode.speed_limit."""
+    if hw == 'ferry': return FMT.ferry_kmh   # the factory's time is its length over a constant, whatever the crossing
     p = fa_encode.parse_speed(maxspeed, unit)
     if p is not None:
         v = round(fa_encode.to_kmh(*p))
