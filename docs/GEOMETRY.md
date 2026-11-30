@@ -444,6 +444,17 @@ holds a rule for each unless noted.
   sets 7 from `junction=roundabout|circular`, and 3 on both formats for a `motorway_link` or a
   one-way `*_link` on a connector of 120 m or more. That last rule matches the factory on 87.1% of a
   UK sample and 88.2% of a Finnish QY7 one; code 1 follows no rule found yet.
+- Junction field. Bits 11-9 of shape word 3 and of graph w4 say what a link is inside a
+  junction: 0 on 98.3% of links, 1 on a link inside a junction (1.1% on QY8 B48R060R, median
+  18 units, 97% under 60), 2 on a turning link (0.6%, three in four one-way), 3 rare. Shape and
+  graph agree at both levels (660,878 of 660,878 level-1 link ends on B30R070R) and a
+  level-2 link has the field of every level-1 link under it (35,804 of 35,804). The unit
+  joins the guide points along marked links into one manoeuvre. The writer sets 1 on the one
+  shape it can name: a link of up to 34 m, class 8 or better, that joins the two carriageways
+  of one road (`rd_build.inside_links`). Factory links of that shape carry 1, 2 or 3 on 20,962
+  of 21,129 in Germany, 3,046 of 3,078 in the UK and 1,628 of 1,652 on QY7 Finland; that is a
+  quarter of the factory's marks, the rest sit at turning lanes and islands and follow no
+  rule found yet. `card_check.py` has both rules as `junction_marks`.
 - Level-2 part B, link triples. The third word names the level-1 node next along the
   link from the node's level-1 twin: the far end of the twin's level-1 link under that
   level-2 link (344,147 of 344,147 link ends with such a link). No level-2 link walks down

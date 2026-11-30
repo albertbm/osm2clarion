@@ -57,6 +57,40 @@ class LinkCode(unittest.TestCase):
         finally:
             rd_build.SLIP_WAYS = frozenset()
 
+    def divided(self, gap=15.0, name='Miklabraut', hw='primary', side='tertiary', far=1):
+        """Two carriageways gap metres apart, east and west, and a side road across both."""
+        m, lat = 1 / (111320 * 0.4384), 1 / 111320
+        def way(i, hw, d, name, pts): return dict(id=i, hw=hw, dir=d, name=name, nodes=[[x * m, 64.0 + y * lat] for x, y in pts])
+        return [way(1, hw, 1, name, [(-200, 0), (0, 0), (200, 0)]),
+                way(2, hw, far, name, [(200, gap), (0, gap), (-200, gap)]),
+                way(3, side, 0, 'Grensásvegur', [(0, -100), (0, 0), (0, gap), (0, gap + 100)])]
+
+    def test_inside_links(self):
+        kind = lambda hw: {'primary': 4, 'tertiary': 7, 'service': 9}[hw]
+        got = rd_build.inside_links(self.divided(), kind)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(sorted(round((p[1] - 64.0) * 111320) for p in next(iter(got))), [0, 15])
+        self.assertFalse(rd_build.inside_links(self.divided(gap=40.0), kind), 'too long')
+        self.assertFalse(rd_build.inside_links(self.divided(far=-1), kind), 'both carriageways run east')
+        self.assertFalse(rd_build.inside_links(self.divided(far=0), kind), 'the far road is two-way')
+        self.assertFalse(rd_build.inside_links(self.divided(side='service'), kind), 'a service road across')
+        self.assertFalse(rd_build.inside_links(self.divided(name=None), kind), 'no name to match')
+        ways = self.divided(); ways[1]['name'] = 'Sæbraut'
+        self.assertFalse(rd_build.inside_links(ways, kind), 'two roads, not one')
+
+    def test_a_shape_ends_where_the_junction_mark_changes(self):
+        def l(a, b, inside): return (a, b, 60.0, 1, None, 'tertiary', None, None, [], 0, 0, None, inside)
+        A, B, C, D = (10, 10), (20, 10), (30, 10), (40, 10)
+        self.assertEqual(rd_build.link_groups([l(A, B, False), l(B, C, True), l(C, D, False)]), [[0], [1], [2]])
+        self.assertEqual(rd_build.link_code(l(A, B, True)), 0x0200)
+        self.assertEqual(rd_build.link_code(l(A, B, False)), 0)
+        self.assertEqual(rd_build.link_code(l(A, B, False)[:12]), 0, 'a link made without the field')
+
+    def test_junction_mark_word3(self):
+        self.assertEqual(self.words(clarion_format.X08_03, inside=True)[3], 0x0204)
+        self.assertEqual(self.words(clarion_format.X08_02, inside=True)[3], 0x0200)
+        self.assertEqual(self.words(clarion_format.X08_03, slip=True, inside=True)[3], 0x3204)
+
     def test_qy8_word3(self):
         w = self.words(clarion_format.X08_03, slip=True)
         self.assertEqual(w[3], 0x3004)

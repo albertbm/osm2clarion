@@ -28,7 +28,7 @@ class TestEmptyInputs(unittest.TestCase):
 
     def test_run_all_on_nothing(self):
         checks = card_check.run_all({}, {}, {}, {}, {})
-        self.assertEqual(len(checks), 23)
+        self.assertEqual(len(checks), 24)
         for c in checks:
             self.assertTrue(c['passed'], c['name'])
 
@@ -537,6 +537,24 @@ class TestShapeLinkCodes(unittest.TestCase):
     def test_a_ring_shape_over_a_plain_link_fails(self):
         for level in (1, 2):
             self.assertFalse(self.run_rule(level, True, 0x0002)['passed'])
+
+    def test_the_junction_field_is_in_the_graph_too(self):
+        import fa_encode
+        plain = fa_encode.build_record(1, 96, 898, 7, 9, [(100, 100), (300, 300)], [[(1, 0, 1, [])]],
+                                       hws=['primary'], country=352, insides=[True])[0]
+        def graph(w4): return dict(nodes=[node(entries=[entry(id=1, cls=0x0494, w4=w4)]), node(entries=[entry(id=0x2001, cls=0x0494, w4=w4)])])
+        self.assertTrue(card_check.check_shape_link_codes({(0, 0): graph(0x0202)}, {}, {(0, 0): plain}, {})['passed'])
+        r = card_check.check_shape_link_codes({(0, 0): graph(0x0002)}, {}, {(0, 0): plain}, {})
+        self.assertFalse(r['passed'])
+        self.assertEqual(r['counts']['1:junction field differs'], 1)
+
+    def test_a_marked_link_with_no_carriageways_fails(self):
+        import fa_encode
+        plain = fa_encode.build_record(1, 96, 898, 7, 9, [(100, 100), (110, 100)], [[(1, 0, 1, [])]],
+                                       hws=['primary'], country=352, insides=[True])[0]
+        r = card_check.check_junction_marks({}, {}, {(0, 0): plain})
+        self.assertFalse(r['passed'])
+        self.assertEqual(r['counts']['1:marked links'], 1)
 
     def test_a_shape_link_the_graph_lacks_is_counted_not_failed(self):
         import fa_encode
