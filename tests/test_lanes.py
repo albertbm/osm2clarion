@@ -89,6 +89,15 @@ class TestFindLanes(unittest.TestCase):
         self.assertEqual(self.find(link(W, J, 10, 1), {10: ({'turn:lanes': 'reverse|through'}, [W, J])}), [])
         self.assertEqual(rd_build.find_lanes.dropped['a lane with no exit'], before + 1)
 
+    def test_one_exit_for_every_lane_is_no_entry_unless_the_format_has_them(self):
+        ways = {10: ({'turn:lanes': 'through|through'}, [W, J])}
+        before = rd_build.find_lanes.dropped['one exit takes every lane']
+        self.assertEqual(self.find(link(W, J, 10, 1), ways), [])
+        self.assertEqual(rd_build.find_lanes.dropped['one exit takes every lane'], before + 1)
+        self.addCleanup(setattr, rd_build, 'FMT', rd_build.FMT)
+        rd_build.FMT = clarion_format.X08_02
+        self.assertEqual([x['mask'] for x in self.find(link(W, J, 10, 1), ways)[0]['exits']], [0xc000])
+
     def test_an_exit_no_lane_takes_is_left_out(self):
         found = self.find(link(W, J, 10, 1), {10: ({'turn:lanes': 'left|through'}, [W, J])})
         self.assertEqual([(x['occ'], x['mask']) for x in found[0]['exits']], [((2, 0), 0x8000), ((1, 0), 0x4000)])
@@ -239,6 +248,7 @@ class TestLaneParcel(unittest.TestCase):
         self.assertTrue(any('steps along the ring' in p for p in problems(12 + 10, sec4_write.exit_word(9, 1))))
         self.assertTrue(any('no link on side' in p for p in problems(12 + 10, w[E + 22] ^ 0x18)))
         self.assertTrue(any('other end of its string' in p for p in problems(12 + 1, 0x8000)))
+        self.assertTrue(any('one exit' in p for p in problems(12 + 9, 1)))
 
     def test_a_sign_and_a_lane_list_on_one_node_share_a_sub_record(self):
         # the north road becomes a signed one-way ramp, and its only lane list would hang on the same junction;

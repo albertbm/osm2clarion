@@ -972,7 +972,8 @@ def find_lanes(L, nodes, idx, groups, geo, lanes, kx=1.0):
     short link further on, across the far carriageway of a divided road, rides on the exit
     ahead, as the factory writes it on a link it does not mark as inside the junction. An
     exit no lane points down is left out, and the entry too when a lane is left with no
-    exit, since the factory's masks cover every lane. Returns [dict(in_occ=(chain,
+    exit, since the factory's masks cover every lane, or when one exit takes them all and
+    the format has no such entry. Returns [dict(in_occ=(chain,
     occurrence), end, lanes, exits=[dict(occ=(chain, occurrence), side, mask)])],
     occurrences as in find_signposts, end 1 for travel in storage order and 2 against it,
     exits from left to right."""
@@ -1026,6 +1027,7 @@ def find_lanes(L, nodes, idx, groups, geo, lanes, kx=1.0):
             ia, na = pos[k]
             exits = [dict(occ=(pos[kk][0], pos[kk][1] if away else pos[kk][1] + 1), side=1 if away else 2, mask=m)
                      for (_, kk, away), m in zip(outs, masks) if m]
+            if len(exits) < 2 and not FMT.lane_one_exit: find_lanes.dropped['one exit takes every lane'] += 1; continue
             if len(exits) > sec4_write.MAX_EXITS: find_lanes.dropped['more than %d exits' % sec4_write.MAX_EXITS] += 1; continue
             out.append(dict(in_occ=(ia, na + 1 if into_fwd else na), end=1 if into_fwd else 2, lanes=len(fields), exits=exits))
     return out

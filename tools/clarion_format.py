@@ -53,7 +53,7 @@ class Format:
                  ferry_style=0x001e, tail_runs=True, area_items=False, label_flags=0x2000, coarse_unnamed=(0x3000, 0x4000), l3_points=0, marker_shift=0,
                  level_count=True, refer_v5=False, style_every_link=False, colon_names=False, slip_code=0x3000,
                  class_flag=0x80, class_plain=10, reg_exit=0, oneway_end_words=True, pairing_by_child=False, next_across=False,
-                 sign_sep='\x1f', sign_sorted=False, sign_bare=False, sec4_pad=2, lane_dist=0, lane_tail=(0x8000, 1)):
+                 sign_sep='\x1f', sign_sorted=False, sign_bare=False, sec4_pad=2, lane_dist=0, lane_tail=(0x8000, 1), lane_one_exit=False):
         self.name, self.unit = name, unit
         self.ident = ident              # UTF-16BE strings by offset
         self.consts = consts            # raw hex by offset, outside the 0xff fill
@@ -95,6 +95,7 @@ class Format:
         self.sec4_pad = sec4_pad        # a section-4 record is zero-padded to this many bytes
         self.lane_dist = lane_dist      # word 8 of a lane entry
         self.lane_tail = lane_tail      # last word of a lane exit, and the zero words that end a lane list
+        self.lane_one_exit = lane_one_exit  # a lane entry may have a single exit: none of 19,286 on QY8, 7,972 of 17,078 on QY7
 
     def text(self, s):
         """Label bytes. A letter outside Latin-1 loses its accent rather than the label."""
@@ -149,7 +150,7 @@ X08_02 = Format(
     shape_w3=0, shape_w5=0, twoway=0x2000, ferry_style=0x201e, tail_runs=False, area_items=True, label_flags=0x2800, coarse_unnamed=(0, 0), l3_points=0x8000, marker_shift=1,
     level_count=False, refer_v5=True, style_every_link=True, colon_names=True,
     class_flag=0, class_plain=11, reg_exit=3, oneway_end_words=False, pairing_by_child=True, next_across=True,
-    sign_sep=':', sign_sorted=True, sign_bare=True, sec4_pad=4, lane_dist=0x7f00, lane_tail=(0xbfe0, 2))
+    sign_sep=':', sign_sorted=True, sign_bare=True, sec4_pad=4, lane_dist=0x7f00, lane_tail=(0xbfe0, 2), lane_one_exit=True)
 
 FORMATS = {f.name: f for f in (X08_03, X08_02)}
 DEFAULT = X08_03

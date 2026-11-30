@@ -162,12 +162,12 @@ def ring_problems(strings, nodes, base, strict=True):
     return bad
 
 
-def lane_problems(strings, nodes, base, fa_plain, w, sub, L, strict=True):
+def lane_problems(strings, nodes, base, fa_plain, w, sub, L, strict=True, fmt=clarion_format.DEFAULT):
     """Problems in the lane list of one sub-record: an entry's end code names the end of
     the string its node is on; every exit's hops stay on the ring and the out link has a
     point on its side; the masks cover every lane. On our tiles each exit must also come
-    back out of read_lanes with its mask, and no mask may be empty or name a lane the
-    approach does not have."""
+    back out of read_lanes with its mask, no mask may be empty or name a lane the approach
+    does not have, and an entry has two exits or more unless the format writes single ones."""
     try: entries = sec4_write.lane_entries(w, sub['ext'])
     except IndexError: return ['sub L=%d: the lane list at %d runs off the record' % (L, sub['ext'])]
     off = sub['key'] + base; si, k = nodes[off]; bad = []
@@ -181,6 +181,8 @@ def lane_problems(strings, nodes, base, fa_plain, w, sub, L, strict=True):
         if got & full != full: bad.append('sub L=%d: masks %04x leave one of %d lanes with no exit' % (L, got, e['lanes']))
         if strict and (got != full or not 0 < e['lanes'] <= sec4_write.MAX_LANES or e['end'] not in (1, 2)):
             bad.append('sub L=%d: lane entry end %d, %d lanes, masks %04x' % (L, e['end'], e['lanes'], got))
+        if strict and len(e['exits']) < 2 and not fmt.lane_one_exit:
+            bad.append('sub L=%d: lane entry with one exit' % L)
         for x in e['exits']:
             cur = off
             for _ in range(x['hops']):
@@ -231,7 +233,7 @@ def check_pair(fa_plain, sec4_plain, sidecar_subs=None, strict=True, fmt=clarion
         si, k = nodes[off]; nd = strings[si]['pts'][k][5]
         if nd['G'] != Ls[n]: bad.append('sub L=%d key -> w%d whose G is %s' % (Ls[n], off, nd['G']))
         signed[off] = Ls[n]
-        if 'ext' in s: bad += lane_problems(strings, nodes, base, fa_plain, w, s, Ls[n], strict)
+        if 'ext' in s: bad += lane_problems(strings, nodes, base, fa_plain, w, s, Ls[n], strict, fmt)
         J = strings[si]['pts'][k][1:3]
         end = 1 if k == 0 else 2 if k == len(strings[si]['pts']) - 1 else None
         for g in s.get('groups', ()):
