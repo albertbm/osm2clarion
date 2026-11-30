@@ -2451,7 +2451,7 @@ class TestAgainstBgEncode(unittest.TestCase):
         bg_tiles.encode_level_fast(1, yb, xb, no_land, [], STRtree([]), cell, sea='')
         self.assertGreater(bg_tiles.DROPPED['empty_sea_label'], was, 'every all-sea parcel in the mesh counts')
 
-    def test_buildings_over_255_split_into_subgroups(self):
+    def test_buildings_over_255_stay_in_one_subgroup(self):
         import json
 
         from shapely.geometry import box
@@ -2476,7 +2476,8 @@ class TestAgainstBgEncode(unittest.TestCase):
         plain, _ = bg_encode.build_parcel_record(1, 96, 898, 7, 9, [], [], [], extra_layers=extra)
         r = clarion_bg.parse_record(plain)
         g = r['layers'][5]
-        self.assertEqual([len(s['shapes']) for s in [g] + g.get('more', [])], [255, 145])
+        self.assertEqual(len(g['shapes']), 400)
+        self.assertNotIn('more', g)
         self.assertEqual({s['type'] for s in g['shapes']}, {0xc020})
         self.assertEqual(clarion_bg.build_record(r), plain)
 

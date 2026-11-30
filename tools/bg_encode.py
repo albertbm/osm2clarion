@@ -196,9 +196,8 @@ def build_parcel_record(level, y0, x0, row, col, sea_polys, coast, labels, nlaye
     if sea_polys: layers[1] = dict(kind=0x80, shapes=sea_polys)
     if coast: layers[11] = dict(kind=0x40, shapes=coast)
     for li, shapes in (extra_layers or {}).items():
-        # a subgroup counts its shapes in one byte, so more than 255 go into further subgroups
-        subs = [dict(kind=0x80, shapes=shapes[i:i + 255]) for i in range(0, len(shapes), 255)]
-        if subs: layers[li] = dict(subs[0], more=subs[1:])
+        # shipped records never split a subgroup by count: one holds 676 polygons
+        if shapes: layers[li] = dict(kind=0x80, shapes=shapes)
     sections = {'names': name_section(labels)} if labels else {}   # shipped records omit it when empty
     if icons:
         layers[25] = clarion_bg.icon_layer(icons)
