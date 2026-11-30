@@ -9,7 +9,8 @@
 tagged as an area. A route=ferry way open to cars (motor_vehicle=yes or motorcar=yes) is kept
 too, as the synthetic highway class 'ferry'. --relations/--box clip ways to a region, grown by
 --buffer, adding a point at each crossing so two ways sharing a point still share it after
-clipping. --turns keeps the restrictions of osm_turns.py's output whose ways both survive.
+clipping. Only the ends of a way are cut: one that leaves the region and comes back is kept
+whole in between. --turns keeps the restrictions of osm_turns.py's output whose ways both survive.
 --ramp-names names unnamed *_link ways after the road they lead to."""
 import collections, json, math, sys
 
@@ -215,17 +216,15 @@ def name_ramps(ways):
 
 
 def clip(pts, inside, cross):
-    """Inside runs of a polyline; cross(a, b) gives the crossing point of segment a-b."""
-    runs, cur = [], []
-    for i, p in enumerate(pts):
-        ins = inside(p)
-        if i and ins != inside(pts[i - 1]):
-            x = cross(pts[i - 1], p)
-            if ins: cur = [x]
-            else: cur.append(x); runs.append(cur); cur = []
-        if ins: cur.append(p)
-    if cur: runs.append(cur)
-    return [r for r in runs if len(r) >= 2]
+    """A polyline from its first inside point to its last, as a list of at most one run;
+    cross(a, b) gives the crossing point of segment a-b. A stretch outside between two inside
+    points stays: the way comes back, so it is a causeway over water the region leaves out."""
+    ins = [i for i, p in enumerate(pts) if inside(p)]
+    if not ins: return []
+    a, b = ins[0], ins[-1]
+    run = ([cross(pts[a - 1], pts[a])] if a else []) + list(pts[a:b + 1])
+    if b + 1 < len(pts): run.append(cross(pts[b], pts[b + 1]))
+    return [run] if len(run) >= 2 else []
 
 
 def region(pbf, relations=None, box=None, buffer_m=0.0):
@@ -255,7 +254,8 @@ def predicates(g):
     import shapely
     from shapely.geometry import LineString, Point
     shapely.prepare(g); edge = g.boundary
-    def inside(p): return bool(shapely.contains_xy(g, p[0], p[1]))
+    # a point on the edge counts as inside: a bridge can start and end on coastline nodes
+    def inside(p): return bool(shapely.intersects_xy(g, p[0], p[1]))
     def cross(a, b):
         x = LineString([a, b]).intersection(edge)
         pts = [x] if x.geom_type == 'Point' else list(getattr(x, 'geoms', []))
@@ -276,6 +276,21 @@ def _near(g, p, buffer_m):
     return g.distance(shapely.geometry.Point(p)) * 111320 <= buffer_m
 
 
+def way_runs(pts, tags, hw, inside, cross, g=None):
+    """The pieces of one way that go into the output, and a word for the tally (or None)."""
+    # a ferry crosses open water no admin polygon covers; keep it whole once either
+    # harbour end is close enough to the region, rather than clip it against the coast
+    if hw == 'ferry' and g is not None and (_near(g, pts[0], FERRY_SNAP_M) or _near(g, pts[-1], FERRY_SNAP_M)):
+        return [pts], 'ferry kept whole'
+    runs = clip(pts, inside, cross)
+    if not runs: return [], 'outside'
+    if runs == [pts]: return runs, None
+    # a tunnel or bridge can leave every municipality (a fjord floor), so keep it whole
+    if tags.get('tunnel') not in (None, 'no') or tags.get('bridge') not in (None, 'no'):
+        return [pts], 'tunnel or bridge kept whole'
+    return runs, 'clipped at the boundary'
+
+
 def select(pbf, inside, cross, public=True, g=None):
     import collections, osmium
     out, why = [], collections.Counter()
@@ -287,17 +302,9 @@ def select(pbf, inside, cross, public=True, g=None):
             r = keep(t, hw) if public else (None if hw in KEEP or hw == 'ferry' else 'not a road class')
             if r: why[r] += 1; return
             pts = [(n.lon, n.lat) for n in w.nodes if n.location.valid()]
-            # a ferry crosses open water no admin polygon covers; keep it whole once either
-            # harbour end is close enough to the region, rather than clip it against the coast
-            if hw == 'ferry' and g is not None and (_near(g, pts[0], FERRY_SNAP_M) or _near(g, pts[-1], FERRY_SNAP_M)):
-                runs = [pts]; why['ferry kept whole'] += 1
-            else:
-                runs = clip(pts, inside, cross)
-                if not runs: why['outside'] += 1; return
-                # a tunnel or bridge can leave every municipality (a fjord floor), so keep it whole
-                if (t.get('tunnel') not in (None, 'no') or t.get('bridge') not in (None, 'no')) and runs != [pts]:
-                    runs = [pts]; why['tunnel or bridge kept whole'] += 1
-                if len(runs) > 1 or len(runs[0]) != len(pts): why['clipped at the boundary'] += 1
+            runs, note = way_runs(pts, t, hw, inside, cross, g)
+            if note: why[note] += 1
+            if not runs: return
             ow = oneway(t); d = dest_tags(t); ln = lane_tags(t)
             for r in runs:
                 out.append(dict(id=w.id, hw=hw, name=t.get('name'), ref=t.get('ref'),

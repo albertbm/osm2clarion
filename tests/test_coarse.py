@@ -325,10 +325,11 @@ class TestAreaRoads(unittest.TestCase):
         inside = lambda p: p[0] < 10
         cross = lambda a, b: (10.0, a[1] + (b[1] - a[1]) * (10 - a[0]) / (b[0] - a[0]))
         pts = [(0, 0), (5, 0), (15, 0), (20, 0), (5, 5), (6, 5)]
-        runs = osm_roads.clip(pts, inside, cross)
-        self.assertEqual(runs[0], [(0, 0), (5, 0), (10.0, 0.0)])
-        self.assertEqual(runs[1][0][0], 10.0)
-        self.assertEqual(runs[1][1:], [(5, 5), (6, 5)])
+        self.assertEqual(osm_roads.clip(pts, inside, cross), [pts], 'a way that comes back is not cut')
+        self.assertEqual(osm_roads.clip(pts[:4], inside, cross), [[(0, 0), (5, 0), (10.0, 0.0)]])
+        runs = osm_roads.clip(pts[2:], inside, cross)
+        self.assertEqual(runs[0][0][0], 10.0)
+        self.assertEqual(runs[0][1:], [(5, 5), (6, 5)])
         self.assertEqual(osm_roads.clip([(11, 0), (12, 0)], inside, cross), [])
 
 
