@@ -1018,7 +1018,9 @@ def find_lanes(L, nodes, idx, groups, geo, lanes, kx=1.0):
             J = idx[l[1]] if into_fwd else idx[l[0]]
             h_in = head(next_point(l, J, idx), nodes[J])
             outs = leaving(J, k, h_in)
-            if len(outs) < 2: continue
+            if len(outs) < 2:
+                find_lanes.dropped['the way ends with one link on' if len(inc[J]) < 3 else 'the other links are one-way against'] += 1
+                continue
             outs.sort(key=lambda o: -o[0])
             turns = [o[0] for o in outs]; masks = [0] * len(outs); covered = 0
             ahead = min(range(len(turns)), key=lambda i: abs(turns[i]))

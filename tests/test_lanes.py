@@ -84,6 +84,16 @@ class TestFindLanes(unittest.TestCase):
         L[1] = link(J, E, 10, 1, chain=1)
         self.assertEqual(rd_build.find_lanes(L, nodes, idx, rd_build.link_groups(L, True), geo, lanes_of(ways)), [])
 
+    def test_fewer_than_two_links_to_leave_by_is_counted(self):
+        d = rd_build.find_lanes.dropped; before = d.copy()
+        ways = lanes_of({10: ({'turn:lanes': 'left|through'}, [W, J])})
+        geo = {n: dict(geo=lonlat(n)) for n in (W, J, E, N)}
+        for L, why in (([link(W, J, 10, 1), link(J, E, 11, chain=1)], 'the way ends with one link on'),
+                       ([link(W, J, 10, 1), link(J, E, 11, chain=1), link(N, J, 12, 1, chain=2)], 'the other links are one-way against')):
+            nodes = [W, J, E, N]; idx = {n: i for i, n in enumerate(nodes)}
+            self.assertEqual(rd_build.find_lanes(L, nodes, idx, rd_build.link_groups(L, True), geo, ways), [])
+            self.assertEqual(d[why], before[why] + 1)
+
     def test_a_lane_with_no_exit_drops_the_entry(self):
         before = rd_build.find_lanes.dropped['a lane with no exit']
         self.assertEqual(self.find(link(W, J, 10, 1), {10: ({'turn:lanes': 'reverse|through'}, [W, J])}), [])
