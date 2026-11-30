@@ -27,9 +27,17 @@ class CostWords(unittest.TestCase):
         self.assertEqual(a, 0x8000 | 1 << 12 | 3600)
         self.assertEqual(rd_encode.unscaled(a, rd_encode.TIME_UNITS), 7200)
 
+    def test_code_three_is_20_m_and_4_s(self):
+        # factory code-3 values start at 820 (length) and 410 (time), just past 4095 * 4
+        self.assertEqual(rd_encode.scaled(16400), (3, 820))
+        self.assertEqual(rd_encode.scaled(16400, rd_encode.TIME_UNITS), (3, 410))
+        a, b = rd_encode.cost_words(42000, 151.2)                # a factory ferry: 4.2 m a time step
+        self.assertEqual((a & 0x3fff, b), (2 << 12 | 2500, 3 << 12 | 2100))
+        self.assertEqual(rd_encode.unscaled(b) / rd_encode.unscaled(a, rd_encode.TIME_UNITS), 4.2)
+
     def test_too_long_raises(self):
         with self.assertRaises(ValueError):
-            rd_encode.scaled(4094 * 32 + 64)
+            rd_encode.scaled(4094 * 20 + 40)
 
 
 if __name__ == '__main__':

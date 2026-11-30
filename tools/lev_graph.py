@@ -163,7 +163,7 @@ def marker(level, row, col):
 
 def encodable(length_m, kmh):
     """Whether one link's length and travel time fit their words; a sparse network can
-    otherwise merge a chain past the longest one (131 km)."""
+    otherwise merge a chain past the longest one (82 km)."""
     try:
         rd_encode.cost_words(length_m, kmh)
     except ValueError:

@@ -6,8 +6,8 @@ Graph: nodes [(x, y)] in parcel units, links [(i, j, length_m)]. The per-entry w
 (travel time) and `b` (length) are scaled values: bits 13-12 a multiplier code, bits 11-0
 the value. KIWI 1.22 10.10.2 says the unit is 4**m; the factory cards double per step
 instead (codes 0-2: 1, 2, 4 m and 0.1, 0.2, 0.4 s, exact against L1 shape lengths and
-L2-over-L1 sums on B30R070R, B48R060R and LEV3456R). Code 3 is read off L5 straight-line
-fits only: 32 m and 6.4 s.
+L2-over-L1 sums on B30R070R, B48R060R and LEV3456R). Code 3 is 20 m and 4 s: its smallest
+values are 820 and 410, and a ferry's fixed metres per time step holds across all four codes.
 """
 import math, os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -45,8 +45,8 @@ def speed_of(hw, maxspeed=None, unit='km/h'):
         if 1 <= v <= 200: return v
     return SPEED_KMH.get(hw, DEFAULT_SPEED_KMH)
 
-LENGTH_UNITS = (1, 2, 4, 32)        # metres per value step by multiplier code
-TIME_UNITS = (1, 2, 4, 64)          # tenths of a second per value step by multiplier code
+LENGTH_UNITS = (1, 2, 4, 20)        # metres per value step by multiplier code
+TIME_UNITS = (1, 2, 4, 40)          # tenths of a second per value step by multiplier code
 
 def scaled(q, units=LENGTH_UNITS):
     """(code, value) with value <= MAXVAL, the smallest code that fits. q is in base units."""

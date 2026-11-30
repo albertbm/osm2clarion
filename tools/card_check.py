@@ -803,7 +803,7 @@ def check_graph_words(L1, L2, lev4, lev5, fmt=None):
 
 
 def check_length_time_units(L1, L2):
-    """Length/time words use a doubling multiplier (1,2,4,32 m; 1,2,4,64 x0.1s -
+    """Length/time words use a doubling multiplier (1,2,4,20 m; 1,2,4,40 x0.1s -
     rd_encode.LENGTH_UNITS/TIME_UNITS, travel-time-encoding memory note), and an L2
     word's value should read back close to the summed L1 path under that table.
     (LEV L4/L5 vs straight-line distance, needs each record's own
