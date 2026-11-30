@@ -616,7 +616,7 @@ def link_groups(links, chain=True, upper=None, also=None):
         n = len(l[8]) + 1
         same = (upper is None or upper[k - 1] == upper[k]) and (not k or link_code(links[k - 1]) == link_code(l))
         same = same and (also is None or also[k - 1] == also[k])
-        if chain and groups and links[k - 1][9] == l[9] and same and npts + n <= MAX_POINTS:
+        if chain and groups and links[k - 1][9] == l[9] and links[k - 1][1] == l[0] and same and npts + n <= MAX_POINTS:
             groups[-1].append(k); npts += n
         else:
             groups.append([k]); npts = n + 1
@@ -836,14 +836,16 @@ def next_point(l, node, idx):
 
 MAX_DEPARTURE = 100   # degrees: a ramp leaving at more than this is not an exit from that approach
 
-def find_signposts(L, nodes, idx, groups, signs, upper=False):
+def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0):
     """Signposts of one level-1 parcel, before the record is laid out.
 
     A sign hangs on a ramp (any *_link way with destination tags) at the node where it leaves
     a road that is not a ramp; the approach is the incoming road link whose heading the ramp
     departs from by the smallest turn. Returns [dict(exit=(chain, occurrence),
-    approach=(chain, occurrence), bits, text)], where occurrence n of a chain is the start
-    node of its link n and len(chain) its last node (fa_encode.shape_words)."""
+    approach=(chain, occurrence), in_occ=(chain, occurrence), side, heading, bits, text)],
+    where occurrence n of a chain is the start node of its link n and len(chain) its last
+    node (fa_encode.shape_words). approach is the node before the junction, in_occ the
+    junction on the approach's own chain. kx is the parcel's x unit over its y unit."""
     pos = {k: (i, n) for i, g in enumerate(groups) for n, k in enumerate(g)}
     inc = collections.defaultdict(list)
     for k, l in enumerate(L):
@@ -852,7 +854,7 @@ def find_signposts(L, nodes, idx, groups, signs, upper=False):
     out = []
     for k, l in enumerate(L):
         if not l[5].endswith('_link') or not signs.get(l[3]): continue
-        text = sec4_write.sign_text(signs[l[3]], upper)
+        text = sec4_write.sign_text(signs[l[3]], upper, FMT)
         if text is None: continue   # blank destination tags name nothing; skip at the source
         a, b = idx[l[0]], idx[l[1]]
         if l[10] > 0: J, fwd = a, True
@@ -862,7 +864,9 @@ def find_signposts(L, nodes, idx, groups, signs, upper=False):
             ends = [(n, f) for n, f in ((a, True), (b, False)) if roads_at(n, k)]
             if len(ends) != 1: continue
             J, fwd = ends[0]
-        h_out = heading(nodes[J], next_point(l, J, idx))
+        p_out = next_point(l, J, idx)
+        h_out = heading(nodes[J], p_out)
+        east = math.atan2(p_out[1] - nodes[J][1], (p_out[0] - nodes[J][0]) * kx)
         best = None
         for kk in roads_at(J, k):
             la = L[kk]
@@ -875,27 +879,147 @@ def find_signposts(L, nodes, idx, groups, signs, upper=False):
         _, kk, into_fwd = best
         ie, ne = pos[k]; ia, na = pos[kk]
         out.append(dict(exit=(ie, ne if fwd else ne + 1), approach=(ia, na if into_fwd else na + 1),
+                        in_occ=(ia, na + 1 if into_fwd else na), side=1 if fwd else 2,
+                        heading=round(east / (math.pi / 8)) % 16,
                         bits=sec4_write.APPROACH_FWD if into_fwd else sec4_write.APPROACH_BWD, text=text))
     return out
 
-def signpost_subs(found, occ_words):
+def ring_hops(plain):
+    """hops(a, b) over a level-1 road record: steps along the identical-node keys from the
+    node record at word a to the one at word b, as the unit counts them, or None."""
+    base = 2 * struct.unpack_from('>H', plain, 14)[0]
+    key = {pt[0]: pt[5]['key'] for s in fa_encode.link_strings(plain) for pt in s['pts'] if pt[5] is not None}
+    def hops(a, b):
+        cur = a
+        for n in range(16):
+            if cur == b: return n
+            k = key.get(cur)
+            if k is None or k == 0xffff: return None
+            cur = k + base
+        return None
+    return hops
+
+def signpost_subs(found, occ_words, hops):
     """Section-4 sub-records from find_signposts' list once the record is laid out: one per
-    exit node occurrence, in node-key order, with (flag, ref) naming the approach link's far
-    node and the exit code counting the signs of one approach."""
+    exit node occurrence, in node-key order, and in it one group per side the exit leaves
+    on. An entry's dir names the in link by its ring distance from the exit's node record;
+    hops is ring_hops of the record. The unit returns the first entry of a group whose dir
+    fits and reads three entries at most, so a later sign with the same dir is dropped and
+    counted in signpost_subs.dropped, as is one whose in link is not on the ring."""
     per_node = collections.defaultdict(list)
     for s in found: per_node[s['exit']].append(s)
-    per_approach = collections.Counter()
     subs = []
     for (ie, ne), lst in per_node.items():
-        entries = []
+        groups = {}
         for s in lst:
             ia, na = s['approach']
-            code = sec4_write.EXIT_CODES[min(per_approach[s['approach']], len(sec4_write.EXIT_CODES) - 1)]
-            per_approach[s['approach']] += 1
-            entries.append(dict(dir=code | s['bits'], pairs=[(sec4_write.FLAG, occ_words[ia][na] - 22)], text=s['text']))
-        subs.append(dict(key=occ_words[ie][ne] - 22, groups=[dict(hdr=sec4_write.GROUP_HDR, entries=entries)]))
+            h = hops(occ_words[ie][ne], occ_words[s['in_occ'][0]][s['in_occ'][1]])
+            if h is None: signpost_subs.dropped['in link not on the ring'] += 1; continue
+            g = groups.setdefault(s['side'], dict(hdr=sec4_write.group_hdr(s['side'], s['heading']), entries=[]))
+            d = sec4_write.dir_word(h, s['bits'])
+            if any(e['dir'] == d for e in g['entries']): signpost_subs.dropped['second sign for one in link'] += 1; continue
+            if len(g['entries']) == sec4_write.MAX_ENTRIES: signpost_subs.dropped['fourth sign of a group'] += 1; continue
+            g['entries'].append(dict(dir=d, text=s['text'],
+                                     pairs=[] if FMT.sign_bare else [(sec4_write.FLAG, occ_words[ia][na] - 22)]))
+        if groups:
+            subs.append(dict(key=occ_words[ie][ne] - 22, exit=(ie, ne), groups=[groups[k] for k in sorted(groups)]))
     subs.sort(key=lambda s: s['key'])
     return subs
+signpost_subs.dropped = collections.Counter()
+
+# turn:lanes values and the turn each one stands for, in degrees, left positive
+LANE_TURNS = {'through': 0, 'merge_to_left': 0, 'merge_to_right': 0, 'slight_left': 45, 'left': 90, 'sharp_left': 135,
+              'slight_right': -45, 'right': -90, 'sharp_right': -135, 'reverse': 180}
+LANE_SIDE_MIN = 15      # our choice: an exit takes a left or right lane only if it turns at least this far that way
+LANE_THROUGH_MAX = 45   # our choice: and a through lane only if it turns no further than this
+
+def lane_exit(value, turns):
+    """Which exit a turn:lanes value points down, as an index into turns (degrees, left
+    positive), or None. `none` and a blank field take the straightest exit."""
+    ahead = min(range(len(turns)), key=lambda i: abs(turns[i]))
+    if value in ('', 'none'): return ahead
+    want = LANE_TURNS.get(value)
+    if want is None: return None
+    if want == 0: return ahead if abs(turns[ahead]) <= LANE_THROUGH_MAX else None
+    if want == 180: side = [i for i, t in enumerate(turns) if abs(t) >= 135]
+    else: side = [i for i, t in enumerate(turns) if (t >= LANE_SIDE_MIN if want > 0 else t <= -LANE_SIDE_MIN)]
+    return min(side, key=lambda i: abs(abs(turns[i]) - abs(want))) if side else None
+
+def lane_tags(l, geo, lanes):
+    """(turn:lanes value for travel in storage order, value for travel against it) of a
+    link, each None unless the link reaches that end of its OSM way: the tag describes the
+    lanes where the way ends. lanes is {way id: [(tags, WayLine)]}, geo the parcel's nodes."""
+    best = None
+    for tags, line in lanes.get(l[3], ()):
+        off, lo, hi, fwd = line.span(geo[l[0]]['geo'], geo[l[1]]['geo'], l[2])
+        if best is None or off < best[0]: best = (off, lo, hi, fwd, tags, line.cum[-1])
+    if best is None: return None, None
+    _, lo, hi, fwd, tags, total = best
+    def value(with_way):
+        if l[10] and 'turn:lanes' in tags: return tags['turn:lanes']
+        return tags.get('turn:lanes:forward' if with_way else 'turn:lanes:backward')
+    at_end = hi >= total - 1.0, lo <= 1.0   # the way's last node, its first
+    return (value(fwd) if l[10] >= 0 and at_end[not fwd] else None,
+            value(not fwd) if l[10] <= 0 and at_end[fwd] else None)
+
+def find_lanes(L, nodes, idx, groups, geo, lanes, kx=1.0):
+    """Lane guidance of one level-1 parcel, before the record is laid out.
+
+    An entry hangs on the end of a link whose way has turn:lanes for that direction of
+    travel, at a node with two or more links to leave by. Each lane's values pick exits by
+    their turn; an exit's mask has bit 15 for the leftmost lane. An exit no lane points down
+    is left out, and the entry too when a lane is left with no exit, since the factory's
+    masks cover every lane. Returns [dict(in_occ=(chain, occurrence), end, lanes,
+    exits=[dict(occ=(chain, occurrence), side, mask)])], occurrences as in find_signposts,
+    end 1 for travel in storage order and 2 against it, exits from left to right."""
+    pos = {k: (i, n) for i, g in enumerate(groups) for n, k in enumerate(g)}
+    inc = collections.defaultdict(list)
+    for k, l in enumerate(L):
+        inc[idx[l[0]]].append(k); inc[idx[l[1]]].append(k)
+    def head(a, b): return math.atan2(b[1] - a[1], (b[0] - a[0]) * kx)
+    out = []
+    for k, l in enumerate(L):
+        if l[3] not in lanes: continue
+        for into_fwd, value in zip((True, False), lane_tags(l, geo, lanes)):
+            if not value: continue
+            fields = [f.strip() for f in value.split('|')]
+            if len(fields) > sec4_write.MAX_LANES: find_lanes.dropped['more than %d lanes' % sec4_write.MAX_LANES] += 1; continue
+            J = idx[l[1]] if into_fwd else idx[l[0]]
+            h_in = head(next_point(l, J, idx), nodes[J])
+            outs = []   # (turn, link, leaves in storage order)
+            for kk in inc[J]:
+                la = L[kk]; away = idx[la[0]] == J
+                if kk == k or (la[10] > 0 and not away) or (la[10] < 0 and away): continue
+                outs.append((turn_deg(h_in, head(nodes[J], next_point(la, J, idx))), kk, away))
+            if len(outs) < 2: continue
+            outs.sort(key=lambda o: -o[0])
+            turns = [o[0] for o in outs]; masks = [0] * len(outs); covered = 0
+            for n, f in enumerate(fields):
+                for v in f.split(';'):
+                    i = lane_exit(v.strip(), turns)
+                    if i is not None: masks[i] |= 0x8000 >> n; covered |= 0x8000 >> n
+            if covered != 0xffff << 16 - len(fields) & 0xffff: find_lanes.dropped['a lane with no exit'] += 1; continue
+            ia, na = pos[k]
+            exits = [dict(occ=(pos[kk][0], pos[kk][1] if away else pos[kk][1] + 1), side=1 if away else 2, mask=m)
+                     for (_, kk, away), m in zip(outs, masks) if m]
+            if len(exits) > sec4_write.MAX_EXITS: find_lanes.dropped['more than %d exits' % sec4_write.MAX_EXITS] += 1; continue
+            out.append(dict(in_occ=(ia, na + 1 if into_fwd else na), end=1 if into_fwd else 2, lanes=len(fields), exits=exits))
+    return out
+find_lanes.dropped = collections.Counter()
+
+def lane_subs(found, occ_words, hops):
+    """{in occurrence: [lane entries for sec4_write.lane_words]} from find_lanes' list once
+    the record is laid out. An exit is named by its ring distance from the in link's node
+    record; hops is ring_hops of the record. An entry with an exit off the ring is dropped."""
+    out = {}
+    for s in found:
+        hs = [hops(occ_words[s['in_occ'][0]][s['in_occ'][1]], occ_words[x['occ'][0]][x['occ'][1]]) for x in s['exits']]
+        if None in hs: lane_subs.dropped['exit not on the ring'] += 1; continue
+        out.setdefault(s['in_occ'], []).append(dict(end=s['end'], lanes=s['lanes'], exits=[
+            dict(hops=h, side=x['side'], mask=x['mask']) for h, x in zip(hs, s['exits'])]))
+    for entries in out.values(): entries.sort(key=lambda e: e['end'])
+    return out
+lane_subs.dropped = collections.Counter()
 
 def node_ways(P):
     """{node key: way ids of its links}, cached on the parcel."""
@@ -990,7 +1114,7 @@ def l1_next_node(pair, pc, l1_adj, geo_from, geo_to, link=None):
 l1_next_node.by_heading = 0
 
 def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, oneway_regs=True, l2_geo=None,
-                   l1_index=None, signs=None, l1_adj=None, l2_hw=None, upper=None, coarse=False, l2_keys=frozenset(),
+                   l1_index=None, signs=None, lanes=None, l1_adj=None, l2_hw=None, upper=None, coarse=False, l2_keys=frozenset(),
                    l2_skip=frozenset(), upper_was=None):
     out = {}; encode_parcels.regs_written = encode_parcels.regs_dropped = encode_parcels.regs_covered = encode_parcels.no_twin = 0
     encode_parcels.l1_missing = encode_parcels.l1_mismatch = encode_parcels.l1_near = encode_parcels.l1_next_missing = 0
@@ -1107,20 +1231,40 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
         rings = [all(L[k][11] in ('roundabout', 'circular') for k in g) for g in groups]
         slips = [all(is_slip(L[k]) for k in g) for g in groups]
         area = area_of(level, pc) if AREA_BASE is not None else None
-        found = find_signposts(L, nodes, idx, groups, signs, UPPER_NAMES) if signs and level == 1 else []
+        # a level-1 parcel is 1.875' by 1.25' in 2048 units each way
+        kx = 1.5 * math.cos(math.radians((pc[0] * 32 + pc[2] + 0.5) * 1.25 / 60))
+        found = find_signposts(L, nodes, idx, groups, signs, UPPER_NAMES, kx) if signs and level == 1 else []
+        laned = find_lanes(L, nodes, idx, groups, P['nodes'], lanes, kx) if lanes and level == 1 else []
         gs = None
-        if found:
+        while found or laned:
             # a first layout with G placeholders fixes the node offsets; the sub-record order
-            # those give fixes each G
+            # those give fixes each G. A sign goes on its exit's node record and a lane list
+            # on its in link's. One dropped there takes its G word with it, which moves the
+            # offsets, so lay out again without it.
             gs = {}
-            for s in found: gs.setdefault(s['exit'][0], {})[s['exit'][1]] = 0
-            fa_encode.build_record(level, pc[0], pc[1], pc[2], pc[3], nodes, chains, name_offs=name_offs, hws=hws,
-                                   styles=styles, country=COUNTRY, dirs=dirs, gs=gs, rings=rings, area=area, uppers=uppers, slips=slips)
+            for i, n in [s['exit'] for s in found] + [s['in_occ'] for s in laned]: gs.setdefault(i, {})[n] = 0
+            fa0, _ = fa_encode.build_record(level, pc[0], pc[1], pc[2], pc[3], nodes, chains, name_offs=name_offs, hws=hws,
+                                            styles=styles, country=COUNTRY, dirs=dirs, gs=gs, rings=rings, area=area, uppers=uppers, slips=slips)
             occ = fa_encode.occurrence_words(fa_encode.build_record.last_index)
-            subs = signpost_subs(found, occ)
+            before = signpost_subs.dropped.copy(), lane_subs.dropped.copy()
+            hops = ring_hops(fa0)
+            subs = signpost_subs(found, occ, hops)
+            lsubs = lane_subs(laned, occ, hops)
+            kept = {s['exit'] for s in subs}
+            if len(kept) < len({s['exit'] for s in found}) or len(lsubs) < len({s['in_occ'] for s in laned}):
+                signpost_subs.dropped, lane_subs.dropped = before   # counted again on the next pass
+                found = [s for s in found if s['exit'] in kept]; laned = [s for s in laned if s['in_occ'] in lsubs]; gs = None
+                continue
+            at = {s['exit']: s for s in subs}
+            for o, entries in lsubs.items():
+                if o not in at: at[o] = dict(key=occ[o[0]][o[1]] - 22, exit=o); subs.append(at[o])
+                at[o]['lanes'] = entries
+            subs.sort(key=lambda s: s['key'])
+            for s in subs: del s['exit']
             L_of_key = dict(zip((s['key'] for s in subs), sec4_write.sub_offsets(subs)))
             gs = {i: {n: L_of_key[occ[i][n] - 22] for n in o} for i, o in gs.items()}
             encode_parcels.signposts[pc] = subs
+            break
         fa = fa_encode.build_record(level, pc[0], pc[1], pc[2], pc[3], nodes, chains, name_offs=name_offs, hws=hws,
                                     styles=styles, country=COUNTRY, dirs=dirs, gs=gs, rings=rings, area=area, uppers=uppers, slips=slips)
         encode_parcels.index[pc] = shape_index_record(level, pc, fa_encode.build_record.last_index, groups, ids, L,
@@ -1277,8 +1421,12 @@ def main():
                       f'{len(fa_encode.PIECES)} unnumbered pieces between numbered roads')
     l2 = set(l2) | {fa_encode.UNNUMBERED[h] for h in l2 if h in fa_encode.UNNUMBERED}
     signs = {w['id']: w['dest'] for w in ways if w.get('dest')} if signs_path else None
-    if signs_path and not signs:
-        print('WARNING: --signposts but no way carries destination tags; rebuild roads.json with osm_roads.py', file=sys.stderr)
+    lanes = collections.defaultdict(list)
+    if signs_path:
+        for w in ways:
+            if w.get('lane'): lanes[w['id']].append((w['lane'], WayLine(w['nodes'])))
+    if signs_path and not signs and not lanes:
+        print('WARNING: --signposts but no way carries destination or turn:lanes tags; rebuild roads.json with osm_roads.py', file=sys.stderr)
     if tol:
         shared = collections.Counter(tuple(p) for w in ways for p in w['nodes'])
         junctions = {p for p, n in shared.items() if n > 1}
@@ -1398,7 +1546,7 @@ def main():
         regs, tstats = map_turns(parcels, turns, level) if (turns and level == 1) else ({}, None)
         recs = encode_parcels(parcels, level, no_names=(level == 2 and no_l2_names), chain=chain, regs=regs,
                               oneway_regs=oneway_regs, l2_geo=(l2_geo if level == 1 else None),
-                              l1_index=(l1_index if level == 2 else None), signs=signs,
+                              l1_index=(l1_index if level == 2 else None), signs=signs, lanes=lanes,
                               l1_adj=(l1_adj if level == 2 else None), l2_hw=(set(l2) if level == 1 else None),
                               upper=upper, coarse=coarse, l2_keys=(l2_keys if level == 1 else frozenset()),
                               l2_skip=l2_skip, upper_was=upper_was)
@@ -1503,7 +1651,10 @@ def main():
     if signs_path:
         with open(signs_path, 'w') as f:
             json.dump(dict(cell=cell, country=COUNTRY, parcels=signposts), f, ensure_ascii=False, indent=1)
-        print(f'  signposts {signs_path}: {sum(len(P["subs"]) for P in signposts)} sub-records in {len(signposts)} parcels; '
+        n = sum(len(g['entries']) for P in signposts for s in P['subs'] for g in s.get('groups', ()))
+        nl = sum(len(s.get('lanes', ())) for P in signposts for s in P['subs'])
+        print(f'  signposts {signs_path}: {n} signs and {nl} lane entries in {sum(len(P["subs"]) for P in signposts)} sub-records, '
+              f'{len(signposts)} parcels; dropped {dict(signpost_subs.dropped + find_lanes.dropped + lane_subs.dropped) or "none"}; '
               f'now run sec4_write.py --signposts {signs_path}')
     if index_path:
         side = dict(cell=cell, level=1, records=index)

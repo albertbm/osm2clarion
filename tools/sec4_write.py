@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Add a section 4 to one of our own tiles: the country code per parcel, and with
---signposts the route-guidance sub-records rd_build.py prepared.
+"""Add a section 4 to one of our own tiles: one record per parcel that has a signpost or a
+lane list, with the route-guidance sub-records rd_build.py prepared.
 
 Section 4 (type 0x93) is the per-parcel route guidance index. Factory tiles carry it at
 level 1 only: one directory of kind 0x1046 per mesh, slot = parcel row, pair index = parcel
 column, at most one record per parcel. Measured on B68R058R.DAT (Tromso) and B50R060R.DAT;
 The record layout: a header,
-a chain of sub-records, then a text block. A parcel without signposts gets the factory's
-56-byte form, one empty sub-record carrying only the country.
+a chain of sub-records, then a text block. The factory writes a record only where a node
+record carries a guidance word (34,457 of 34,457 parcels on six tiles), so a parcel without
+signposts gets none. record() still gives the 56-byte country-only form road_strip.py keeps.
 
     sec4_write.py in.DAT out.DAT --country 352 [--meshes y,x,y,x ...] [--signposts side.json]
 
 The format comes from the tile's own header. A tile that already has a section 4, as
-road_strip.py leaves one, keeps its records: the parcels with roads that lack one get theirs
-and the directories they need are added.
+road_strip.py leaves one, keeps its records: a parcel with signposts gets its record and the
+directories it needs are added. Without signposts the tile is written back unchanged.
 
 side.json is what `rd_build.py --signposts side.json` writes: per parcel the sub-records,
 whose node keys and link refs are word offsets into that parcel's 0x00fa record, and whose
@@ -25,7 +26,7 @@ sides get it from.
 Only our own tiles. Do not point this at a factory tile: it calls clarion_tile.read_tile,
 which is banned there.
 """
-import json, os, struct, sys
+import json, os, re, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_format
 import clarion_tile
@@ -43,11 +44,79 @@ TEMPLATE = bytes.fromhex(
 DIR_KIND, DIR_TYPE, SLOTS, PAIRS = 0x1046, 0x93, 32, 32
 ABSENT = struct.pack('>II', 0x7fffffff, 0x7fffffff)   # factory fill, not ffffffff
 FIRST_L = 11          # the first sub-record's link word
-GROUP_HDR = 0x14      # group header high byte: one of 14 near-equal values on B48R060R (1,669-2,122 each); meaning unsettled
-FLAG = 0x0140         # the (flag, ref) flag of a one-link approach: 6,692 of 6,692 single-pair entries
-APPROACH_FWD = 0x0800  # dir bits 11-10: the approach travels the link string in storage order (ref before the node)
-APPROACH_BWD = 0x0400  # against storage order (ref after the node); 13,284 of 13,286 factory entries fit
-EXIT_CODES = (0x2000, 0x1000, 0x3000, 0x4000, 0x5000)   # bits 14-12: one per exit of an approach, order not reproduced
+FLAG = 0x0140         # the (flag, ref) flag of a one-link approach: last pair, ref is a node
+APPROACH_FWD = 0x0800  # dir bits 11-10, the side of the in link: its far node is before the junction in storage order
+APPROACH_BWD = 0x0400  # the far node is after the junction; 96,617 of 96,617 entries on B48R060R
+MAX_ENTRIES = 3       # the unit reads a group's entry count from two bits
+MAX_TEXT = 127        # bytes of one sign text the unit copies
+MAX_NAMES = 5         # names of one field the unit can address
+MAX_LANES = 7         # lanes of one approach; the unit drops an entry with none
+MAX_EXITS = 16        # exits the unit reads of one lane entry
+MAX_LANE_ENTRIES = 49 # lane entries of one extended record
+MAX_PATH = 8          # path pairs of one lane exit
+
+
+def group_hdr(side, heading):
+    """High byte of a group header. side: 1 when the out link runs on to later points of its
+    string, 2 to earlier ones. heading: the out link's compass sixteenth, 0 east, counter-clockwise."""
+    return side << 4 | heading & 15
+
+
+def dir_word(hops, side):
+    """An entry's dir word. hops: steps along the identical-node keys from the out link's node
+    record to the in link's (the unit counts them, Navi.exe 0x53a63c). side: APPROACH_FWD or _BWD."""
+    assert 0 <= hops < 16
+    return hops << 12 | side
+
+
+def exit_word(hops, side):
+    """Word a of a lane exit. hops: ring steps from the in link's node record to the out
+    link's (Navi.exe 0x53b440). side: 1 when the out link runs on to later points, 2 to earlier."""
+    assert 0 <= hops < 16 and side in (1, 2)
+    return 0x1000 | hops << 5 | side << 3
+
+
+def lane_words(entries, fmt=clarion_format.DEFAULT):
+    """An extended record that holds one lane list. entries = [dict(end, lanes,
+    exits=[dict(hops, side, mask)])]: end is 1 when the in node is the last point of its
+    string and 2 when the first, mask has bit 15 for the leftmost lane. An exit may carry
+    path=[(node record, side << 14)], the links after the out link; the unit steps over at
+    most MAX_PATH of them. Offsets count from the record's first word."""
+    assert 0 < len(entries) <= MAX_LANE_ENTRIES
+    tail, zeros = fmt.lane_tail
+    w = [0xffff, 0] * 4 + [12, len(entries), 0xffff, 0]
+    for n, e in enumerate(entries):
+        assert e['end'] in (1, 2) and 0 < e['lanes'] <= MAX_LANES and 0 < len(e['exits']) <= MAX_EXITS
+        paths = [x.get('path', ()) for x in e['exits']]
+        assert all(len(p) <= MAX_PATH for p in paths)
+        nxt = len(w) + 11 + 4 * len(e['exits']) + 2 * sum(map(len, paths)) if n + 1 < len(entries) else 0xffff
+        w += [nxt, e['end'] << 14, e['lanes'] << 12, 0, 0, 0, 0, 0, fmt.lane_dist, len(e['exits'])]
+        for x, path in zip(e['exits'], paths):
+            w += [exit_word(x['hops'], x['side']), x['mask'], len(path) << 8 | 0x00ff, tail]
+            for pair in path: w += pair
+        w.append(0)   # after every entry, 6,144 of 6,144 lists
+    return w + [0] * (zeros - 1)
+
+
+def lane_entries(w, E):
+    """The lane list of the extended record at word E of a section-4 record, as lane_words
+    takes it, or None when it has none. Each entry also has dist (word 8) and each exit its
+    words a and b and its path pairs, so a caller can tell what lane_words would not rebuild."""
+    off, n = w[E + 8], w[E + 9]
+    if off == 0xffff or not n: return None
+    out = []; q = E + off
+    for _ in range(n):
+        e = dict(end=w[q + 1] >> 14, lanes=w[q + 2] >> 12, dist=w[q + 8], exits=[])
+        p = q + 10
+        for _ in range(w[q + 9]):
+            a, mask, c, b = w[p:p + 4]
+            e['exits'].append(dict(hops=a >> 5 & 15, side=a >> 3 & 3, mask=mask, a=a, b=b,
+                                   path=[(w[p + 4 + 2 * i], w[p + 5 + 2 * i]) for i in range(c >> 8)]))
+            p += 4 + 2 * (c >> 8)
+        out.append(e)
+        if w[q] == 0xffff: break
+        q = E + w[q]
+    return out
 
 
 def parcel_code(row, col):
@@ -66,8 +135,8 @@ def text_bytes(text):
 def sub_size(sub):
     """Words of one sub-record including its link word."""
     if 'groups' in sub:
-        return 17 + ('ext' in sub) + sum(2 + sum(4 + 1 + 2 * len(e['pairs']) for e in g['entries']) for g in sub['groups'])
-    return 18 if 'ext' in sub else 17
+        return 17 + ('ext' in sub or 'lanes' in sub) + sum(2 + sum(4 + 1 + 2 * len(e['pairs']) for e in g['entries']) for g in sub['groups'])
+    return 18 if 'ext' in sub or 'lanes' in sub else 17
 
 
 def sub_offsets(subs):
@@ -78,22 +147,36 @@ def sub_offsets(subs):
     return out
 
 
-def encode(rec):
+def encode(rec, fmt=clarion_format.DEFAULT):
     """Record bytes from a decoded or prepared record: dict(code, country, subs, ext=[words]).
 
     A sub-record is dict(key, groups=[dict(hdr, entries=[dict(dir, pairs=[(flag, ref)], text,
     attr_hi=0x4000)])]) for a signpost, dict(key, ext=E) for the extended type, or dict(key)
     for the empty type; a signpost sub-record with ext=E too has E after its key (190 of
     30,943 on B48R060R). rec['ext'] holds the raw extended records between the chain and the
-    text block, addressed by the E words. Texts are shared by value, in first-appearance order."""
+    text block, addressed by the E words. A sub-record with lanes=[entries] instead gets
+    its extended record from lane_words, after the two zero words the factory puts between
+    the chain and the first one. Texts are shared by value, in the format's order."""
     subs = rec.get('subs') or [dict(key=0)]
     Ls = sub_offsets(subs)
-    texts = {}; block = b''
+    ext = list(rec.get('ext', ()))
+    if any('lanes' in s for s in subs):
+        assert not ext, 'raw extended records and lane lists in one record'
+        subs = [dict(s) for s in subs]
+        ext = [0, 0]
+        for s in subs:
+            if 'lanes' not in s: continue
+            s['ext'] = Ls[-1] + sub_size(subs[-1]) + len(ext)
+            ext += lane_words(s['lanes'], fmt)
+    order = []
     for s in subs:
         for g in s.get('groups', ()):
             for e in g['entries']:
                 b = text_bytes(e['text'])
-                if b not in texts: texts[b] = len(block) // 2; block += b
+                if b not in order: order.append(b)
+    if fmt.sign_sorted: order.sort()
+    texts = {}; block = b''
+    for b in order: texts[b] = len(block) // 2; block += b
     body = []
     for n, s in enumerate(subs):
         nxt = Ls[n + 1] if n + 1 < len(subs) else 0xffff
@@ -101,7 +184,7 @@ def encode(rec):
         if 'groups' in s:
             w += [0xffff, 0, 0xffff, 0, 16, len(s['groups']), 0xffff, 0, 0xffff, 0, 0x4000 if 'ext' in s else 0, 0, 0, 0]
             for g in s['groups']:
-                w += [(g.get('hdr', GROUP_HDR) << 8) | len(g['entries']), 0]
+                w += [(g['hdr'] << 8) | len(g['entries']), 0]
                 for e in g['entries']:
                     b = text_bytes(e['text'])
                     w += [e.get('attr_hi', 0x4000) | len(b), 1 + 2 * len(e['pairs']), 0, e['dir']]
@@ -115,11 +198,12 @@ def encode(rec):
             w += [0xffff, 0] * 5 + [0, 0, 0, 0x0900, s['key']]
         assert len(w) == sub_size(s)
         body += w
-    body += list(rec.get('ext', ()))
+    body += ext
     toff = FIRST_L + len(body)
     hdr = [rec['code'][0], rec['code'][1], 0x0009, toff - 9, 0xffff, 0,
            toff if block else 0xffff, len(block) // 2, rec['country'], 0, 0]
-    return struct.pack('>%dH' % (11 + len(body)), *hdr, *body) + block
+    out = struct.pack('>%dH' % (11 + len(body)), *hdr, *body) + block
+    return out + bytes(-len(out) % fmt.sec4_pad)
 
 
 def decode(plain):
@@ -154,33 +238,44 @@ def decode(plain):
         if nxt == 0xffff: break
         L = nxt
     end = L + size
-    ext_end = toff if toff != 0xffff else len(w)
+    ext_end = toff if toff != 0xffff else w[3] + 9   # not len(w): a QY7 record is padded
     return dict(code=(w[0], w[1]), country=w[8], subs=subs, ext=list(w[end:ext_end]), toff=toff, nwords=len(w))
 
 
-def sign_text(dest, upper=False):
-    """KIWI name syntax from OSM destination tags: `0=PLACE\\x1fPLACE;2=REF;4=EXIT`, at most
-    six names per type, or None when the tags name nothing. destination:ref:to, the road
-    the exit leads to, goes in parentheses as the factory writes a via motorway."""
+def _refs(values):
+    """Road numbers as the factory writes them: E 75 as E75, bare numbers before E-roads
+    (2=4:E75 on 1,174 Finnish signs against 93 the other way)."""
+    out = [re.sub(r'^E ?(?=\d)', 'E', v) for v in values]
+    return [v for v in out if not re.match(r'E\d', v)] + [v for v in out if re.match(r'E\d', v)]
+
+
+def sign_text(dest, upper=False, fmt=clarion_format.DEFAULT):
+    """KIWI name syntax from OSM destination tags: `0=PLACE\\x1fPLACE;2=REF;4=EXIT`, or None
+    when the tags name nothing. destination:ref:to, the road the exit leads to, goes in
+    parentheses as the factory writes a via motorway. Names are dropped from the end until
+    the text fits what the unit copies."""
     def names(*keys):
         out = []
         for k in keys:
             for v in (dest.get(k) or '').split(';'):
-                v = v.strip()
+                v = re.sub(r'[:=\x1f\t]', ' ', v).strip()
                 if v and v not in out: out.append(v)
-        return out[:6]
-    places = names('destination', 'destination:street')
-    refs = names('destination:ref') + ['(%s)' % r for r in names('destination:ref:to')]
-    exits = names('junction:ref')
-    parts = [(0, places), (2, refs[:6]), (4, exits)]
-    text = ';'.join('%d=%s' % (t, '\x1f'.join(v)) for t, v in parts if v)
-    if not text: return None
-    return text.upper() if upper else text
+        return out
+    places = names('destination', 'destination:street')[:MAX_NAMES]
+    refs = (_refs(names('destination:ref', 'destination:int_ref')) + ['(%s)' % r for r in names('destination:ref:to')])[:MAX_NAMES]
+    # the unit reads digits and one letter (Navi.exe 0x5e09ac)
+    exits = [v for v in names('junction:ref') if re.fullmatch(r'\d+(?:[ -]?[A-Za-z])?', v)][:1]
+    while True:
+        text = ';'.join('%d=%s' % (t, fmt.sign_sep.join(v)) for t, v in ((0, places), (2, refs), (4, exits)) if v)
+        if not text: return None
+        if upper: text = text.upper()
+        if len(text_bytes(fmt.text(text))) <= MAX_TEXT: return text
+        (places if len(places) > 1 else refs if len(refs) > 1 else places or refs or exits).pop()
 
 
 def record(row, col, country, subs=None, fmt=clarion_format.DEFAULT):
     """(plain, compressed) for one parcel; without subs the 56-byte country-only form."""
-    p = encode(dict(code=parcel_code(row, col), country=country, subs=subs))
+    p = encode(dict(code=parcel_code(row, col), country=country, subs=subs), fmt)
     return p, fmt.deflate(p)
 
 
@@ -198,28 +293,25 @@ def road_parcels(t):
     return {m: {s: sorted(set(c)) for s, c in rows.items() if c} for m, rows in out.items()}
 
 
-def make_dir(y, x, rows, country, signs=None, fmt=clarion_format.DEFAULT):
+def make_dir(y, x, country, signs, fmt=clarion_format.DEFAULT):
     """One level-1 section-4 directory for mesh (y, x), x as a directory stores it;
     signs = {(row, col): subs}."""
     D = dict(off=0, kind=DIR_KIND, ab=(SLOTS, PAIRS), y=y, x=x, typ=DIR_TYPE,
              box=(y + 1, y, x, (x + 1) & 0xffff), body=256, slots={}, nslots=SLOTS,
              empty_bodies={i: ABSENT * PAIRS for i in range(SLOTS)})
-    add_records(D, rows, country, signs, fmt)
+    add_records(D, country, signs, fmt)
     return D
 
 
-def add_records(D, rows, country, signs=None, fmt=clarion_format.DEFAULT):
-    """Give the parcels in rows = {slot: [column, ...]} a record, and return how many were
-    written. A parcel that has one keeps it unless signs names it."""
+def add_records(D, country, signs, fmt=clarion_format.DEFAULT):
+    """Write a record for each parcel in signs = {(slot, col): subs}, replacing one already
+    there, and return how many were written."""
     y, x, n = D['y'], (D['x'] + fmt.x_base) & 0xffff, 0
-    for slot in sorted(rows):
+    for slot in sorted({s for s, _ in signs}):
         s = D['slots'].get(slot) or dict(tag=0, body=ABSENT * PAIRS, recs=[])
         body, recs = bytearray(s['body']), {r['k']: r for r in s['recs']}
-        for col in rows[slot]:
-            subs = (signs or {}).get((slot, col))
-            if col in recs and subs is None:
-                continue
-            plain, comp = record(y * 32 + slot, x * 32 + col, country, subs, fmt)
+        for col in sorted(c for r, c in signs if r == slot):
+            plain, comp = record(y * 32 + slot, x * 32 + col, country, signs[(slot, col)], fmt)
             struct.pack_into('>II', body, 8 * col, len(comp) // 2, len(plain) // 2)
             recs[col] = dict(k=col, raw=comp, words=len(plain) // 2); n += 1
         D['slots'][slot] = dict(tag=0, body=bytes(body), recs=[recs[k] for k in sorted(recs)])
@@ -324,23 +416,30 @@ def main(argv):
         i = argv.index('--signposts'); signs_path = argv[i + 1]; del argv[i:i + 2]
     src, dest = argv[0], argv[1]
 
-    t = clarion_tile.read_tile(open(src, 'rb').read())
+    data = open(src, 'rb').read()
+    t = clarion_tile.read_tile(data)
     fmt = clarion_format.of_header(t['header'])
-    signs = {}; nsigns = 0
+    signs = {}
     if signs_path:
         side, signs = load_signs(signs_path, fmt)
         if side.get('country') not in (None, country):
             raise SystemExit('sidecar country %s, tile country %d' % (side.get('country'), country))
-        nsigns = sum(len(s) for m in signs.values() for s in m.values())
-    rows = road_parcels(t)
+        # the sidecar names a mesh by its own x; a QY7 directory stores it less x_base
+        signs = {(y, (x - fmt.x_base) & 0xffff): v for (y, x), v in signs.items()}
     if only is not None:
-        rows = {m: v for m, v in rows.items() if m in only}
-    assert rows, 'no road parcels selected'
+        signs = {m: v for m, v in signs.items() if m in only}
+    signs = {m: v for m, v in signs.items() if v}
+    nsigns = sum(len(s) for m in signs.values() for s in m.values())
+    if not signs:
+        open(dest, 'wb').write(data)
+        print('%s -> %s  no signposts, written unchanged' % (src.split('/')[-1], dest.split('/')[-1]))
+        return
+    rows = road_parcels(t)
     for m, per in signs.items():
         for (slot, col) in per:
             assert m in rows and col in rows[m].get(slot, ()), 'signposts for a parcel without roads: %s %s' % (m, (slot, col))
     covered = {(y * 32 + slot, ((x + fmt.x_base) & 0xffff) * 32 + col)
-               for (y, x), r in rows.items() for slot, cols in r.items() for col in cols}
+               for (y, x), per in signs.items() for slot, col in per}
     box = bbox_minutes(covered)
     have = [s for s in t['sections'] if s['id'] == 4]
     if have:
@@ -348,15 +447,15 @@ def main(argv):
         dirs = sec['levels'][0]['dirs']
         old = {(D['y'], D['x']): D for D in dirs}
         nrec = 0
-        for y, x in sorted(rows):
+        for y, x in sorted(signs):
             if (y, x) in old:
-                nrec += add_records(old[(y, x)], rows[(y, x)], country, signs.get((y, x)), fmt)
+                nrec += add_records(old[(y, x)], country, signs[(y, x)], fmt)
             else:
-                dirs.append(make_dir(y, x, rows[(y, x)], country, signs.get((y, x)), fmt))
+                dirs.append(make_dir(y, x, country, signs[(y, x)], fmt))
                 nrec += sum(len(s['recs']) for s in dirs[-1]['slots'].values())
         t['header'] = update_header(t['header'], len(dirs), box)
     else:
-        dirs = [make_dir(y, x, rows[(y, x)], country, signs.get((y, x)), fmt) for y, x in sorted(rows)]
+        dirs = [make_dir(y, x, country, signs[(y, x)], fmt) for y, x in sorted(signs)]
         nrec = sum(len(s['recs']) for D in dirs for s in D['slots'].values())
         sec = dict(id=4, count=0, taddr=0,
                    levels=[dict(level=1, typ=DIR_TYPE, dirs=dirs)], table_words=0)
@@ -368,7 +467,7 @@ def main(argv):
     open(dest, 'wb').write(out)
     print('%s -> %s  %d dirs, %d records, %d signpost sub-records, country %d, box %s, %d -> %d bytes'
           % (src.split('/')[-1], dest.split('/')[-1], len(dirs), nrec, nsigns, country,
-             box, len(open(src, 'rb').read()), len(out)))
+             box, len(data), len(out)))
 
 
 if __name__ == '__main__':

@@ -35,6 +35,13 @@ class LinkCode(unittest.TestCase):
         finally:
             rd_build.SLIP_WAYS = frozenset()
 
+    def test_a_shape_ends_where_two_links_do_not_meet(self):
+        # a shape stores each link's end point only, so a link drawn after a gap would start at the wrong node
+        def l(a, b): return (a, b, 60.0, 1, None, 'residential', None, None, [], 0, 0, None)
+        A, B, D, X = (10, 10), (20, 10), (10, 20), (0, 10)
+        self.assertEqual(rd_build.link_groups([l(X, A), l(A, B), l(A, D)]), [[0, 1], [2]])
+        self.assertEqual(rd_build.link_groups([l(X, A), l(A, B), l(B, D)]), [[0, 1, 2]])
+
     def test_a_shape_ends_where_the_link_code_changes(self):
         # one chain: a one-way slip piece, a two-way piece of the same connector, a ring piece
         a = ((10, 10), (20, 10), 200.0, 1, None, 'trunk_link', None, None, [], 0, 1, None)
@@ -43,7 +50,8 @@ class LinkCode(unittest.TestCase):
         rd_build.SLIP_WAYS = frozenset({1})
         try:
             self.assertEqual(rd_build.link_groups([a, b, ring]), [[0], [1], [2]])
-            self.assertEqual(rd_build.link_groups([b, b]), [[0, 1]])
+            c = ((30, 10), (40, 10), 60.0, 2, None, 'trunk_link', None, None, [], 0, 0, None)
+            self.assertEqual(rd_build.link_groups([b, c]), [[0, 1]])
             rd_build.SLIP_WAYS = frozenset({1, 2})
             self.assertEqual(rd_build.link_groups([a, b, ring]), [[0, 1], [2]])
         finally:

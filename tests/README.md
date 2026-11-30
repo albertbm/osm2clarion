@@ -63,12 +63,22 @@ exit 0 and no file written.
 
 ## test_signposts.py
 
-Section 4 signposts: `sec4_write.encode` against the measured record layout, the
+Section 4 signposts: `sec4_write.encode` against the measured record layout in both
+formats, the road numbers and length limit of a sign text, the unit's reader
+(`sec4_check.read_sign`) on a sign we wrote, the
 G words `fa_encode.shape_words` puts in a node record, a synthetic parcel with a ramp built
 the way `rd_build.py --signposts` builds it and checked by `sec4_check.py`, and the
 country-only record staying the 56-byte form. Three cases decode factory records and write
 them back byte for byte; they need `OSM2CLARION_FACTORY_TILE` pointing at a tile with a
 section 4 (`B48R060R.DAT`, 6,810 records) and skip without it.
+
+## test_lanes.py
+
+Lane guidance: which exit a `turn:lanes` value picks, `rd_build.find_lanes` at a crossroads
+(one-way and two-way approaches, the way-end rule, a lane with no exit), the extended record
+`sec4_write.lane_words` writes in both formats, and a junction built the way
+`rd_build.py --signposts` builds it, checked by `sec4_check.py` and read back through
+`sec4_check.read_lanes`.
 
 ## test_pois.py
 

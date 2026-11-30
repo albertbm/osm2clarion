@@ -6,6 +6,8 @@ Built in code. One case reads a factory QY7 tile and skips without it:
 
     OSM2CLARION_QY7_TILE=B68R048R.DAT python3 -m unittest tests.test_format
 """
+import contextlib
+import io
 import os
 import struct
 import sys
@@ -182,8 +184,8 @@ class TestRoadStrip(unittest.TestCase):
         d, _ = sec2_level2_tile(QY7)
         t = clarion_tile.read_tile(d)
         y, x = 0x68, 0xffb8
-        D = sec4_write.make_dir(y, x, {}, 0, fmt=QY7)
-        sign = [dict(key=7, groups=[dict(hdr=sec4_write.GROUP_HDR, entries=[
+        D = sec4_write.make_dir(y, x, 0, {}, fmt=QY7)
+        sign = [dict(key=7, groups=[dict(hdr=0x14, entries=[
             dict(dir=0x2800, pairs=[(sec4_write.FLAG, 3)], text=b'0=OULU')])])]
         code = sec4_write.parcel_code(y * 32 + 5, 952 * 32 + 9)
         long = sec4_write.encode(dict(code=code, country=246, subs=sign))
@@ -220,18 +222,29 @@ class TestRoadStrip(unittest.TestCase):
         self.assertEqual(zlib.decompress(comp), plain)
         self.assertEqual(sec4_write.record(3, 4, 246)[1][:2], b'\x58\x85')
         # a QY7 directory stores x less 1024; the parcel code takes the mesh's own x
-        D = sec4_write.make_dir(0x68, 0xffb8, {2: [1]}, 246, fmt=QY7)
+        D = sec4_write.make_dir(0x68, 0xffb8, 246, {(2, 1): None}, fmt=QY7)
         got = struct.unpack_from('>2H', QY7.inflate(D['slots'][2]['recs'][0]['raw']))
         self.assertEqual(got, sec4_write.parcel_code(0x68 * 32 + 2, 952 * 32 + 1))
 
     def test_section4_merge_keeps_what_is_there(self):
-        D = sec4_write.make_dir(0x68, 952, {2: [1]}, 578)
+        sign = [dict(key=7, groups=[dict(hdr=0x14, entries=[dict(dir=0x2800, pairs=[], text=b'0=OULU')])])]
+        D = sec4_write.make_dir(0x68, 952, 578, {(2, 1): None})
         first = D['slots'][2]['recs'][0]['raw']
-        self.assertEqual(sec4_write.add_records(D, {2: [1, 6], 4: [0]}, 352), 2)
+        self.assertEqual(sec4_write.add_records(D, 352, {(2, 6): sign, (4, 0): sign}), 2)
         self.assertEqual([r['k'] for r in D['slots'][2]['recs']], [1, 6])
         self.assertEqual(D['slots'][2]['recs'][0]['raw'], first)
         self.assertEqual(struct.unpack_from('>H', zlib.decompress(D['slots'][4]['recs'][0]['raw']), 16)[0], 352)
+        self.assertEqual(list(D['slots']), [2, 4])
         self.assertNotIn(4, D['empty_bodies'])
+
+    def test_section4_without_signposts_leaves_the_tile_alone(self):
+        d, _ = sec2_level2_tile(QY7)
+        with tempfile.TemporaryDirectory() as tmp:
+            src, out = os.path.join(tmp, 'in.DAT'), os.path.join(tmp, 'out.DAT')
+            Path(src).write_bytes(d)
+            with contextlib.redirect_stdout(io.StringIO()):
+                sec4_write.main([src, out, '--country', '246'])
+            self.assertEqual(Path(out).read_bytes(), d)
 
     def test_section4_header_update(self):
         h = tile_header.author([(1, [(1, 0x92, 3)]), (2, [(1, 0x90, 1)]), (4, [(1, 0x93, 2)])],

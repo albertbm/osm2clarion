@@ -39,6 +39,8 @@ def all_ways(pbf):
                             maxspeed=w.tags.get('maxspeed'), nodes=pts))
             d = dest_tags(w.tags)
             if d: out[-1]['dest'] = d
+            d = lane_tags(w.tags)
+            if d: out[-1]['lane'] = d
     H().apply_file(pbf, locations=True)
     inherit_dest(out)
     return out
@@ -66,13 +68,23 @@ def keep(tags, hw=None):
     return None
 
 
-DEST = ('destination', 'destination:ref', 'destination:ref:to', 'destination:street', 'junction:ref')
+DEST = ('destination', 'destination:ref', 'destination:int_ref', 'destination:ref:to', 'destination:street',
+        'junction:ref')
 
 
 def dest_tags(t):
     """The signpost tags of a way, or None; rd_build --signposts turns them into section 4."""
     d = {k: t[k] for k in DEST if k in t}
     return d or None
+
+
+LANE = ('lanes', 'turn:lanes', 'turn:lanes:forward', 'turn:lanes:backward')
+
+
+def lane_tags(t):
+    """The lane tags of a way, or None; rd_build --signposts turns them into lane guidance."""
+    d = {k: t[k] for k in LANE if k in t}
+    return d if any(k.startswith('turn') for k in d) else None
 
 
 def _travel_start(w):
@@ -286,12 +298,13 @@ def select(pbf, inside, cross, public=True, g=None):
                 if (t.get('tunnel') not in (None, 'no') or t.get('bridge') not in (None, 'no')) and runs != [pts]:
                     runs = [pts]; why['tunnel or bridge kept whole'] += 1
                 if len(runs) > 1 or len(runs[0]) != len(pts): why['clipped at the boundary'] += 1
-            ow = oneway(t); d = dest_tags(t)
+            ow = oneway(t); d = dest_tags(t); ln = lane_tags(t)
             for r in runs:
                 out.append(dict(id=w.id, hw=hw, name=t.get('name'), ref=t.get('ref'),
                                 oneway=t.get('oneway'), junction=t.get('junction'),
                                 dir=ow, maxspeed=t.get('maxspeed'), nodes=[list(p) for p in r]))
                 if d: out[-1]['dest'] = d
+                if ln: out[-1]['lane'] = ln
     H().apply_file(pbf, locations=True)
     why['destination inherited by a feeder link'] = inherit_dest(out)
     return out, why

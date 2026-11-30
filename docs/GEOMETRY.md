@@ -293,7 +293,51 @@ follows a start point or a link end: `0x2000` a style word, `0x1000` a guidance 
 the key, `0x0800` the record itself (`[style] key [G] id`). The last point's node record is
 the trailer: its key, then G when its y carries `0x1000`. G is the link-word index of the
 node's sub-record in the parcel's section-4 record; `rd_build.py --signposts` writes it and
-`sec4_check.py` walks both ways. Counted over every level-1 shape of the
+`sec4_check.py` walks both ways.
+
+A signpost is an entry in that sub-record, which hangs on the node record of the link the
+sign points into. The unit finds it from the route's in and out link at a junction (Navi.exe
+`0x53a484`, ported as `sec4_check.read_sign`). A group header's high byte holds the side the
+out link leaves on, 1 toward later points of its string and 2 toward earlier ones, and its
+compass heading in sixteenths, 0 east and counter-clockwise. An entry's `dir` word holds in
+bits 15-12 the steps along the identical-node keys from the sub-record's node record to the
+in link's record of the same junction, and in bits 11-10 the side the in link's far node
+lies on. On `B48R060R.DAT` of the 2014 QY8 card the steps and the in side hold on 96,617 of
+96,617 entries, the out side on 76,554 of 76,554 groups whose node ends its string, and the
+heading is within one step on 76,129 of 77,440. The unit reads three entries of a group and
+127 bytes of a text, and returns the first entry that fits. The text is
+`0=PLACE;2=ROAD NUMBER;4=EXIT`. QY8 separates the names of a field with `0x1f` and keeps
+its texts in order of first use; QY7 separates them with a colon, sorts the texts, pads the
+record to four bytes and lists no approach for a sign reached over one link. A road number
+gets a plate on the junction view only when a letter leads it (`E75`); the factory writes
+Finnish national roads bare and first (`2=4:E75`), and so do we.
+
+Lanes hang on the in link's node record instead. Its sub-record has `0x4000` in word 12
+and, after the key, the offset E of an extended record. Two zero words sit between the
+last sub-record and the first extended record. At E come five (offset, count) pairs, of
+which the fifth is the lane list, then `ffff 0000`. A lane entry is ten words: the offset
+of the next entry from E or `ffff`, the end code in bits 15-14 (1 when the in node is the
+last point of its string, 2 when the first), the lane count in bits 15-12 of the third,
+five zeros, a distance word (0 on QY8, `7f00` on QY7) and the exit count. Each exit is
+four words: `0x1000`, the ring steps from the in node record to the out link's in bits 8-5
+and the out link's side in bits 4-3; the lane mask, bit 15 the leftmost lane; `00ff`; and
+`8000` (QY7 `bfe0`). One zero word ends every entry and QY7 adds a second after the last.
+The unit reads this at Navi.exe `0x53b81c` and `0x53b440`, ported as
+`sec4_check.read_lanes`, and works the arrows out from the road shapes. On `B48R060R.DAT`
+the end code fits 12,762 of 12,762 entries on a string end, every one of 31,365 exits stays
+on the ring with a link on its side, and the masks cover every lane on 13,031 of 13,031
+entries. An exit can carry more word pairs, counted in the high byte of its third word:
+the rest of its path, one `(node record, side << 14)` per further link. The unit steps
+over them. `sec4_write.lane_words` rebuilds 9,210 of 9,210 factory lists that have no other
+list and the `8000` tail, paths included. `rd_build.py` writes no paths yet.
+
+`rd_build.py --signposts` takes the lanes from `turn:lanes` (`:forward` and `:backward`
+on a two-way road) at the node where the OSM way ends, when two or more links leave it.
+Each lane's values pick exits by their turn. An entry is written only when every lane
+finds an exit at that node, so a left-turn lane whose turn comes one node later, across
+the far carriageway of a divided road, is left out for now.
+
+Counted over every level-1 shape of the
 Tromso tile `B68R058R.DAT`, 7,520 shapes, `0x0800` is set on 7,520 start, 7,373 first-of-link
 and 15,797 inner points, and clear on 5,818 link ends and 7,520 last points, with no
 exceptions. The German tile `B48R060R.DAT`, 1,344,744 shapes, agrees to within 0.1%, and
@@ -473,7 +517,8 @@ land parcels at the finer level, or accept the gap.
 
 - Section 2: which link a road name belongs to (the second names sub-table), the meaning of
   w4/w5 and the extra words, and node flag 0x2000.
-- Section 4 (type 0x93) in large tiles.
+- Section 4: the extended records other than lanes, and who reads the heading in a group
+  header.
 - Header words w3/w4 (`347a 2aef`) and the layer-4 group format `0002 0005`.
 - The order the original writer lays out directories and blocks. The reader records the
   original order so that real tiles rebuild byte-identically; new tiles get table,

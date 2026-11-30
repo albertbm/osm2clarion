@@ -174,6 +174,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     lev_out = os.path.join(outmap, 'LEV3456R.DAT')
     mmain = j('MMAIN001.DAT')
     shapes = {c: j(c + '.shapes.json') for c in cells}
+    signs = {c: j(c + '.signs.json') for c in cells}
     addr_dir, inter_dir, point_dir = j('addr'), j('inter'), j('point')
     addr_area = addr_area or area
     if addr_area not in areas:
@@ -237,6 +238,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         for cell in cells:     # one roads.json for all cells, so the edge nodes of neighbours meet
             run(tool('rd_build.py'), '--profile', prof, *args,
                 *(['--shape-index', shapes[cell]] if has_addr else []),
+                *(['--signposts', signs[cell]] if B.get('signposts') else []),
                 tile_src[cell], tile_roads[cell], cell, roads)
 
     def coarse():
@@ -248,7 +250,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         for cell in cells:
             dest = os.path.join(outmap, cell + '.DAT')
             if B.get('sec4'):
-                run(tool('sec4_write.py'), tile_roads[cell], dest, '--country', P.country)
+                run(tool('sec4_write.py'), tile_roads[cell], dest, '--country', P.country,
+                    *(['--signposts', signs[cell]] if B.get('signposts') else []))
+                if B.get('signposts'): run(tool('sec4_check.py'), dest, '--sidecar', signs[cell])
             else:
                 shutil.copyfile(tile_roads[cell], dest)
 
@@ -500,6 +504,7 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
         if B.get('house'): cmd += ['--house']
         cmd += ['--write', args.get('write') or B['write']]
         if B.get('coarse_graph'): cmd += ['--coarse-graph']
+        if B.get('signposts'): cmd += ['--signposts']
         cmd += ['--what', args.get('what') or slug, '--partial']
         run(*cmd, env=env)
         if not os.path.exists(part):
