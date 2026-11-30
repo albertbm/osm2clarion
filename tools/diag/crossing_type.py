@@ -5,8 +5,9 @@
 The unit's navigation program takes a table of the links at a node, row 0 the link the route
 arrives on, row 1 the link it leaves on, the rest the other arms, and returns the crossing
 type: 0 no manoeuvre, 0x13 a branch among roads, 0x14 leaving onto a link that is not a road
-code (a slip), other values the motorway types. Each row has a heading in tenths of a degree,
-the class, a rank from the class, a closed flag and the link code from shape word 3.
+code (a slip), other values the motorway types. Each row has a heading in tenths of a degree
+that grows leftwards, the class, a rank from the class, a closed flag and the link code from
+shape word 3.
 
 With --tiles the links come from the card: level-1 shapes, an arm per segment leaving a link
 end, the heading that first segment's, class and code from shape words 2 and 3. A shape whose
@@ -35,7 +36,11 @@ of the drawn shape in parcel units.
 import collections
 import json
 import math
+import os
 import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from sec4_check import adiff, rank_of, road, sdiff, sector, sides, within
 
 UNREAD = 'unread'
 CLASS = {'motorway': 1, 'trunk': 3, 'primary': 4, 'secondary': 5, 'tertiary': 7,
@@ -43,31 +48,6 @@ CLASS = {'motorway': 1, 'trunk': 3, 'primary': 4, 'secondary': 5, 'tertiary': 7,
 RINGS = ('roundabout', 'circular')
 Row = collections.namedtuple('Row', 'h cls rank closed code way plain f8')
 Arm = collections.namedtuple('Arm', 'key h leave arrive cls code plain way f8')
-
-
-def road(code):
-    """Link codes that count as a road."""
-    return code in (0, 1, 4, 5)
-
-
-def rank(cls):
-    """The rank of a class: 0 for motorways, 5 for classes 3 to 7, 11 for 8 and 9, else 15."""
-    return 0 if cls < 3 else 5 if cls < 8 else 11 if cls < 10 else 15
-
-
-def adiff(a, b):
-    d = abs(a - b) % 3600
-    return 3600 - d if d > 1800 else d
-
-
-def sdiff(a, b):
-    d = (a - b) % 3600
-    return d - 3600 if d > 1800 else d
-
-
-def within(a, b, t):
-    """On two rows: 0 when b is inside t of a, else 2."""
-    return 0 if -t < sdiff(a.h, b.h) < t else 2
 
 
 def rel(e, x):
@@ -78,27 +58,6 @@ def rel(e, x):
 def in_band(e, x, lo, hi):
     """0 when the exit lies inside the band."""
     return 0 if lo <= rel(e, x) <= hi else 0xffff
-
-
-def sector(e, x):
-    """The sector of the exit. The bands are read; their numbers are assumed to run in angle order."""
-    v = rel(e, x)
-    for k, top in enumerate((100, 200, 1350, 1700, 1900, 2250, 3400, 3500)):
-        if v <= top: return k
-    return 8
-
-
-def sides(rows, t, lo, hi, ref, open_only, side=0):
-    """Which side of the reference row other arms of rank lo..hi lie on, within t."""
-    left = right = False
-    for a in rows[2:]:
-        if open_only and a.closed: continue
-        if not lo <= a.rank <= hi: continue
-        d = sdiff(rows[ref].h, a.h)
-        if ref == 1 and d == 0: continue
-        if side in (0, 2) and -t <= d <= 0: left = True
-        if side in (0, 1) and 0 <= d <= t: right = True
-    return (2 if left else 0) | (1 if right else 0)
 
 
 def nearest(rows, ref):
@@ -115,9 +74,9 @@ def route_straightest(rows):
 
 def continues_straight(rows):
     e, x = rows[0], rows[1]
-    if not road(x.code) or within(e, x, 470): return 0
-    if not any(within(e, a, 470) == 0 and (road(a.code) or a.code == 3) for a in rows[2:]): return 1
-    if not any(within(e, a, 470) == 0 and not a.closed and a.rank <= x.rank for a in rows[2:]): return 1
+    if not road(x.code) or not within(e, x, 470): return 0
+    if not any(within(e, a, 470) and (road(a.code) or a.code == 3) for a in rows[2:]): return 1
+    if not any(within(e, a, 470) and not a.closed and a.rank <= x.rank for a in rows[2:]): return 1
     return route_straightest(rows)
 
 
@@ -181,36 +140,36 @@ def classify(rows):
     for a in opened:
         first_side = a.code
         if not road(a.code): break
-    if sides(rows, 1800, 0, 14, 0, False) == 0: return 0
+    if sides(rows, 1800, 14, 0, False) == 0: return 0
     on_ring, off_ring = e.code == 7, x.code == 7
     if on_ring != off_ring and e.cls != 12: return 0x13
-    if sides(rows, 1800, 0, 15, 0, False) == 0:
-        return 0x13 if within(e, x, 450) else 0
-    if within(e, x, 470) == 2:
+    if sides(rows, 1800, 15, 0, False) == 0:
+        return 0 if within(e, x, 450) else 0x13
+    if not within(e, x, 470):
         if n == 3 and e.rank == x.rank == rows[2].rank and rows[2].code == 1:
             a = rows[2]                                          # leaving or joining a divided road; setting 4 taken as 0
             if not a.closed and e.code == 1 and x.code == 0:
                 if in_band(e, x, 1200, 1800) == 0 and in_band(e, a, 2700, 3600) == 0: return 0
             if a.closed and e.code == 0 and x.code == 1:
-                if in_band(e, x, 1200, 1800) == 0 and sides(rows, 600, 0, 15, 1, False, 2) == 2: return 0
+                if in_band(e, x, 1200, 1800) == 0 and sides(rows, 600, 15, 1, False, 2) == 2: return 0
         if in_band(e, x, 1200, 2400) != 0: return 0x13
-        return 0x13 if sides(rows, 1350, 0, 15, 0, True) != 0 else 0
+        return 0x13 if sides(rows, 1350, 15, 0, True) != 0 else 0
     if n == 3:
         a = rows[2]
         if e.code in (0, 1) and dev < 200 and x.code == 3 and a.code == 3 and e.cls == x.cls == a.cls: return 0
     wide_check = False
-    if sides(rows, 300, 0, 15, 1, True) == 0:
-        if sides(rows, 470, 0, 15, 1, True) != 0:
+    if sides(rows, 300, 15, 1, True) == 0:
+        if sides(rows, 470, 15, 1, True) != 0:
             wide_check = True
         else:
             if n == 3 or not opened:
                 best, cls = 3600, None
                 for a in rows[2:]:
                     if adiff(x.h, a.h) < best: best, cls = adiff(x.h, a.h), a.cls
-                if dev < 351 and best > 899 and sides(rows, 800, 0, 15, 0, True) == 0 and not on_ring:
+                if dev < 351 and best > 899 and sides(rows, 800, 15, 0, True) == 0 and not on_ring:
                     if e.cls == x.cls == cls: return 0
                     if n > 2 and rows[2].closed: return 0
-            if within(e, x, 250) == 0:
+            if within(e, x, 250):
                 if x.code != 3: return 0
                 if e.code not in (0, 1): return 0 if dev < nearest(rows, 0) else 0x13
                 return 0x13
@@ -220,18 +179,18 @@ def classify(rows):
             return 0x13 if x.code == 3 else 0
     else:
         sec = sector(e, x)
-        if sec in (3, 5) and any(sector(e, a) == sec for a in rows[2:]) and sides(rows, 470, 0, x.rank, 0, True) != 0:
+        if sec in (3, 5) and any(sector(e, a) == sec for a in rows[2:]) and sides(rows, 470, x.rank, 0, True) != 0:
             return branch_by_code(rows)
         wide_check = True
     assert wide_check
-    if sides(rows, 1800, 0, x.rank, 0, True) == 0:
+    if sides(rows, 1800, x.rank, 0, True) == 0:
         if x.rank < e.rank: return branch_by_code(rows)
         if road(e.code) and x.code == 3: return 0x13
         if arm_as_straight(rows) != 2: return 0
         if n > 3 and any(r.f8 for r in rows): return UNREAD   # the ring test reads that field; not ported
         return 0x13   # the ring test is never 1 while the field is 0
-    route_near = within(e, x, 210) == 0
-    arm_near = any(not a.closed and within(e, a, 210) == 0 for a in rows[2:])
+    route_near = within(e, x, 210)
+    arm_near = any(not a.closed and within(e, a, 210) for a in rows[2:])
     if route_near and arm_near:
         best = 3600
         for a in rows[2:]:
@@ -247,8 +206,13 @@ def dist_m(a, b):
     return math.hypot((a[0] - b[0]) * 111320 * math.cos(math.radians(a[1])), (a[1] - b[1]) * 110540)
 
 
+def bearing(dx, dy):
+    """Tenths of a degree, 0 east, growing leftwards: the unit's left and right rules need that sense."""
+    return round(10 * math.degrees(math.atan2(dy, dx))) % 3600
+
+
 def heading(a, b):
-    return round(10 * math.degrees(math.atan2((b[0] - a[0]) * math.cos(math.radians(a[1])), b[1] - a[1]))) % 3600
+    return bearing((b[0] - a[0]) * math.cos(math.radians(a[1])), b[1] - a[1])
 
 
 def link_class(w):
@@ -290,7 +254,7 @@ def arm_routes(A):
         if not ae.arrive: continue
         for j, ax in enumerate(A):
             if i == j or not ax.leave: continue
-            def row(a, h, closed): return Row(h, a.cls, rank(a.cls), closed, a.code, a.way, a.plain, a.f8)
+            def row(a, h, closed): return Row(h, a.cls, rank_of(a.cls, 0), closed, a.code, a.way, a.plain, a.f8)
             rows = [row(ae, (ae.h + 1800) % 3600, False), row(ax, ax.h, False)]
             rows += [row(a, a.h, not a.leave) for k, a in enumerate(A) if k not in (i, j)]
             yield ae, ax, classify(rows), rows
@@ -303,8 +267,7 @@ def routes(use, node, codes):
 def tile_nodes(path):
     """{(row, col, x, y): [Arm]} of a tile's level-1 road shapes: an arm per shape segment
     that leaves a link end, its heading that first segment's, as the unit takes it."""
-    import os, struct
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+    import struct
     from tile_scan import TileScan
     import clarion_bg, fa_encode, rd_check
     nodes = collections.defaultdict(list)
@@ -334,7 +297,7 @@ def tile_nodes(path):
                     bits = P[max(k, j)][2]        # a segment's one-way bits sit on its later point
                     fwd = bits == 0x4000; back = bits == 0x8000
                     leave = not (back if s == 1 else fwd); arrive = not (fwd if s == 1 else back)
-                    h = round(10 * math.degrees(math.atan2((P[j][0] - x) * kx, (P[j][1] - y) * ky))) % 3600
+                    h = bearing((P[j][0] - x) * kx, (P[j][1] - y) * ky)
                     nodes[(row, col, x, y)].append(Arm((at, k, s), h, leave, arrive, S['cls'], c, plain, None, f8))
     return nodes
 
@@ -428,7 +391,5 @@ def main(argv):
 
 
 if __name__ == '__main__':
-    import os, sys
-    sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
     import cli_help; cli_help.help_exit(__doc__)
     sys.exit(main(sys.argv))
