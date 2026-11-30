@@ -5,7 +5,7 @@
 
     python3 -m unittest tests.test_lanes -v
 """
-import struct, sys, unittest
+import math, struct, sys, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -84,14 +84,116 @@ class TestFindLanes(unittest.TestCase):
         L[1] = link(J, E, 10, 1, chain=1)
         self.assertEqual(rd_build.find_lanes(L, nodes, idx, rd_build.link_groups(L, True), geo, lanes_of(ways)), [])
 
+    def test_fewer_than_two_links_to_leave_by_is_counted(self):
+        d = rd_build.find_lanes.dropped; before = d.copy()
+        ways = lanes_of({10: ({'turn:lanes': 'left|through'}, [W, J])})
+        geo = {n: dict(geo=lonlat(n)) for n in (W, J, E, N)}
+        for L, why in (([link(W, J, 10, 1), link(J, E, 11, chain=1)], 'the way ends with one link on'),
+                       ([link(W, J, 10, 1), link(J, E, 11, chain=1), link(N, J, 12, 1, chain=2)], 'the other links are one-way against')):
+            nodes = [W, J, E, N]; idx = {n: i for i, n in enumerate(nodes)}
+            self.assertEqual(rd_build.find_lanes(L, nodes, idx, rd_build.link_groups(L, True), geo, ways), [])
+            self.assertEqual(d[why], before[why] + 1)
+
     def test_a_lane_with_no_exit_drops_the_entry(self):
         before = rd_build.find_lanes.dropped['a lane with no exit']
         self.assertEqual(self.find(link(W, J, 10, 1), {10: ({'turn:lanes': 'reverse|through'}, [W, J])}), [])
         self.assertEqual(rd_build.find_lanes.dropped['a lane with no exit'], before + 1)
 
+    def test_one_exit_for_every_lane_is_no_entry_unless_the_format_has_them(self):
+        ways = {10: ({'turn:lanes': 'through|through'}, [W, J])}
+        before = rd_build.find_lanes.dropped['one exit takes every lane']
+        self.assertEqual(self.find(link(W, J, 10, 1), ways), [])
+        self.assertEqual(rd_build.find_lanes.dropped['one exit takes every lane'], before + 1)
+        self.addCleanup(setattr, rd_build, 'FMT', rd_build.FMT)
+        rd_build.FMT = clarion_format.X08_02
+        self.assertEqual([x['mask'] for x in self.find(link(W, J, 10, 1), ways)[0]['exits']], [0xc000])
+
     def test_an_exit_no_lane_takes_is_left_out(self):
         found = self.find(link(W, J, 10, 1), {10: ({'turn:lanes': 'left|through'}, [W, J])})
         self.assertEqual([(x['occ'], x['mask']) for x in found[0]['exits']], [((2, 0), 0x8000), ((1, 0), 0x4000)])
+
+
+class TestTurnOneNodeOn(unittest.TestCase):
+    """An approach from the west meets a divided road: the near carriageway runs south
+    through J, the far one north through F, and a short link joins them."""
+    N1, S1, N2 = (1000, 1900), (1000, 100), (1030, 1900)
+
+    def find(self, value, far=(1030, 1000), carriageway=1):
+        F = far; N2, S2 = (F[0], 1900), (F[0], 100)
+        L = [link(W, J, 10, 1), link(self.N1, J, 11, 1, chain=1), link(J, self.S1, 11, 1, chain=1),
+             link(J, F, 12, chain=2), link(S2, F, 13, carriageway, chain=3), link(F, N2, 13, carriageway, chain=3),
+             link(F, E, 14, chain=4)]
+        nodes = [W, J, self.N1, self.S1, F, N2, S2, E]; idx = {n: i for i, n in enumerate(nodes)}
+        geo = {n: dict(geo=lonlat(n)) for n in nodes}
+        ways = {10: ({'turn:lanes': value}, [W, J])}
+        return rd_build.find_lanes(L, nodes, idx, rd_build.link_groups(L, True), geo, lanes_of(ways))
+
+    def test_the_left_lane_rides_on_the_exit_ahead(self):
+        found = self.find('left|through|right')
+        self.assertEqual(len(found), 1)
+        # ahead is the short link, chain 2; right is the near carriageway's second link
+        self.assertEqual([(x['occ'], x['side'], x['mask']) for x in found[0]['exits']],
+                         [((2, 0), 1, 0xc000), ((1, 1), 1, 0x2000)])
+
+    def test_a_far_carriageway_out_of_reach_drops_the_entry(self):
+        before = rd_build.find_lanes.dropped['a lane with no exit']
+        self.assertEqual(self.find('left|through|right', far=(1000 + rd_build.LANE_ON_MAX + 1, 1000)), [])
+        self.assertEqual(rd_build.find_lanes.dropped['a lane with no exit'], before + 1)
+
+    def test_no_left_turn_there_either_drops_the_entry(self):
+        # the far carriageway runs south too, so nothing leaves F to the left
+        self.assertEqual(self.find('left|through|right', carriageway=-1), [])
+
+    def test_the_turn_may_be_two_short_links_on(self):
+        M, F = (1015, 1000), (1030, 1000)
+        L = [link(W, J, 10, 1), link(J, self.S1, 11, 1, chain=1), link(J, M, 12, chain=2), link(M, F, 12, chain=2),
+             link((1015, 100), M, 15, 1, chain=5), link(F, self.N2, 13, 1, chain=3), link(F, E, 14, chain=4)]
+        nodes = [W, J, self.S1, M, F, (1015, 100), self.N2, E]; idx = {n: i for i, n in enumerate(nodes)}
+        geo = {n: dict(geo=lonlat(n)) for n in nodes}
+        found = rd_build.find_lanes(L, nodes, idx, rd_build.link_groups(L, True), geo,
+                                    lanes_of({10: ({'turn:lanes': 'left|right'}, [W, J])}))
+        self.assertEqual([x['mask'] for x in found[0]['exits']], [0x8000, 0x4000])
+
+    def test_a_through_lane_is_not_looked_for_further_on(self):
+        # only left and right leave J, and a through lane cannot ride on either
+        L = [link(W, J, 10, 1), link(J, N, 11, chain=1), link(J, S, 12, chain=2)]
+        nodes = [W, J, N, S]; idx = {n: i for i, n in enumerate(nodes)}
+        geo = {n: dict(geo=lonlat(n)) for n in nodes}
+        self.assertEqual(rd_build.find_lanes(L, nodes, idx, rd_build.link_groups(L, True), geo,
+                                             lanes_of({10: ({'turn:lanes': 'left|through|right'}, [W, J])})), [])
+
+
+class TestFork(unittest.TestCase):
+    """A one-way approach from the west splits into arms a few degrees apart."""
+
+    def find(self, value, arms, hw='motorway'):
+        ends = [(1000 + round(900 * math.cos(math.radians(a))), 1000 + round(900 * math.sin(math.radians(a)))) for a in arms]
+        L = [link(W, J, 10, 1)] + [link(J, p, 11 + n, 1, chain=1 + n) for n, p in enumerate(ends)]
+        L = [l[:5] + (hw,) + l[6:] for l in L]
+        nodes = [W, J] + ends; idx = {n: i for i, n in enumerate(nodes)}
+        geo = {n: dict(geo=lonlat(n)) for n in nodes}
+        found = rd_build.find_lanes(L, nodes, idx, rd_build.link_groups(L, True), geo, lanes_of({10: ({'turn:lanes': value}, [W, J])}))
+        return [[x['mask'] for x in e['exits']] for e in found]
+
+    def test_a_slip_takes_its_lane_however_little_it_turns(self):
+        for value in ('through|through|slight_right', 'none|none|right'):
+            self.assertEqual(self.find(value, (2, -8)), [[0xc000, 0x2000]])
+        self.assertEqual(self.find('through|through;slight_right|slight_right', (2, -8)), [[0xc000, 0x6000]])
+        self.assertEqual(self.find('slight_left|through|through', (9, -1)), [[0x8000, 0x6000]])
+
+    def test_the_lanes_not_signed_to_the_slip_take_the_other_arm(self):
+        # the carriageway bends left, so the slip is the straighter arm of the two
+        self.assertEqual(self.find('through|through|slight_right', (20, -16)), [[0xc000, 0x2000]])
+
+    def test_a_side_lane_does_not_take_the_arm_ahead(self):
+        self.assertEqual(self.find('through|right', (7, -5)), [])
+
+    def test_a_motorway_fork_lists_every_arm(self):
+        before = rd_build.find_lanes.dropped['a motorway fork arm with no lane']
+        self.assertEqual(self.find('slight_left|slight_right', (20, 0, -20)), [])
+        self.assertEqual(rd_build.find_lanes.dropped['a motorway fork arm with no lane'], before + 1)
+        self.assertEqual(self.find('slight_left|slight_right', (20, 0, -20), hw='trunk'), [[0x8000, 0x4000]])
+        self.assertEqual(self.find('slight_left|through|slight_right', (20, 0, -20)), [[0x8000, 0x4000, 0x2000]])
 
 
 class TestLaneRecord(unittest.TestCase):
@@ -189,6 +291,7 @@ class TestLaneParcel(unittest.TestCase):
         self.assertTrue(any('steps along the ring' in p for p in problems(12 + 10, sec4_write.exit_word(9, 1))))
         self.assertTrue(any('no link on side' in p for p in problems(12 + 10, w[E + 22] ^ 0x18)))
         self.assertTrue(any('other end of its string' in p for p in problems(12 + 1, 0x8000)))
+        self.assertTrue(any('one exit' in p for p in problems(12 + 9, 1)))
 
     def test_a_sign_and_a_lane_list_on_one_node_share_a_sub_record(self):
         # the north road becomes a signed one-way ramp, and its only lane list would hang on the same junction;
