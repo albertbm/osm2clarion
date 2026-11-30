@@ -59,6 +59,8 @@ skip = []
 l2_classes = "wide"
 l2_simplify_metres = 5
 l2_graph = true
+lift_secondary = false     # numbered secondary roads stay off level 4, as nearly all do on the factory cards
+lift_routes = []           # route numbers that go on level 4 whatever their class
 speed_unit = "km/h"
 
 [addr]

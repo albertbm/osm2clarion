@@ -171,10 +171,14 @@ def encodable(length_m, kmh):
     return True
 
 
-def collapse(per):
+def collapse(per, level=5):
     """Collapse compatible degree-two child nodes without crossing a target-parcel boundary.
     The links of one level-2 shape join first, so a shape is never left over two links: its
-    header names one (fill_coarse_words)."""
+    header names one (fill_coarse_words). Level 4 then joins two shapes only across a level-2
+    parcel line and keeps the node where a shape ends inside a parcel, as the factory does: no
+    level-4 node sits inside a level-2 shape (0 of 20,873 on QY7, 0 of 27,272 on QY8), and a
+    shape end with nothing else differing keeps its node on 49% and 64%. Level 5 joins all it
+    can; the factory keeps 8% and 36% there."""
     owners = collections.defaultdict(set)
     for parent, links in per.items():
         for link in links:
@@ -195,6 +199,7 @@ def collapse(per):
                 # nor two link codes: a factory level-4 link and its end level-2 links share one, 24,373 of 24,373
                 if a.get('w4', 0) >> 12 != b.get('w4', 0) >> 12: continue
                 if shapes and (a.get('shape') is None or a.get('shape') != b.get('shape')): continue
+                if not shapes and level == 4 and node[0] != 'edge': continue
                 # only two links that run the same way join: the shapes under the merged link
                 # all run its way then, as the unit takes them to (Navi.exe 0x3605a0)
                 if (a['b'] == node) != (b['a'] == node): continue
@@ -260,6 +265,14 @@ def next_ref(child, level, own, gid, next_gid, first_pc):
     return child_word(level, first_pc), min(copies)
 
 
+def length_top(level, up):
+    """Bits 14-15 of a coarse link's length word, the road's rank: 0 where level 5 has the
+    link, 1 on a level-4 link that level 5 has not. The unit weights a link's cost by it
+    (Navi.exe 0x32cf94). Factory level 4: 719,740 link ends carry 1 against 721,376 with no
+    level above on QY7; every level-5 end carries 0."""
+    return 1 if level == 4 and 5 not in up else 0
+
+
 def encode_level(child, records, level, origin, country, occurrences, hierarchy=None):
     """Encode prepared records after the next level's hierarchy membership is known."""
     hierarchy = hierarchy or set()
@@ -283,7 +296,8 @@ def encode_level(child, records, level, origin, country, occurrences, hierarchy=
         a, _ = rd_encode.build_record_edges(level, origin[0], origin[1], parent[0], parent[1],
                                             nodes, links, edges, compress=False, class_codes=classes,
                                             speeds=speeds, country=country, dirs=dirs, ids=ids,
-                                            node_flags=flags, link_w4=w4)
+                                            node_flags=flags, link_w4=w4,
+                                            tops=[length_top(level, l['up']) for l in R['links']])
         refs = R['refs']
         adjacency = [[] for _ in nodes]
         for l in R['links']:
@@ -306,9 +320,9 @@ def encode_level(child, records, level, origin, country, occurrences, hierarchy=
 def link_shapes(level, records, origin, upper=None):
     """{parcel: [(class, route number, points, link id, level-5 link id, direction, ring)]}, one
     item per graph link, for lev_roads.graph_build. The unit draws a route link from the
-    section-1 shape that carries its class and id (Navi.exe 0x516604), so each link gets a
-    shape of its own, from its first node to the node whose entry carries the drawn-end
-    flag. A link has LINK_MAXPTS points at most; a longer run is simplified harder. upper is
+    section-1 shape that carries its class and id (Navi.exe 0x516604), so each link gets its
+    own points, from its first node to the node whose entry carries the drawn-end flag;
+    lev_roads.put chains them into shapes. A link has LINK_MAXPTS points at most; a longer run is simplified harder. upper is
     build()'s {level-2 link: {level: id}}, from which a level-4 shape names its level-5 link."""
     import lev_roads
     out = {}
@@ -341,7 +355,7 @@ def build_level(child, level, origin, country):
     for link in child['links']:
         if level not in link['up']: continue
         per[parent_of(level, link['parcel'])].append(dict(link))
-    collapse(per)
+    collapse(per, level)
     occurrences = collections.defaultdict(list); records = {}
     for parent, links in sorted(per.items()):
         gids = []

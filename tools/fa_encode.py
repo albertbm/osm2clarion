@@ -165,20 +165,36 @@ JUNCTIONS = ('roundabout', 'circular')
 LEVEL5_SHARE = 0.40
 LEVEL5_ROUTES = None   # pick_level5 sets it; None puts every level-4 road on level 5
 PIECES = None          # pick_level5 sets it: {way id: levels} of the unnumbered pieces kept
+OFF5 = frozenset()     # pick_level5 sets it: ways of a level-5 route left on level 4
+# A stretch of level 5 that joins nothing is no use to a search across it. The factory's level 5
+# is one piece but for a few islands: 36,320 of 36,432 nodes on QY7, 82,360 of 82,538 on QY8.
+LEVEL5_PART = 0.05     # a separate part stays on level 5 from this share of its km
+OFF4 = frozenset()     # pick_level5 sets it: numbered ways left off the coarse levels
+# A numbered secondary road (class 5) is a level-2 road: on the factory tiles 0.1 to 2.2% of
+# class-5 link ends have a level above in Finland and Britain, 10 and 24% on two Norwegian
+# tiles, where class 3 has 91% and up. A profile lifts them all, or names the routes that go up.
+LIFT_SECONDARY = False
+LIFT_ROUTES = frozenset()
+# A lifted road that stops where the road itself goes on is a dead end only the coarse graph
+# has. Factory level 4: 2 of 640 lifted dead ends on QY7 are at a place the level-2 road goes on,
+# and 0.03% (QY7) and 0.4% (QY8) of nodes have one link. A short one is taken off; a long one
+# serves a place and stays.
+STUB_KM = 1.0
 
 def coarse_levels(hw, ref=None, junction=None, wid=None):
     """The coarse levels that carry a level-2 link of this way, highest first. Class 6, a
-    main street with no number, stays off. An unnumbered motorway, trunk or primary way goes
+    main street with no number, stays off, and so does class 5 unless the profile lifts it. An unnumbered motorway, trunk or primary way goes
     in where it joins numbered roads (PIECES); ferries go in as the factory's do."""
     cls = CLASSES.get(hw, DEFAULT)[1]
-    if cls not in NUMBERED and cls != 10: return ()
+    if cls not in NUMBERED and cls != 10 or wid in OFF4: return ()
     if not ref:
-        if cls == 10: return (5, 4)
+        if cls == 10: return (4,) if wid in OFF5 else (5, 4)
         if PIECES is not None: return PIECES.get(wid, ())
         return (5, 4) if hw.endswith('_link') or junction in JUNCTIONS else ()
+    if cls == 5 and not LIFT_SECONDARY and not LIFT_ROUTES & set(routes(ref)): return ()
     # a numbered ferry is part of its route: level 5 only with the rest of it
-    if LEVEL5_ROUTES is None or LEVEL5_ROUTES & set(routes(ref)): return (5, 4)
-    return (4,)
+    if LEVEL5_ROUTES is None: return (5, 4)
+    return (5, 4) if LEVEL5_ROUTES & set(routes(ref)) and wid not in OFF5 else (4,)
 
 def routes(ref):
     """The route numbers of one ref tag ('4;13' is on two routes)."""
@@ -217,16 +233,67 @@ def bridging(pieces, roads):
         for p in pieces[k]['nodes']: todo += at[tuple(p)] & alive
     return [pieces[k] for k in sorted(alive)]
 
+def parts(ways):
+    """The ways in connected parts, two ways joined wherever they share a point."""
+    root = list(range(len(ways)))
+    def find(k):
+        while root[k] != k: root[k] = root[root[k]]; k = root[k]
+        return k
+    first = {}
+    for k, w in enumerate(ways):
+        for p in w['nodes']: root[find(k)] = find(first.setdefault(tuple(p), k))
+    out = collections.defaultdict(list)
+    for k, w in enumerate(ways): out[find(k)].append(w)
+    return list(out.values())
+
+def stubs(lifted, ways, limit=None):
+    """Ids of the lifted ways in runs under `limit` km that end where a road goes on and no
+    other lifted way is, each run taken back to the first point another lifted way holds.
+    Ferries and closed ways are never part of one."""
+    limit = STUB_KM if limit is None else limit
+    used = collections.Counter(p for w in ways for p in {tuple(q) for q in w['nodes']})
+    at = collections.defaultdict(set)
+    for k, w in enumerate(lifted):
+        for p in w['nodes']: at[tuple(p)].add(k)
+    gone = set()
+    def others(k, p): return [j for j in at[p] if j != k and j not in gone]
+    changed = True
+    while changed:
+        changed = False
+        for k, w in enumerate(lifted):
+            if k in gone or w['hw'] == 'ferry': continue
+            pts = [tuple(p) for p in w['nodes']]
+            if pts[0] == pts[-1]: continue
+            for end, far in ((pts[0], pts[-1]), (pts[-1], pts[0])):
+                if others(k, end) or used[end] < 2: continue
+                run, km, cur, tip = [], 0.0, k, far
+                while True:
+                    cp = [tuple(p) for p in lifted[cur]['nodes']]
+                    if lifted[cur]['hw'] == 'ferry' or any(j not in run for p in cp if p != tip for j in others(cur, p)): run = None; break
+                    run.append(cur); km += way_km(lifted[cur]['nodes'])
+                    nxt = [j for j in others(cur, tip) if j not in run]
+                    if km >= limit or len(nxt) != 1: break
+                    cur = nxt[0]; cp = [tuple(p) for p in lifted[cur]['nodes']]
+                    if tip not in (cp[0], cp[-1]): break
+                    tip = cp[-1] if cp[0] == tip else cp[0]
+                if run and km < limit:
+                    gone.update(run); changed = True
+                    break
+    return {lifted[k]['id'] for k in gone}
+
 def pick_level5(ways, share=LEVEL5_SHARE):
     """Set PIECES and LEVEL5_ROUTES. Level 4 keeps the unnumbered pieces between its roads;
     level 5 takes whole routes by route_rank until it has `share` of the level-4 km, then the
     pieces between its own roads. Returns (level-5 km, level-4 km)."""
-    global LEVEL5_ROUTES, PIECES
-    LEVEL5_ROUTES, PIECES = set(), {}
+    global LEVEL5_ROUTES, PIECES, OFF5, OFF4
+    LEVEL5_ROUTES, PIECES, OFF5, OFF4 = set(), {}, frozenset(), frozenset()
     numbered = [w for w in ways if w.get('ref') and coarse_levels(w['hw'], w['ref'])]
     ferries = [w for w in ways if not w.get('ref') and w['hw'] == 'ferry']
     pieces = [w for w in ways if not w.get('ref') and CLASSES.get(w['hw'], DEFAULT)[1] in NUMBERED]
     pieces4 = bridging(pieces, numbered + ferries)
+    OFF4 = frozenset(stubs(numbered + ferries + pieces4, ways))
+    numbered = [w for w in numbered if w['id'] not in OFF4]
+    pieces4 = bridging([w for w in pieces4 if w['id'] not in OFF4], numbered + ferries)
     km4 = sum(way_km(w['nodes']) for w in numbered + ferries + pieces4)
     km5 = sum(way_km(w['nodes']) for w in ferries)
     per = collections.defaultdict(list)
@@ -238,8 +305,19 @@ def pick_level5(ways, share=LEVEL5_SHARE):
         LEVEL5_ROUTES.add(r)
         for w in per[r]:
             if id(w) not in taken: taken.add(id(w)); km5 += way_km(w['nodes'])
-    pieces5 = bridging(pieces4, [w for w in numbered if id(w) in taken] + ferries)
-    km5 += sum(way_km(w['nodes']) for w in pieces5)
+    roads5 = [w for w in numbered if id(w) in taken] + ferries
+    pieces5 = bridging(pieces4, roads5)
+    # small separate parts go back to level 4, and the pieces that only joined them with them
+    whole = parts(roads5 + pieces5)
+    size = [sum(way_km(w['nodes']) for w in part) for part in whole]
+    off = [w for part, km in zip(whole, size) if km < LEVEL5_PART * sum(size) and km < max(size) for w in part]
+    OFF5 = frozenset(w['id'] for w in off)
+    roads5 = [w for w in roads5 if w['id'] not in OFF5]
+    pieces5 = bridging([w for w in pieces5 if w['id'] not in OFF5], roads5)
+    OFF5 |= stubs(roads5 + pieces5, ways)
+    roads5 = [w for w in roads5 if w['id'] not in OFF5]
+    pieces5 = bridging([w for w in pieces5 if w['id'] not in OFF5], roads5)
+    km5 = sum(way_km(w['nodes']) for w in roads5 + pieces5)
     PIECES = {w['id']: (4,) for w in pieces4}
     PIECES.update({w['id']: (5, 4) for w in pieces5})
     return km5, km4

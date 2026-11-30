@@ -81,6 +81,8 @@ class Profile:
         self.l2_classes = l2_classes(rd.get('l2_classes', 'wide'))
         self.coarse_classes = set(rd.get('coarse_classes', COARSE_CLASSES))
         self.coarse_simplify_metres = float(rd.get('coarse_simplify_metres', 20))
+        self.lift_secondary = bool(rd.get('lift_secondary', False))    # numbered secondary roads on level 4
+        self.lift_routes = {str(r) for r in rd.get('lift_routes', [])}  # route numbers on level 4 whatever their class
         self.speed_unit = rd.get('speed_unit', 'km/h')      # what the posted-limit signs read in
         if self.speed_unit not in ('km/h', 'mph'):
             raise SystemExit('speed_unit must be km/h or mph, not %r' % self.speed_unit)
@@ -186,5 +188,5 @@ if __name__ == '__main__':
     print(P)
     for k in ('description', 'country', 'format', 'coastline', 'roads', 'cells', 'bounds', 'mesh_origin',
               'west_meshes', 'sea', 'simplify_metres', 'l2_simplify_metres', 'skip', 'l2_classes', 'l2_graph',
-              'coarse_classes', 'speed_unit', 'land', 'targets', 'build', 'areas'):
+              'coarse_classes', 'lift_secondary', 'lift_routes', 'speed_unit', 'land', 'targets', 'build', 'areas'):
         print('%-22s %s' % (k, getattr(P, k)))
