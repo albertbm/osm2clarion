@@ -325,10 +325,11 @@ class TestAreaRoads(unittest.TestCase):
         inside = lambda p: p[0] < 10
         cross = lambda a, b: (10.0, a[1] + (b[1] - a[1]) * (10 - a[0]) / (b[0] - a[0]))
         pts = [(0, 0), (5, 0), (15, 0), (20, 0), (5, 5), (6, 5)]
-        runs = osm_roads.clip(pts, inside, cross)
-        self.assertEqual(runs[0], [(0, 0), (5, 0), (10.0, 0.0)])
-        self.assertEqual(runs[1][0][0], 10.0)
-        self.assertEqual(runs[1][1:], [(5, 5), (6, 5)])
+        self.assertEqual(osm_roads.clip(pts, inside, cross), [pts], 'a way that comes back is not cut')
+        self.assertEqual(osm_roads.clip(pts[:4], inside, cross), [[(0, 0), (5, 0), (10.0, 0.0)]])
+        runs = osm_roads.clip(pts[2:], inside, cross)
+        self.assertEqual(runs[0][0][0], 10.0)
+        self.assertEqual(runs[0][1:], [(5, 5), (6, 5)])
         self.assertEqual(osm_roads.clip([(11, 0), (12, 0)], inside, cross), [])
 
 
@@ -336,11 +337,11 @@ class TestCollapse(unittest.TestCase):
     def test_merge_stops_at_the_longest_length_word(self):
         import lev_graph
         def link(a, b):
-            return dict(a=a, b=b, length=60000.0, cls=1, speed=90.0, direction=0, parcel=(0, 0),
+            return dict(a=a, b=b, length=40000.0, cls=1, speed=90.0, direction=0, parcel=(0, 0),
                         child=(0, 0), next_a=b, next_b=a, pa=(0, 0), pb=(0, 0))
         per = {(0, 0): [link(1, 2), link(2, 3), link(3, 4)]}
         lev_graph.collapse(per)
-        self.assertEqual(sorted(l['length'] for l in per[(0, 0)]), [60000.0, 120000.0])
+        self.assertEqual(sorted(l['length'] for l in per[(0, 0)]), [40000.0, 80000.0])
 
 
     def test_a_one_way_link_does_not_join_a_two_way_one(self):

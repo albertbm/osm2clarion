@@ -9,7 +9,8 @@
 tagged as an area. A route=ferry way open to cars (motor_vehicle=yes or motorcar=yes) is kept
 too, as the synthetic highway class 'ferry'. --relations/--box clip ways to a region, grown by
 --buffer, adding a point at each crossing so two ways sharing a point still share it after
-clipping. --turns keeps the restrictions of osm_turns.py's output whose ways both survive.
+clipping. Only the ends of a way are cut: one that leaves the region and comes back is kept
+whole in between, and so is the pier a ferry lands on. --turns keeps the restrictions of osm_turns.py's output whose ways both survive.
 --ramp-names names unnamed *_link ways after the road they lead to."""
 import collections, json, math, sys
 
@@ -214,18 +215,17 @@ def name_ramps(ways):
             if name: w['name'] = name
 
 
-def clip(pts, inside, cross):
-    """Inside runs of a polyline; cross(a, b) gives the crossing point of segment a-b."""
-    runs, cur = [], []
-    for i, p in enumerate(pts):
-        ins = inside(p)
-        if i and ins != inside(pts[i - 1]):
-            x = cross(pts[i - 1], p)
-            if ins: cur = [x]
-            else: cur.append(x); runs.append(cur); cur = []
-        if ins: cur.append(p)
-    if cur: runs.append(cur)
-    return [r for r in runs if len(r) >= 2]
+def clip(pts, inside, cross, landing=()):
+    """A polyline from its first inside point to its last, as a list of at most one run;
+    cross(a, b) gives the crossing point of segment a-b. A stretch outside between two inside
+    points stays: the way comes back, so it is a causeway over water the region leaves out.
+    A point in `landing` counts as inside, and a way that ends its run there is cut at it."""
+    ins = [i for i, p in enumerate(pts) if p in landing or inside(p)]
+    if not ins: return []
+    a, b = ins[0], ins[-1]
+    run = ([cross(pts[a - 1], pts[a])] if a and pts[a] not in landing else []) + list(pts[a:b + 1])
+    if b + 1 < len(pts) and pts[b] not in landing: run.append(cross(pts[b], pts[b + 1]))
+    return [run] if len(run) >= 2 else []
 
 
 def region(pbf, relations=None, box=None, buffer_m=0.0):
@@ -255,7 +255,8 @@ def predicates(g):
     import shapely
     from shapely.geometry import LineString, Point
     shapely.prepare(g); edge = g.boundary
-    def inside(p): return bool(shapely.contains_xy(g, p[0], p[1]))
+    # a point on the edge counts as inside: a bridge can start and end on coastline nodes
+    def inside(p): return bool(shapely.intersects_xy(g, p[0], p[1]))
     def cross(a, b):
         x = LineString([a, b]).intersection(edge)
         pts = [x] if x.geom_type == 'Point' else list(getattr(x, 'geoms', []))
@@ -276,9 +277,63 @@ def _near(g, p, buffer_m):
     return g.distance(shapely.geometry.Point(p)) * 111320 <= buffer_m
 
 
+LANDING_M = 500   # a pier is shorter; a ferry over a border river must not pull in the far bank's roads
+
+
+def _metres(a, b):
+    k = math.cos(math.radians(a[1]))
+    return math.hypot((a[0] - b[0]) * k, a[1] - b[1]) * 111320
+
+
+def landings(ways, inside):
+    """The points outside the region on the shortest road from a ferry's end to the region,
+    for every ferry end within LANDING_M of it by road. `ways` are (points, highway class)."""
+    import heapq
+    ends = {p for pts, hw in ways if hw == 'ferry' for p in (pts[0], pts[-1]) if not inside(p)}
+    if not ends: return set()
+    adj, out = collections.defaultdict(list), {}
+    for pts, hw in ways:
+        if hw == 'ferry': continue
+        o = [not inside(p) for p in pts]
+        for i in range(len(pts) - 1):
+            if o[i] or o[i + 1]:
+                d = _metres(pts[i], pts[i + 1])
+                adj[pts[i]].append((pts[i + 1], d)); adj[pts[i + 1]].append((pts[i], d))
+                out[pts[i]], out[pts[i + 1]] = o[i], o[i + 1]
+    found = set()
+    for end in ends & set(adj):
+        best, before, heap = {end: 0.0}, {}, [(0.0, end)]
+        while heap:
+            d, p = heapq.heappop(heap)
+            if d > best[p]: continue
+            if not out[p]:
+                while p in before: p = before[p]; found.add(p)
+                break
+            for q, m in adj[p]:
+                if d + m <= LANDING_M and d + m < best.get(q, 1e18):
+                    best[q] = d + m; before[q] = p; heapq.heappush(heap, (d + m, q))
+    return found
+
+
+def way_runs(pts, tags, hw, inside, cross, g=None, landing=()):
+    """The pieces of one way that go into the output, and a word for the tally (or None)."""
+    # a ferry crosses open water no admin polygon covers; keep it whole once either harbour
+    # end is close enough to the region or lands on a pier that reaches it
+    if hw == 'ferry' and g is not None and (pts[0] in landing or pts[-1] in landing or
+                                            _near(g, pts[0], FERRY_SNAP_M) or _near(g, pts[-1], FERRY_SNAP_M)):
+        return [pts], 'ferry kept whole'
+    runs = clip(pts, inside, cross, landing)
+    if not runs: return [], 'outside'
+    if runs == [pts]: return runs, None
+    # a tunnel or bridge can leave every municipality (a fjord floor), so keep it whole
+    if tags.get('tunnel') not in (None, 'no') or tags.get('bridge') not in (None, 'no'):
+        return [pts], 'tunnel or bridge kept whole'
+    return runs, 'clipped at the boundary'
+
+
 def select(pbf, inside, cross, public=True, g=None):
     import collections, osmium
-    out, why = [], collections.Counter()
+    out, why, found = [], collections.Counter(), []
     class H(osmium.SimpleHandler):
         def way(self, w):
             t = w.tags
@@ -286,26 +341,22 @@ def select(pbf, inside, cross, public=True, g=None):
             if hw is None: return
             r = keep(t, hw) if public else (None if hw in KEEP or hw == 'ferry' else 'not a road class')
             if r: why[r] += 1; return
-            pts = [(n.lon, n.lat) for n in w.nodes if n.location.valid()]
-            # a ferry crosses open water no admin polygon covers; keep it whole once either
-            # harbour end is close enough to the region, rather than clip it against the coast
-            if hw == 'ferry' and g is not None and (_near(g, pts[0], FERRY_SNAP_M) or _near(g, pts[-1], FERRY_SNAP_M)):
-                runs = [pts]; why['ferry kept whole'] += 1
-            else:
-                runs = clip(pts, inside, cross)
-                if not runs: why['outside'] += 1; return
-                # a tunnel or bridge can leave every municipality (a fjord floor), so keep it whole
-                if (t.get('tunnel') not in (None, 'no') or t.get('bridge') not in (None, 'no')) and runs != [pts]:
-                    runs = [pts]; why['tunnel or bridge kept whole'] += 1
-                if len(runs) > 1 or len(runs[0]) != len(pts): why['clipped at the boundary'] += 1
-            ow = oneway(t); d = dest_tags(t); ln = lane_tags(t)
-            for r in runs:
-                out.append(dict(id=w.id, hw=hw, name=t.get('name'), ref=t.get('ref'),
-                                oneway=t.get('oneway'), junction=t.get('junction'),
-                                dir=ow, maxspeed=t.get('maxspeed'), nodes=[list(p) for p in r]))
-                if d: out[-1]['dest'] = d
-                if ln: out[-1]['lane'] = ln
+            found.append((w.id, dict(t), hw, [(n.lon, n.lat) for n in w.nodes if n.location.valid()]))
     H().apply_file(pbf, locations=True)
+    # the piers need every way at once, so the cut waits until the file is read
+    landing = landings([(pts, hw) for _, _, hw, pts in found if pts], inside) if g is not None else set()
+    if landing: why['pier points kept'] = len(landing)
+    for wid, t, hw, pts in found:
+        runs, note = way_runs(pts, t, hw, inside, cross, g, landing)
+        if note: why[note] += 1
+        if not runs: continue
+        ow = oneway(t); d = dest_tags(t); ln = lane_tags(t)
+        for r in runs:
+            out.append(dict(id=wid, hw=hw, name=t.get('name'), ref=t.get('ref'),
+                            oneway=t.get('oneway'), junction=t.get('junction'),
+                            dir=ow, maxspeed=t.get('maxspeed'), nodes=[list(p) for p in r]))
+            if d: out[-1]['dest'] = d
+            if ln: out[-1]['lane'] = ln
     why['destination inherited by a feeder link'] = inherit_dest(out)
     return out, why
 
