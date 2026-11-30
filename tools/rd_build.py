@@ -933,6 +933,7 @@ LANE_TURNS = {'through': 0, 'merge_to_left': 0, 'merge_to_right': 0, 'slight_lef
 LANE_SIDE_MIN = 15      # our choice: an exit takes a left or right lane only if it turns at least this far that way
 LANE_THROUGH_MAX = 45   # our choice: and a through lane only if it turns no further than this
 LANE_ON_MAX = 45        # parcel units, about 50 m: how far past the node a lane's turn may lie (99% of factory junction links are shorter)
+LANE_FORK_MAX = 60      # degrees: the unit takes arms within this of ahead as a fork, and so do 3,360 of 3,367 factory motorway entries
 
 def lane_exit(value, turns):
     """Which exit a turn:lanes value points down, as an index into turns (degrees, left
@@ -970,8 +971,11 @@ def find_lanes(L, nodes, idx, groups, geo, lanes, kx=1.0):
     travel, at a node with two or more links to leave by. Each lane's values pick exits by
     their turn; an exit's mask has bit 15 for the leftmost lane. A lane whose turn comes a
     short link further on, across the far carriageway of a divided road, rides on the exit
-    ahead, as the factory writes it on a link it does not mark as inside the junction. An
-    exit no lane points down is left out, and the entry too when a lane is left with no
+    ahead, as the factory writes it on a link it does not mark as inside the junction. At
+    a fork, two or three arms within LANE_FORK_MAX of ahead, a left or right lane takes the
+    outer arm on its side however little it turns, and on a motorway every arm needs a lane:
+    the unit shows lanes only there and only when the entry lists each arm. An exit no lane
+    points down is left out, and the entry too when a lane is left with no
     exit, since the factory's masks cover every lane, or when one exit takes them all and
     the format has no such entry. Returns [dict(in_occ=(chain,
     occurrence), end, lanes, exits=[dict(occ=(chain, occurrence), side, mask)])],
@@ -1018,12 +1022,25 @@ def find_lanes(L, nodes, idx, groups, geo, lanes, kx=1.0):
             outs.sort(key=lambda o: -o[0])
             turns = [o[0] for o in outs]; masks = [0] * len(outs); covered = 0
             ahead = min(range(len(turns)), key=lambda i: abs(turns[i]))
+            fork = len(outs) < 4 and all(abs(t) <= LANE_FORK_MAX for t in turns)
+            picks = []; sided = set()   # (lane, value, exit), and the exits a left or right value took
             for n, f in enumerate(fields):
-                for v in f.split(';'):
-                    i = lane_exit(v.strip(), turns)
-                    if i is None and turns_later(v.strip(), outs[ahead], h_in): i = ahead
-                    if i is not None: masks[i] |= 0x8000 >> n; covered |= 0x8000 >> n
+                for v in map(str.strip, f.split(';')):
+                    i = lane_exit(v, turns); want = LANE_TURNS.get(v)
+                    if want and i is None and fork and abs(want) < 180:
+                        # a slip leaves a fork at a few degrees: the arm on that side, unless it is the one ahead
+                        i = 0 if want > 0 else len(outs) - 1
+                        if i == ahead: i = None
+                    if want and i is not None: sided.add(i)
+                    elif want and turns_later(v, outs[ahead], h_in): i = ahead
+                    picks.append((n, v, i))
+            for n, v, i in picks:
+                # at a two-way fork the lanes not signed to one arm take the other
+                if v in ('', 'none', 'through') and fork and len(outs) == 2 and len(sided) == 1: i = 1 - min(sided)
+                if i is not None: masks[i] |= 0x8000 >> n; covered |= 0x8000 >> n
             if covered != 0xffff << 16 - len(fields) & 0xffff: find_lanes.dropped['a lane with no exit'] += 1; continue
+            if fork and not all(masks) and fa_encode.CLASSES.get(l[5], fa_encode.DEFAULT)[0][1] < 3:
+                find_lanes.dropped['a motorway fork arm with no lane'] += 1; continue
             ia, na = pos[k]
             exits = [dict(occ=(pos[kk][0], pos[kk][1] if away else pos[kk][1] + 1), side=1 if away else 2, mask=m)
                      for (_, kk, away), m in zip(outs, masks) if m]
