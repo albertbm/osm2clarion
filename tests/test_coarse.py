@@ -417,6 +417,39 @@ class TestLevel5OnePiece(unittest.TestCase):
         self.assertEqual(fa_encode.OFF5, frozenset())
 
 
+class TestLevel5Order(unittest.TestCase):
+    """Factory level 5 falls with the class: motorway and trunk km are on it at 79% (QY7) and 84%
+    (QY8) of their level-4 km, the next class at 18 and 25%."""
+
+    def setUp(self):
+        self.old = fa_encode.LEVEL5_ROUTES, fa_encode.PIECES, fa_encode.OFF5, fa_encode.OFF4
+
+    def tearDown(self):
+        fa_encode.LEVEL5_ROUTES, fa_encode.PIECES, fa_encode.OFF5, fa_encode.OFF4 = self.old
+
+    def way(self, wid, ref, pts, hw='primary'):
+        return dict(id=wid, hw=hw, ref=ref, nodes=[list(p) for p in pts])
+
+    def test_a_trunk_route_goes_before_a_primary_with_a_lower_number(self):
+        ways = [self.way(1, '22', [(0, 60), (1, 60)]), self.way(2, '30', [(1, 60), (2, 60)]),
+                self.way(3, '41', [(2, 60), (3, 60)], 'trunk')]
+        fa_encode.pick_level5(ways, share=0.3)
+        self.assertEqual(fa_encode.LEVEL5_ROUTES, {'41'})
+
+    def test_a_route_is_of_the_class_most_of_it_has(self):
+        ways = [self.way(1, '22', [(0, 60), (1, 60)]), self.way(2, '30', [(1, 60), (1.1, 60)], 'trunk'),
+                self.way(3, '30', [(1.1, 60), (2, 60)])]
+        self.assertEqual(fa_encode.route_class(ways[1:]), 4)
+        fa_encode.pick_level5(ways, share=0.3)
+        self.assertEqual(fa_encode.LEVEL5_ROUTES, {'22'})
+
+    def test_motorway_and_trunk_are_one_tier_in_number_order(self):
+        ways = [self.way(1, '3', [(0, 60), (1, 60)], 'trunk'), self.way(2, '9', [(1, 60), (2, 60)], 'motorway'),
+                self.way(3, '5', [(2, 60), (3, 60)])]
+        fa_encode.pick_level5(ways, share=0.3)
+        self.assertEqual(fa_encode.LEVEL5_ROUTES, {'3'})
+
+
 class TestNoLiftedStubs(unittest.TestCase):
     """A lifted road may not stop where the road goes on: 2 of 640 lifted dead ends do on the
     QY7 factory tiles, and 0.03% (QY7) and 0.4% (QY8) of level-4 nodes have one link."""
