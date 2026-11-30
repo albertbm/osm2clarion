@@ -2835,9 +2835,8 @@ class TestHouse(unittest.TestCase):
         base = 8 * w[7]
         off, ln = struct.unpack_from('>HH', r, base + 4 * layer)
         g = base + 8 * off
-        self.assertEqual(struct.unpack_from('>HH', r, g), (2, 5))       # 300 shapes, two sub-groups
-        self.assertEqual((r[g + 4], r[g + 5], r[g + 8], r[g + 9]), (0x80, 255, 0x80, 45))
-        self.assertEqual(struct.unpack_from('>5H', r, g + 10), (5, cls, 2, 0, 0xffff))
+        self.assertEqual(struct.unpack_from('>3H', r, g), (1, 3, 0x8000 | 300))   # 300 shapes, one sub-group
+        self.assertEqual(struct.unpack_from('>5H', r, g + 6), (5, cls, 2, 0, 0xffff))
 
 
 class TestMapTurns(unittest.TestCase):

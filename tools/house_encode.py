@@ -65,15 +65,17 @@ def shape_bytes(s, floors):
 
 
 def group_bytes(parts):
-    """One layer's group from (kind, floors, shapes) parts, at most 255 shapes per sub-group."""
-    subs = [(kind, floors, shapes[i:i + 255]) for kind, floors, shapes in parts
-            for i in range(0, len(shapes), 255)]
+    """One layer's group from (kind, floors, shapes) parts, a sub-group each."""
+    # shipped files never split a sub-group by count: one holds 3,858 buildings
+    subs = [p for p in parts if p[2]]
     bodies = [b''.join(shape_bytes(s, floors) for s in sh) for _, floors, sh in subs]
     hw = 2 + 2 * len(subs) - 1
     out = bytearray(struct.pack('>HH', len(subs), hw))
     pos = 2 * hw
     for i, ((kind, _, sh), body) in enumerate(zip(subs, bodies)):
-        out += bytes([kind, len(sh)])
+        if len(sh) > 0xfff:
+            raise ValueError('%d shapes in one sub-group, no shipped count passes 4095' % len(sh))
+        out += struct.pack('>H', kind << 8 | len(sh))
         pos += len(body)
         if i < len(subs) - 1:
             out += struct.pack('>H', pos // 2)

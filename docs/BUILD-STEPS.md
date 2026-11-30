@@ -124,3 +124,5 @@ zoom: merged building blocks, green areas, water and the sea, and buffered road 
 area are written: a place node buffered `--house-city-buffer` metres (default 400), or a
 residential, commercial, industrial or retail landuse polygon buffered `--house-landuse-buffer`
 metres (default 100).
+A layer's shapes of one class are one sub-group whatever their number, as on shipped cards,
+where one sub-group holds up to 3,858 buildings; the count is the low bits of a word, not a byte.
