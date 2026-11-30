@@ -114,7 +114,8 @@ def poi_icons(level, lon0, lat0):
 def landuse_layers(level, rect, lon0, lat0, w, h, land=None, water=None):
     """{layer: shapes} of the land use inside one parcel, outer rings only. land, when
     given, cuts woods and parks that run out over the sea to the parcel's actual land.
-    Bays are cut to water, the parcel's sea, and left out where it has none."""
+    Bays are cut to water, the parcel's sea, and left out where it has none; they keep
+    their holes and have no area floor."""
     if LANDUSE['tree'] is None:
         return {}
     prefix = LEVELS[level]['seatype'] & 0xf000
@@ -129,15 +130,21 @@ def landuse_layers(level, rect, lon0, lat0, w, h, land=None, water=None):
             inter = poly.intersection(water)
         else:
             inter = poly.intersection(rect if land is None else land)
+        bay = int(i) in SEA_ITEMS
         for p in (inter.geoms if hasattr(inter, 'geoms') else [inter]):
             if p.geom_type != 'Polygon':
                 continue
-            if p.area < LANDUSE_MIN.get(level, 0):
+            # a bay is cut out of the sea whole, so a piece left undrawn would show as land
+            if not bay and p.area < LANDUSE_MIN.get(level, 0):
                 DROPPED['landuse'] += 1
                 continue
-            s = bg_encode.ring_shape(p.exterior, lon0, lat0, w, h, prefix | cls)
-            if s:
-                out.setdefault(layer, []).append(s)
+            if p.is_empty:
+                continue
+            # an island inside a bay is a hole in it, and a ring fills its holes
+            for q in (bg_encode.no_holes(p) if bay else [p]):
+                s = bg_encode.ring_shape(q.exterior, lon0, lat0, w, h, prefix | cls)
+                if s:
+                    out.setdefault(layer, []).append(s)
     return out
 
 
