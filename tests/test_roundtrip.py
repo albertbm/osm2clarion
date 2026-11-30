@@ -855,6 +855,86 @@ class TestLabelBands(unittest.TestCase):
             self.assertGreaterEqual(x, shore)
             self.assertTrue(Polygon(shapes[0]['pts']).buffer(2).contains(Point(x, y)), 'the name sits in the bay shape')
 
+    def bay_parcel(self, bay, land=None):
+        """One level-1 parcel built with a bay over it: (water shapes as polygons by type, parcel geometry)."""
+        import json
+
+        from shapely.geometry import LineString, Polygon, box
+        from shapely.strtree import STRtree
+
+        import bg_tiles
+        level, y0, x0, row, col = 1, 96, 898, 7, 9
+        lon0, lat0, w, h = clarion_bg.parcel_geo(level, y0, x0, row, col)
+        bay, land = bay(lon0, lat0, w, h), land and land(lon0, lat0, w, h)
+        fc = {'type': 'FeatureCollection', 'features': [
+            {'type': 'Feature', 'properties': {'kind': 'bay', 'name': 'Breiðafjörður'}, 'geometry': bay.__geo_interface__}]}
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
+            json.dump(fc, f)
+        coast = [LineString(list(land.exterior.coords))] if land else []
+        try:
+            bg_tiles.load_landuse(f.name)
+            recs = bg_tiles.encode_level_fast(level, y0, x0, land or box(0, 0, 0, 0), coast, STRtree(coast),
+                                              box(lon0, lat0, lon0 + w, lat0 + h), sea='HAF')
+        finally:
+            bg_tiles.LANDUSE.update(items=[], tree=None)
+            bg_tiles.WATER_NAMES.clear(); bg_tiles.SEA_ITEMS.clear()
+            os.unlink(f.name)
+        water = {}
+        for g in clarion_bg.parse_record(recs[row][col][0])['layers'].values():
+            for s in g['shapes']:
+                if s['type'] & 0xfff in (0x012, 0x014) and len(s['pts']) >= 4:
+                    water.setdefault(s['type'] & 0xfff, []).append(Polygon(s['pts']))
+        return water, (lon0, lat0, w, h)
+
+    def test_island_in_a_bay_stays_land(self):
+        from shapely.geometry import Point, box
+        from shapely.ops import unary_union
+        water, _ = self.bay_parcel(
+            lambda lon0, lat0, w, h: box(lon0 - w, lat0 - h, lon0 + 2 * w, lat0 + 2 * h),
+            lambda lon0, lat0, w, h: box(lon0 + w * 0.4, lat0 + h * 0.4, lon0 + w * 0.6, lat0 + h * 0.6))
+        island = box(819, 819, 1229, 1229)                       # the middle fifth, in parcel units
+        drawn = unary_union(water[0x014] + water.get(0x012, []))
+        self.assertFalse(drawn.contains(Point(1024, 1024)), 'no water shape over the island')
+        self.assertLess(drawn.intersection(island).area, 0.02 * island.area)
+        self.assertGreater(drawn.area, 0.99 * (2047 * 2047 - island.area), 'the bay still fills the water')
+
+    def test_island_in_a_lake_stays_land(self):
+        import json
+
+        from shapely.geometry import Point, Polygon, box
+        from shapely.ops import unary_union
+
+        import bg_tiles
+        lon0, lat0, w, h = clarion_bg.parcel_geo(1, 96, 898, 7, 9)
+        lake = box(lon0 + w * 0.2, lat0 + h * 0.2, lon0 + w * 0.8, lat0 + h * 0.8).difference(
+            box(lon0 + w * 0.4, lat0 + h * 0.4, lon0 + w * 0.6, lat0 + h * 0.6))
+        fc = {'type': 'FeatureCollection', 'features': [
+            {'type': 'Feature', 'properties': {'kind': 'water'}, 'geometry': lake.__geo_interface__}]}
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
+            json.dump(fc, f)
+        try:
+            bg_tiles.load_landuse(f.name)
+            extra = bg_tiles.landuse_layers(1, box(lon0, lat0, lon0 + w, lat0 + h), lon0, lat0, w, h)
+        finally:
+            bg_tiles.LANDUSE.update(items=[], tree=None)
+            os.unlink(f.name)
+        self.assertEqual({s['type'] for s in extra[7]}, {0xc015})
+        drawn = unary_union([Polygon(s['pts']) for s in extra[7]])
+        island = box(819, 819, 1229, 1229)                       # the middle fifth, in parcel units
+        self.assertFalse(drawn.contains(Point(1024, 1024)), 'no lake shape over the island')
+        self.assertLess(drawn.intersection(island).area, 0.02 * island.area)
+        self.assertGreater(drawn.area, 0.99 * (1229 * 1229 - island.area), 'the lake still fills the water')
+
+    def test_small_bay_piece_is_still_water(self):
+        from shapely.geometry import Point, box
+        import bg_tiles
+        # a bay whose corner reaches 1% into an open-sea parcel, under the land-use floor
+        water, (lon0, lat0, w, h) = self.bay_parcel(
+            lambda lon0, lat0, w, h: box(lon0 - w, lat0 - h, lon0 + w * 0.01, lat0 + h * 0.01))
+        self.assertLess(w * 0.01 * h * 0.01, bg_tiles.LANDUSE_MIN[1])
+        spot = Point(2047 * 0.005, 2047 * 0.005)
+        self.assertTrue(any(p.contains(spot) for ps in water.values() for p in ps), 'the corner has a water shape')
+
     def test_level_1_sea_repeats_on_a_grid(self):
         records = self.open_sea(1)
         close = wide = 0
@@ -2398,7 +2478,7 @@ class TestAgainstBgEncode(unittest.TestCase):
         bg_tiles.encode_level_fast(1, yb, xb, no_land, [], STRtree([]), cell, sea='')
         self.assertGreater(bg_tiles.DROPPED['empty_sea_label'], was, 'every all-sea parcel in the mesh counts')
 
-    def test_buildings_over_255_split_into_subgroups(self):
+    def test_buildings_over_255_stay_in_one_subgroup(self):
         import json
 
         from shapely.geometry import box
@@ -2423,7 +2503,8 @@ class TestAgainstBgEncode(unittest.TestCase):
         plain, _ = bg_encode.build_parcel_record(1, 96, 898, 7, 9, [], [], [], extra_layers=extra)
         r = clarion_bg.parse_record(plain)
         g = r['layers'][5]
-        self.assertEqual([len(s['shapes']) for s in [g] + g.get('more', [])], [255, 145])
+        self.assertEqual(len(g['shapes']), 400)
+        self.assertNotIn('more', g)
         self.assertEqual({s['type'] for s in g['shapes']}, {0xc020})
         self.assertEqual(clarion_bg.build_record(r), plain)
 

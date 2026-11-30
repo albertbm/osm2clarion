@@ -133,6 +133,15 @@ an entry is a facility icon; `code` is the facility's detailed code (hotel chain
 cuisine 901-938, petrol brand 400-488, hospital 2000, rest area 3272), the same point at
 level 1 and level 2 (`clarion_bg.icon_layer`, `icon_side`).
 
+A layer can hold several groups under one header: `nsub, 2*nsub+1`, then per subgroup the
+kind and count word and, for all but the last, the word offset where it ends. Shipped records
+never split a subgroup by count. One polygon subgroup holds up to 676 shapes (QY7 `B48R060R`
+parcel `a75f d062`, layer 9; 581 in the same parcel on QY8) and a point subgroup 4,095.
+The QY7 database keeps one subgroup per kind and mixes types in it. The QY8 ones open a
+subgroup per type, in rising type order except layer 7 (lakes 0x15, then bays 0x14) and 0x25
+last on layer 5. We write one subgroup per layer. The largest level-2 record is 208,744 bytes
+plain (QY7 `B48R068R` parcel `a4af cf22`) and 144,936 on QY8 (`B48R060R` parcel `a62f d022`).
+
 Polygons repeat the first vertex last. Long straight edges are walked in +/-127 steps. A
 parcel that is all sea holds one rectangle `(0,0)->(0,2047)->(2047,2047)->(2047,0)`. A parcel
 that is all land has no layer 1 at all.

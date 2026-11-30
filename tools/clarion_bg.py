@@ -4,7 +4,7 @@
 Header (big-endian, unit = 4 bytes): w0,w1 parcel code, w2 type (0x19), w7..w20 seven
 (offset,length) unit pairs (w9,w10 geometry, w11,w12 names, w15,w16 point index). Geometry
 at unit 11: layer table of (offset,length) pairs, then groups of 0001 0003, kind byte (0x80
-polygon, 0x40 polyline, 0x00 point), count byte, shapes (nvertices, type, ref, x0, y0, int8
+polygon, 0x40 polyline, 0x00 point), count, shapes (nvertices, type, ref, x0, y0, int8
 dx,dy deltas). parse_record refuses a road-shape record (w2=0x00fa, counts shapes not units)
 rather than return it short of its tail.
 """
