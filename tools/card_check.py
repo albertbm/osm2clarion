@@ -270,11 +270,14 @@ def cross(L1, pc, e):
     return (npc, k)
 
 
-def walk_l1(L1, start, nxt, target, budget):
-    """Follow L1 from start via the first hop nxt to target. (status, path, length_m)."""
+def walk_l1(L1, start, nxt, target, budget, across=None):
+    """Follow L1 from start via the first hop nxt to target. (status, path, length_m).
+    across: the parcel of nxt where the triple names the twin over a level-1 line (QY7)."""
     pc, k = start
     cn = L1[pc]['nodes'][k]
     e0 = [e for e in cn['entries'] if (e['other'] & 0x3fff) == nxt]
+    if across is not None:
+        e0 = [e for e in e0 if e['cls'] & 0x8000 and cross(L1, pc, e) == (across, nxt)]
     if not e0:
         return 'w4 not adjacent', [start], 0
     e0 = next((e for e in e0 if not e['cls'] & 0x8000), e0[0])
@@ -346,7 +349,8 @@ def expand_l2_links(L1, L2):
                 if tgt[0] not in L1 or fx['child'] >= len(L1[tgt[0]]['nodes']):
                     continue
                 l2len = graph_len(e['b'])
-                status, path, l1len = walk_l1(L1, own, w4 & 0x3fff, tgt, max(3 * l2len, l2len + 400))
+                status, path, l1len = walk_l1(L1, own, w4 & 0x3fff, tgt, max(3 * l2len, l2len + 400),
+                                              l1_parcel(pc2, w2) if w2 != x['parcel'] else None)
                 yield pc2, k, f, status, l1len, l2len, path, e['cls'] & 0xf
 
 

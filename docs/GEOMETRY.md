@@ -407,6 +407,26 @@ holds a rule for each unless noted.
   two-way (24,373 of 24,373). A level-3 shape is drawn one-way where the level-4 link at the
   same place is (QY8 30,685 of 31,114, QY7 27,538 of 27,583), with 0x4000 for traffic along
   the drawn points.
+- Level-2 nodes. A level-2 link is about three level-1 links long (classes 3, 4, 5 and 7;
+  class 6 less than two), because a place where only two level-2 links meet is rarely a
+  node: 19.8% of such places on four QY8 tiles and 10.0% on three QY7 tiles. It is always one
+  where class, link code, the levels above, name or route number differs across it (100% of
+  each), and where the one-way sense does (95%). A change of speed, a turn ban or a side
+  street of a lower class does not make one. The writer joins the ways of a road at level 2
+  on those terms, with the speed held to as well so a link has one travel time
+  (`rd_build.join_ways`); level 1 keeps a node at every way boundary. About a fifth of the
+  factory's two-link nodes have no reason found. No card rule.
+- Level-2 link length. No QY7 link is over 3,500 m (2 of 831,832 on five tiles). The extra
+  nodes sit on the level-1 parcel lines inside the level-2 parcel (512, 1024 and 1536 in
+  level-2 units). QY8 has 0.1% over 3,500 m and no node on those lines; its extra nodes sit
+  on that grid moved back a quarter parcel, x or y 1536 at level 1 and 384 past each 512 at
+  level 2, at both levels. Level 1 is built on the level 2 of before the join and is not
+  changed by it, so the writer cuts a longer link only where level 1 has a node already: on
+  QY7 at a level-1 parcel line, else at a node the join took away or where a level-1 shape
+  ends; on QY8, which names no node across a level-1 line, at the last two only
+  (`rd_build.cap_cuts`). A link with no such point in reach stays long. Of the two level-1
+  nodes on the line one is the level-2 node's twin and carries 0x2000 (factory B58R050R: the
+  other is clear on 6,267 of 6,267). No card rule.
 - Names items. On QY8 the last three words of a level-1 item vary by area, as on QY7:
   B58R060R has 514,772 items and no value on more than 0.7% of them. The writer's fixed
   `000e 0008 000d` is one such value, not a constant of the format. No card rule.
