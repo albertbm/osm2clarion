@@ -932,6 +932,7 @@ LANE_TURNS = {'through': 0, 'merge_to_left': 0, 'merge_to_right': 0, 'slight_lef
               'slight_right': -45, 'right': -90, 'sharp_right': -135, 'reverse': 180}
 LANE_SIDE_MIN = 15      # our choice: an exit takes a left or right lane only if it turns at least this far that way
 LANE_THROUGH_MAX = 45   # our choice: and a through lane only if it turns no further than this
+LANE_ON_MAX = 45        # parcel units, about 50 m: how far past the node a lane's turn may lie (99% of factory junction links are shorter)
 
 def lane_exit(value, turns):
     """Which exit a turn:lanes value points down, as an index into turns (degrees, left
@@ -967,16 +968,41 @@ def find_lanes(L, nodes, idx, groups, geo, lanes, kx=1.0):
 
     An entry hangs on the end of a link whose way has turn:lanes for that direction of
     travel, at a node with two or more links to leave by. Each lane's values pick exits by
-    their turn; an exit's mask has bit 15 for the leftmost lane. An exit no lane points down
-    is left out, and the entry too when a lane is left with no exit, since the factory's
-    masks cover every lane. Returns [dict(in_occ=(chain, occurrence), end, lanes,
-    exits=[dict(occ=(chain, occurrence), side, mask)])], occurrences as in find_signposts,
-    end 1 for travel in storage order and 2 against it, exits from left to right."""
+    their turn; an exit's mask has bit 15 for the leftmost lane. A lane whose turn comes a
+    short link further on, across the far carriageway of a divided road, rides on the exit
+    ahead, as the factory writes it on a link it does not mark as inside the junction. An
+    exit no lane points down is left out, and the entry too when a lane is left with no
+    exit, since the factory's masks cover every lane. Returns [dict(in_occ=(chain,
+    occurrence), end, lanes, exits=[dict(occ=(chain, occurrence), side, mask)])],
+    occurrences as in find_signposts, end 1 for travel in storage order and 2 against it,
+    exits from left to right."""
     pos = {k: (i, n) for i, g in enumerate(groups) for n, k in enumerate(g)}
     inc = collections.defaultdict(list)
     for k, l in enumerate(L):
         inc[idx[l[0]]].append(k); inc[idx[l[1]]].append(k)
     def head(a, b): return math.atan2(b[1] - a[1], (b[0] - a[0]) * kx)
+    def leaving(J, k, h_in):
+        """(turn from h_in, link, leaves in storage order) of the links travel may leave J by, but for link k."""
+        outs = []
+        for kk in inc[J]:
+            la = L[kk]; away = idx[la[0]] == J
+            if kk == k or (la[10] > 0 and not away) or (la[10] < 0 and away): continue
+            outs.append((turn_deg(h_in, head(nodes[J], next_point(la, J, idx))), kk, away))
+        return outs
+    def turns_later(value, ahead, h_in):
+        """Whether a left or right value finds its exit within LANE_ON_MAX on along the exit ahead."""
+        if not LANE_TURNS.get(value) or abs(ahead[0]) > LANE_THROUGH_MAX: return False
+        _, kk, away = ahead; gone = 0.0
+        for _ in L:
+            la = L[kk]; pts = [nodes[idx[la[0]]], *la[8], nodes[idx[la[1]]]]
+            gone += sum(math.hypot((b[0] - a[0]) * kx, b[1] - a[1]) for a, b in zip(pts, pts[1:]))
+            if gone > LANE_ON_MAX: return False
+            J2 = idx[la[1]] if away else idx[la[0]]
+            outs = leaving(J2, kk, h_in)
+            if not outs: return False
+            if lane_exit(value, [o[0] for o in outs]) is not None: return True
+            _, kk, away = min(outs, key=lambda o: abs(o[0]))
+        return False
     out = []
     for k, l in enumerate(L):
         if l[3] not in lanes: continue
@@ -986,17 +1012,15 @@ def find_lanes(L, nodes, idx, groups, geo, lanes, kx=1.0):
             if len(fields) > sec4_write.MAX_LANES: find_lanes.dropped['more than %d lanes' % sec4_write.MAX_LANES] += 1; continue
             J = idx[l[1]] if into_fwd else idx[l[0]]
             h_in = head(next_point(l, J, idx), nodes[J])
-            outs = []   # (turn, link, leaves in storage order)
-            for kk in inc[J]:
-                la = L[kk]; away = idx[la[0]] == J
-                if kk == k or (la[10] > 0 and not away) or (la[10] < 0 and away): continue
-                outs.append((turn_deg(h_in, head(nodes[J], next_point(la, J, idx))), kk, away))
+            outs = leaving(J, k, h_in)
             if len(outs) < 2: continue
             outs.sort(key=lambda o: -o[0])
             turns = [o[0] for o in outs]; masks = [0] * len(outs); covered = 0
+            ahead = min(range(len(turns)), key=lambda i: abs(turns[i]))
             for n, f in enumerate(fields):
                 for v in f.split(';'):
                     i = lane_exit(v.strip(), turns)
+                    if i is None and turns_later(v.strip(), outs[ahead], h_in): i = ahead
                     if i is not None: masks[i] |= 0x8000 >> n; covered |= 0x8000 >> n
             if covered != 0xffff << 16 - len(fields) & 0xffff: find_lanes.dropped['a lane with no exit'] += 1; continue
             ia, na = pos[k]
