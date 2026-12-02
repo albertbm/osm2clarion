@@ -876,8 +876,8 @@ def chains_of(links, idx, chain=True, ids=None, groups=None):
     if groups is None: groups = link_groups(links, chain)
     return [[(ids[k] if ids else k + 1, idx[links[k][0]], idx[links[k][1]], links[k][8]) for k in g] for g in groups]
 
-def heading(a, b):
-    return math.atan2(b[1] - a[1], b[0] - a[0])
+def heading(a, b, kx=1.0):
+    return math.atan2(b[1] - a[1], (b[0] - a[0]) * kx)
 
 def turn_deg(h_in, h_out):
     """Signed turn from one heading to the next, -180..180, left positive."""
@@ -921,22 +921,21 @@ def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0):
             if len(ends) != 1: continue
             J, fwd = ends[0]
         p_out = next_point(l, J, idx)
-        h_out = heading(nodes[J], p_out)
-        east = math.atan2(p_out[1] - nodes[J][1], (p_out[0] - nodes[J][0]) * kx)
+        h_out = heading(nodes[J], p_out, kx)
         best = None
         for kk in roads_at(J, k):
             la = L[kk]
             if la[10] > 0 and idx[la[1]] != J: continue
             if la[10] < 0 and idx[la[0]] != J: continue
             into_fwd = idx[la[1]] == J           # travelling la in storage order ends at J
-            t = abs(turn_deg(heading(next_point(la, J, idx), nodes[J]), h_out))
+            t = abs(turn_deg(heading(next_point(la, J, idx), nodes[J], kx), h_out))
             if t <= MAX_DEPARTURE and (best is None or t < best[0]): best = (t, kk, into_fwd)
         if best is None: continue
         _, kk, into_fwd = best
         ie, ne = pos[k]; ia, na = pos[kk]
         out.append(dict(exit=(ie, ne if fwd else ne + 1), approach=(ia, na if into_fwd else na + 1),
                         in_occ=(ia, na + 1 if into_fwd else na), side=1 if fwd else 2,
-                        heading=round(east / (math.pi / 8)) % 16,
+                        heading=round(h_out / (math.pi / 8)) % 16,
                         bits=sec4_write.APPROACH_FWD if into_fwd else sec4_write.APPROACH_BWD, text=text))
     return out
 

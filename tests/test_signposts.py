@@ -540,5 +540,34 @@ class TestParcelInvariants(unittest.TestCase):
         self.assertEqual(sec4_check.check_pair(a[0], None), [])
 
 
+class TestApproachInTrueAngles(unittest.TestCase):
+    """A level-1 parcel unit is about 0.66 as wide as it is tall at 64 N, so the approach
+    is picked on headings scaled by kx. The junctions are from Iceland parcel (96, 902, 5, 6)
+    and (96, 902, 4, 3)."""
+    KX = 0.655
+
+    def found(self, J, ends, ramp_to, kx):
+        nodes = [J, ramp_to] + [e for e, _ in ends]
+        idx = {n: i for i, n in enumerate(nodes)}
+        L = [(J, ramp_to, 100, 20, None, 'trunk_link', None, None, [], 0, 1, None)]
+        L += [(e, J, 30, 30 + i, 'X', 'tertiary', None, None, [], 1 + i, d, None) for i, (e, d) in enumerate(ends)]
+        return L, rd_build.find_signposts(L, nodes, idx, rd_build.link_groups(L, True), {20: {'destination:ref': '49'}}, True, kx)
+
+    def test_the_straighter_approach_is_the_one_in_true_angles(self):
+        # Viðarhöfði: 75 against 86 degrees in parcel units, 87 against 80 on the ground
+        args = (984, 2022), [((993, 2001), 0), ((982, 2047), 0)], (844, 2001)
+        L, f = self.found(*args, 1.0)
+        self.assertEqual(f[0]['approach'][0], 1, 'parcel units pick the arm from the south')
+        L, f = self.found(*args, self.KX)
+        self.assertEqual(len(f), 1)
+        self.assertEqual(f[0]['approach'][0], 2, 'the arm from the north turns less')
+
+    def test_the_departure_limit_is_in_true_angles(self):
+        # Fífuhvammsvegur: 76 degrees in parcel units, 100.2 on the ground
+        args = (1957, 1702), [((1949, 1708), 1)], (1968, 1711)
+        self.assertEqual(len(self.found(*args, 1.0)[1]), 1)
+        self.assertEqual(self.found(*args, self.KX)[1], [])
+
+
 if __name__ == '__main__':
     unittest.main()
