@@ -167,6 +167,21 @@ def build_group(g):
     while len(out) % 4: out.append(0)
     return bytes(out)
 
+TYPE_LAST = {5: 0x25, 7: 0x14}   # layer: the type whose subgroup follows the rising rest on the QY8 cards
+
+def typed_group(layer, kind, shapes):
+    """A layer's group with a subgroup per shape type, as the QY8 cards write polygon and
+    line layers: types rising, but for TYPE_LAST. Layer 11 also puts 0xcb before 0x09 and
+    0xca last, which nothing here writes."""
+    by = {}
+    for s in shapes: by.setdefault(s['type'], []).append(s)
+    if layer == 11 and {t & 0xff for t in by} & {0xca, 0xcb}:
+        raise ValueError('layer 11 types 0xca and 0xcb have their own order, not written here')
+    subs = [dict(kind=kind, shapes=by[t]) for t in sorted(by, key=lambda t: (t & 0xff == TYPE_LAST.get(layer), t))]
+    g = subs[0]
+    if len(subs) > 1: g['more'] = subs[1:]
+    return g
+
 def camera_point_group(points):
     """Layer-25 point group; points: [(x, y, idx)]. Firmware reads only the first
     subgroup (a stride bug), so every point goes in that one."""

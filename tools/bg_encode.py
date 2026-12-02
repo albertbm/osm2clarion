@@ -4,10 +4,11 @@ import math, os, struct, sys, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from shapely.geometry import box, LineString, MultiLineString, Point, Polygon, MultiPolygon, GeometryCollection
 from shapely.ops import unary_union
-import clarion_bg, clarion_tile, tile_header
+import clarion_bg, clarion_format, clarion_tile, tile_header
 
 from clarion_bg import MESH_W, MESH_H, UNITS, LEVELS, tile_cell, mesh_to_lon, mesh_to_lat, parcel_geo
 ZWBITS = 13   # 8 KiB window, as in the shipped files
+FMT = clarion_format.DEFAULT   # bg_tiles.use_profile sets the profile's
 
 def quant(v, v0, span):
     return max(0, min(UNITS - 1, int(round((v - v0) / span * UNITS))))
@@ -197,7 +198,7 @@ def build_parcel_record(level, y0, x0, row, col, sea_polys, coast, labels, nlaye
     if coast: layers[11] = dict(kind=0x40, shapes=coast)
     for li, shapes in (extra_layers or {}).items():
         # shipped records never split a subgroup by count: one holds 676 polygons
-        if shapes: layers[li] = dict(kind=0x80, shapes=shapes)
+        if shapes: layers[li] = clarion_bg.typed_group(li, 0x80, shapes) if FMT.bg_by_type else dict(kind=0x80, shapes=shapes)
     sections = {'names': name_section(labels)} if labels else {}   # shipped records omit it when empty
     if icons:
         layers[25] = clarion_bg.icon_layer(icons)

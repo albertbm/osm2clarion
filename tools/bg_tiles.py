@@ -38,6 +38,7 @@ def use_profile(P):
     """Install a profile's region settings. Every entry point here reads these."""
     global BOUNDS, LAND, SEA
     BOUNDS, LAND, SEA = P.bounds, P.land, P.sea
+    bg_encode.FMT = P.fmt
 
 
 def load_land(path):

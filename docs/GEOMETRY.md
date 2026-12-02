@@ -138,8 +138,16 @@ kind and count word and, for all but the last, the word offset where it ends. Sh
 never split a subgroup by count. One polygon subgroup holds up to 676 shapes (QY7 `B48R060R`
 parcel `a75f d062`, layer 9; 581 in the same parcel on QY8) and a point subgroup 4,095.
 The QY7 database keeps one subgroup per kind and mixes types in it. The QY8 ones open a
-subgroup per type, in rising type order except layer 7 (lakes 0x15, then bays 0x14) and 0x25
-last on layer 5. We write one subgroup per layer. The largest level-2 record is 208,744 bytes
+subgroup per type on polygon and line layers, in rising type order except layer 7 (lakes
+0x15, then bays 0x14) and 0x25 last on layer 5; no subgroup there holds two types. Layer 3
+has two or more types in 27,032 level-1 and 7,984 level-2 records of the 2017 European card
+and layer 7 in 1,041 and 1,228, always in that order. `clarion_bg.typed_group` writes this
+when the format has `bg_by_type`, and rebuilds every one-kind group of layers 0 to 11 on the
+2014, 2016 and 2017 European cards from its shapes (9,801,592 groups, 52 tiles a card).
+Three cases are measured and not written: layers 8 and 9 hold one type as polygons and
+lines, polygons first on QY8 and lines first on QY7 (82,021 groups); layer 11 puts 0xcb
+after 0x07 and before 0x09 and 0x0a, with 0xca last (920 groups); and the point layer 25 is
+one subgroup with its types mixed in both databases. The largest level-2 record is 208,744 bytes
 plain (QY7 `B48R068R` parcel `a4af cf22`) and 144,936 on QY8 (`B48R060R` parcel `a62f d022`).
 
 Polygons repeat the first vertex last. Long straight edges are walked in +/-127 steps. A
