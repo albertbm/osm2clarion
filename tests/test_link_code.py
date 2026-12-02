@@ -78,6 +78,23 @@ class LinkCode(unittest.TestCase):
         ways = self.divided(); ways[1]['name'] = 'Sæbraut'
         self.assertFalse(rd_build.inside_links(ways, kind), 'two roads, not one')
 
+    def test_a_marked_link_cut_by_a_parcel_line_keeps_the_mark_on_both_pieces(self):
+        A, B, C, D = (25.0, 60.0), (25.0003, 60.0), (25.0006, 60.0), (25.0012, 60.0)
+        way = dict(id=1, nodes=[list(A), list(B), list(C), list(D)])
+        cut = (25.0004, 60.0)                       # where a parcel line crosses the link from B to C
+        rd_build.INSIDE = frozenset({frozenset((B, C))})
+        try:
+            self.assertTrue(rd_build.inside_piece(B, C, way))
+            self.assertTrue(rd_build.inside_piece(B, cut, way))
+            self.assertTrue(rd_build.inside_piece(cut, C, way))
+            self.assertFalse(rd_build.inside_piece(A, B, way), 'the link before it')
+            self.assertFalse(rd_build.inside_piece(C, (25.0009, 60.0), way), 'a piece of the link after it')
+            self.assertFalse(rd_build.inside_piece(B, cut, dict(id=2, nodes=[list(A), list(D)])), 'a way with no marked link')
+            loop = dict(id=3, nodes=[list(B), [25.0003, 60.001], [25.0006, 60.001], list(C)])
+            self.assertFalse(rd_build.inside_piece(B, (25.0003, 60.001), loop), 'another way that meets both ends')
+        finally:
+            rd_build.INSIDE = frozenset()
+
     def test_a_shape_ends_where_the_junction_mark_changes(self):
         def l(a, b, inside): return (a, b, 60.0, 1, None, 'tertiary', None, None, [], 0, 0, None, inside)
         A, B, C, D = (10, 10), (20, 10), (30, 10), (40, 10)

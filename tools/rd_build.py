@@ -326,7 +326,7 @@ def build_graphs(ways, cell, level=1, chain=True, force=frozenset(), only=None):
                 P['links'].append((piece[0][0], piece[-1][0], max(1.0, length(piece)), wy['id'], wy.get('name'),
                                    wy['hw'], wy.get('ref'), wy.get('maxspeed'), [k for k, _ in piece[1:-1]], rid,
                                    wy.get('dir', 0), wy.get('junction'),
-                                   frozenset((tuple(piece[0][1]), tuple(piece[-1][1]))) in INSIDE))
+                                   inside_piece(tuple(piece[0][1]), tuple(piece[-1][1]), wy)))
         if chain: P['links'] = chain_links(P['links'])
         P['links'] = layer_order(P['links'], level)
     for pc, P in parcels.items():
@@ -607,6 +607,29 @@ def turn_to_level1(l2_parcels, parcels, upper, against):
             if k and (l[9] != was or L[k - 1][1] != l[0]): cid += 1
             was = l[9]; L[k] = l[:9] + (cid,) + l[10:]
     return turned, mixed, turns
+
+_RUNS = (None, None, {})   # INSIDE as last seen, its end points, {id of a way: (the way, its points, marked runs)}
+
+def inside_piece(a, b, wy):
+    """Whether the link from a to b on way wy takes the junction mark: it is a stretch of
+    INSIDE, or a piece a parcel line cut out of one. A level-1 line can cut a link that
+    level 2 has whole, and a level-2 link has the mark of every level-1 link under it."""
+    global _RUNS
+    if _RUNS[0] is not INSIDE: _RUNS = (INSIDE, frozenset(p for pair in INSIDE for p in pair), {})
+    _, ends, runs = _RUNS
+    hit = runs.get(id(wy))
+    if hit is None or hit[0] is not wy:
+        pts = [tuple(p) for p in wy['nodes']]
+        at = [i for i, p in enumerate(pts) if p in ends]
+        # a longer way round between the two points is another road
+        found = [(i, j) for n, i in enumerate(at) for j in at[n + 1:] if frozenset((pts[i], pts[j])) in INSIDE
+                 and sum(dist(u, v) for u, v in zip(pts[i:j], pts[i + 1:j + 1])) < INSIDE_METRES + 3]   # ends may have moved off a parcel line
+        if not found: return False
+        hit = runs[id(wy)] = (wy, pts, found)
+    _, pts, found = hit
+    def on(p, i, j):
+        return any(p == pts[k] or k < j and dist(pts[k], p) + dist(p, pts[k + 1]) - dist(pts[k], pts[k + 1]) < 0.05 for k in range(i, j + 1))
+    return any(on(a, i, j) and on(b, i, j) for i, j in found)
 
 def is_slip(l):
     """The link's way is one of SLIP_WAYS: the factory's link code 3."""
