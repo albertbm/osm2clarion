@@ -1000,10 +1000,10 @@ LANE_THROUGH_MAX = 45   # our choice: and a through lane only if it turns no fur
 LANE_ON_MAX = 45        # parcel units, about 50 m: how far past the node a lane's turn may lie (99% of factory junction links are shorter)
 LANE_FORK_MAX = 60      # degrees: the unit takes arms within this of ahead as a fork, and so do 3,360 of 3,367 factory motorway entries
 
-def lane_exit(value, turns):
+def lane_exit(value, turns, ahead=None):
     """Which exit a turn:lanes value points down, as an index into turns (degrees, left
-    positive), or None. `none` and a blank field take the straightest exit."""
-    ahead = min(range(len(turns)), key=lambda i: abs(turns[i]))
+    positive), or None. `none` and a blank field take the exit ahead, the straightest unless given."""
+    if ahead is None: ahead = min(range(len(turns)), key=lambda i: abs(turns[i]))
     if value in ('', 'none'): return ahead
     want = LANE_TURNS.get(value)
     if want is None: return None
@@ -1039,7 +1039,9 @@ def find_lanes(L, nodes, idx, groups, geo, lanes, kx=1.0):
     ahead, as the factory writes it on a link it does not mark as inside the junction. At
     a fork, two or three arms within LANE_FORK_MAX of ahead, a left or right lane takes the
     outer arm on its side however little it turns, and on a motorway every arm needs a lane:
-    the unit shows lanes only there and only when the entry lists each arm. An exit no lane
+    the unit shows lanes only there and only when the entry lists each arm. Where a motorway
+    carriageway forks into one carriageway and slips, the carriageway is the arm ahead even
+    when a slip leaves straighter. An exit no lane
     points down is left out, and the entry too when a lane is left with no
     exit, since the factory's masks cover every lane, or when one exit takes them all and
     the format has no such entry. Returns [dict(in_occ=(chain,
@@ -1090,10 +1092,15 @@ def find_lanes(L, nodes, idx, groups, geo, lanes, kx=1.0):
             turns = [o[0] for o in outs]; masks = [0] * len(outs); covered = 0
             ahead = min(range(len(turns)), key=lambda i: abs(turns[i]))
             fork = len(outs) < 4 and all(abs(t) <= LANE_FORK_MAX for t in turns)
+            motorway = fa_encode.CLASSES.get(l[5], fa_encode.DEFAULT)[0][1] < 3
+            if fork and motorway and not is_slip(l):
+                # the unit takes the carriageway as the way on and a slip as the arm, whatever their angles (Navi.exe 0x5ed5bc)
+                on = [i for i, o in enumerate(outs) if not is_slip(L[o[1]])]
+                if len(on) == 1: ahead = on[0]
             picks = []; sided = set()   # (lane, value, exit), and the exits a left or right value took
             for n, f in enumerate(fields):
                 for v in map(str.strip, f.split(';')):
-                    i = lane_exit(v, turns); want = LANE_TURNS.get(v)
+                    i = lane_exit(v, turns, ahead); want = LANE_TURNS.get(v)
                     if want and i is None and fork and abs(want) < 180:
                         # a slip leaves a fork at a few degrees: the arm on that side, unless it is the one ahead
                         i = 0 if want > 0 else len(outs) - 1
@@ -1106,7 +1113,7 @@ def find_lanes(L, nodes, idx, groups, geo, lanes, kx=1.0):
                 if v in ('', 'none', 'through') and fork and len(outs) == 2 and len(sided) == 1: i = 1 - min(sided)
                 if i is not None: masks[i] |= 0x8000 >> n; covered |= 0x8000 >> n
             if covered != 0xffff << 16 - len(fields) & 0xffff: find_lanes.dropped['a lane with no exit'] += 1; continue
-            if fork and not all(masks) and fa_encode.CLASSES.get(l[5], fa_encode.DEFAULT)[0][1] < 3:
+            if fork and not all(masks) and motorway:
                 find_lanes.dropped['a motorway fork arm with no lane'] += 1; continue
             ia, na = pos[k]
             exits = [dict(occ=(pos[kk][0], pos[kk][1] if away else pos[kk][1] + 1), side=1 if away else 2, mask=m)

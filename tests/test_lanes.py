@@ -188,6 +188,20 @@ class TestFork(unittest.TestCase):
     def test_a_side_lane_does_not_take_the_arm_ahead(self):
         self.assertEqual(self.find('through|right', (7, -5)), [])
 
+    def test_the_carriageway_is_ahead_where_the_slip_leaves_straighter(self):
+        # way 11 bends left by more than the slip, way 12, turns right
+        rd_build.SLIP_WAYS = frozenset({12})
+        try:
+            for value in ('through|through|slight_right', 'none|none|slight_right', '||slight_right'):
+                self.assertEqual(self.find(value, (5, -2)), [[0xc000, 0x2000]], value)
+            self.assertEqual(self.find('through|through;slight_right|slight_right', (13, -2)), [[0xc000, 0x6000]])
+            self.assertEqual(self.find('slight_left|through', (5, -2)), [], 'no arm to the left of the carriageway')
+            self.assertEqual(self.find('through|slight_right', (5, -2), hw='trunk'), [], 'below motorway class the straighter arm is ahead')
+            rd_build.SLIP_WAYS = frozenset({10, 12})
+            self.assertEqual(self.find('through|slight_right', (5, -2)), [], 'a slip that forks has no carriageway to go on')
+        finally:
+            rd_build.SLIP_WAYS = frozenset()
+
     def test_a_motorway_fork_lists_every_arm(self):
         before = rd_build.find_lanes.dropped['a motorway fork arm with no lane']
         self.assertEqual(self.find('slight_left|slight_right', (20, 0, -20)), [])
