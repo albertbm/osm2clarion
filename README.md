@@ -119,6 +119,7 @@ uv run build.py --profile NAME --base BASE-CARD.img --out OUT.img [options]
 | `--write GROUPS` | Iceland: what the cards step writes onto the card, overriding the profile's `[build] write` |
 | `--map-from CARD` | Iceland: copy the map of a finished card with the same DATA VERSION onto this unit's base |
 | `--restamp-from CARD` | Iceland: the same for a card with another DATA VERSION; every stamp is rewritten |
+| `--units A,B,C` | Iceland: one card per unit in one command; the first in full, the rest restamped from it (below) |
 | `--addr-area NAME` | Finland: write street search for this smaller area only, inside the roads of `--area` |
 | `--addresses CSV` | Finland: the register CSV, instead of the profile's `[data] addresses` |
 
@@ -161,6 +162,21 @@ uv run build.py --profile iceland --base IS-000-ZE0-base.img \
     --out cards/builds/IS-001-ZE0-iceland.img --work work/ZE0 \
     --restamp-from cards/builds/IS-001-ZE1-iceland.img
 ```
+
+`--units` runs that chain for you. The first unit is built in full, from `--base` or its
+`[units.NAME] base` in the local file; every later unit is restamped from that card on its own
+`[units.NAME] base`. `--out` takes `{unit}` (or any name with the unit between hyphens), so the
+cards share their number and slug:
+
+```
+uv run build.py --profile iceland --local local/iceland.toml --base IS-000-ZE1-base.img \
+    --units ZE1,ZE0,ME0 --out cards/builds/IS-001-{unit}-iceland.img --work work
+```
+
+`--work` is then the parent of one directory per card (default `build/` and each card's name).
+Each card is a separate `build.py` run with its own check and manifest, and the run stops at the
+first failure. `--map-from`, `--restamp-from`, `--from`, `--only`, `--stage`, `--prev` and `--list`
+are for one card and are refused with `--units`.
 
 `--restamp-from` rewrites the DATA VERSION, so it serves a unit on another database (ZE1 to
 ZE0). `--map-from` copies the files as they are and refuses a source with another version

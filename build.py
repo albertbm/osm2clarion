@@ -5,6 +5,7 @@
     ./build.py --profile NAME --base CARD --out OUT.img [--work DIR] [--osm PBF] [--area NAME,...]
                [--addr-area NAME] [--addresses CSV] [--local FILE] [--what TEXT] [--prev IMG] [--stage DIR]
                [--write GROUPS] [--map-from CARD | --restamp-from CARD] [--only STEP | --from STEP] [--list]
+    ./build.py --profile NAME --units ZE1,ZE0,ME0 --out OUT-{unit}-SLUG.img [--base CARD] [--work DIR] [...]
 
 Everything specific to a region, a unit or a data source is in profiles/NAME.toml. [build] mode
 picks the chain:
@@ -31,6 +32,14 @@ picks the chain:
 The card is written as OUT.partial (in generate mode with its manifest as MANIFEST.partial),
 and renamed, with the cards log row, only once the check step passes. A run that starts the card again
 removes a .partial left by an earlier run and says so; a finished OUT is never overwritten.
+
+--units builds one card per unit with one command (Iceland). The first unit is built in full, from
+--base or its [units.NAME] base in the local file; each later unit is restamped from that card
+(--restamp-from) on its own [units.NAME] base. OUT holds {unit}, or the unit's name in the file name
+(IS-139-ZE1-x.img) is replaced, so each card keeps the number and the slug. --work is then the parent
+of one work dir per card (default build/<name of each OUT>). Each card runs as its own build.py, checks
+included, and the run stops at the first one that fails; rerun with the finished units dropped from the list.
+--map-from, --restamp-from, --from, --only, --stage, --prev and --list belong to one card and are refused.
 
 --work holds everything generated (default build/<name of OUT>). The profile's `local` file, or
 --local, is merged over the profile table by table; it holds paths and values that belong to one
@@ -661,13 +670,106 @@ def build_mode(P):
     return mode
 
 
+def load_local(P, path):
+    """The local TOML as a table: --local, else the profile's `local`; {} when that file is missing."""
+    lp = path or P.build.get('local')
+    if not lp:
+        return {}
+    lp = expand(lp)
+    lp = lp if os.path.isabs(lp) else os.path.join(os.path.dirname(os.path.dirname(P.path)), lp)
+    if os.path.exists(lp):
+        import tomllib
+        with open(lp, 'rb') as f:
+            return tomllib.load(f)
+    if path:
+        raise SystemExit('no such local file: %s' % lp)
+    return {}
+
+
+FLAGS = ('--base', '--out', '--work', '--osm', '--addresses', '--addr-area', '--area', '--local', '--what', '--prev',
+         '--stage', '--write', '--map-from', '--restamp-from', '--from', '--only', '--units')
+PER_CARD = ('map-from', 'restamp-from', 'from', 'only', 'stage', 'prev')
+
+
+def unit_plan(P, args, units):
+    """(unit, base, out, work, extra arguments) for each unit of --units, or a SystemExit before anything runs."""
+    raw = merge(P.raw, load_local(P, args.get('local')))
+    known = raw.get('card_naming', {}).get('units', [])
+    if not known:
+        raise SystemExit('profile %s has no [card_naming] units, so --units has nothing to name' % P.name)
+    bad = [u for u in units if u not in known]
+    if bad or len(set(units)) != len(units) or not units:
+        raise SystemExit('--units takes distinct names from %s, got %s' % (','.join(known), ','.join(units) or 'none'))
+    out = os.path.abspath(expand(args['out']))
+    stem, ext = os.path.splitext(os.path.basename(out))
+    if '{unit}' in stem:
+        names = {u: stem.replace('{unit}', u) for u in units}
+    else:
+        found = re.findall(r'(?<=-)(%s)(?=-)' % '|'.join(known), stem)
+        if len(found) != 1:
+            raise SystemExit('--out needs {unit}, or one unit name between hyphens, for --units: %s' % stem)
+        names = {u: re.sub(r'(?<=-)%s(?=-)' % found[0], u, stem) for u in units}
+    plan = []
+    for i, u in enumerate(units):
+        base = (args.get('base') if i == 0 else None) or raw.get('units', {}).get(u, {}).get('base')
+        if not base:
+            raise SystemExit('no base card for %s: set [units.%s] base in the local file%s' % (
+                u, u, ' or pass --base' if i == 0 else ''))
+        base = os.path.abspath(expand(base))
+        if not os.path.isfile(base):
+            raise SystemExit('base card for %s is not a file: %s' % (u, base))
+        card = os.path.join(os.path.dirname(out), names[u] + ext)
+        if os.path.exists(card) or os.path.exists(card + '.partial'):
+            raise SystemExit('%s already exists; pick the next number' % card)
+        work = os.path.abspath(expand(args['work'])) if args.get('work') else os.path.abspath('build')
+        plan.append((u, base, card, os.path.join(work, names[u])))
+    return plan
+
+
+def build_units(profile, argv, args):
+    """One build.py per unit: the first in full, the rest restamped from it."""
+    P = clarion_profile.load(profile) if profile else clarion_profile.default()
+    clash = [k for k in PER_CARD if k in args]
+    if clash or '--list' in argv or argv or 'out' not in args:
+        raise SystemExit(('--units cannot take --%s\n\n' % ', --'.join(clash) if clash else '') + __doc__)
+    units = [u for u in args['units'].split(',') if u]
+    plan = unit_plan(P, args, units)
+    keep = [(f, args[f[2:]]) for f in ('--osm', '--addresses', '--addr-area', '--area', '--local', '--what', '--write')
+            if f[2:] in args]
+    first = plan[0][2]
+    for u, base, card, work in plan:
+        cmd = [sys.executable, os.path.join(HERE, 'build.py'), *(['--profile', profile] if profile else []),
+               '--base', base, '--out', card, '--work', work]
+        for f, v in keep:
+            cmd += [f, v]
+        if card != first:
+            cmd += ['--restamp-from', first]
+        print('\n######## %s' % u, flush=True)
+        print('+', ' '.join(shlex.quote(c) for c in cmd), flush=True)
+        r = subprocess.run(cmd)
+        if r.returncode:
+            raise SystemExit('unit %s failed (exit %d); nothing after it was built' % (u, r.returncode))
+    print('\nall units done: %s' % ', '.join(c for _, _, c, _ in plan))
+
+
 def main():
+    import cli_help; cli_help.help_exit(__doc__)
     argv = sys.argv[1:]
+    profile = argv[argv.index('--profile') + 1] if '--profile' in argv else None
+    if '--units' in argv:
+        rest = list(argv)
+        if profile:
+            i = rest.index('--profile'); del rest[i:i + 2]
+        args = {}
+        for flag in FLAGS:
+            if flag in rest:
+                i = rest.index(flag)
+                args[flag[2:]] = rest[i + 1]
+                del rest[i:i + 2]
+        return build_units(profile, rest, args)
     P = clarion_profile.take_arg(argv)
     args = {}
-    flags = ('--base', '--out', '--work', '--osm', '--addresses', '--addr-area', '--area', '--local', '--what', '--prev', '--stage',
-             '--write', '--map-from', '--restamp-from', '--from', '--only')
-    for flag in flags:
+    for flag in FLAGS[:-1]:
         if flag in argv:
             i = argv.index(flag)
             args[flag[2:]] = argv[i + 1]
@@ -693,17 +795,7 @@ def main():
                           args.get('addresses') and os.path.abspath(expand(args['addresses'])),
                           args.get('addr-area'))
     else:
-        local = {}
-        lp = args.get('local') or P.build.get('local')
-        if lp:
-            lp = expand(lp)
-            lp = lp if os.path.isabs(lp) else os.path.join(os.path.dirname(os.path.dirname(P.path)), lp)
-            if os.path.exists(lp):
-                import tomllib
-                with open(lp, 'rb') as f:
-                    local = tomllib.load(f)
-            elif args.get('local'):
-                raise SystemExit('no such local file: %s' % lp)
+        local = load_local(P, args.get('local'))
         plan, before = generate_steps(P, prof, base, out, work, args.get('area'), args.get('osm'), local, args)
     names = [n for n, _ in plan]    # --map-from and --restamp-from run a shorter chain
     if 'only' in args:
