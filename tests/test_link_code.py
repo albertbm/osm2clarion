@@ -64,6 +64,8 @@ class LinkCode(unittest.TestCase):
             self.assertEqual(rd_build.link_code(link('loop:motorway_link', 1)), 0x6000)
         finally:
             rd_build.SLIP_WAYS = frozenset()
+        self.assertEqual(rd_build.link_code(link('motorway', 1)), 0x1000, 'the factory has no class-1 link of code 0')
+        self.assertEqual(rd_build.link_code(link('trunk', 1)), 0)
         self.assertEqual(self.words(clarion_format.X08_02, slip=0x2000)[3], 0x2000)
         self.assertEqual(self.words(clarion_format.X08_03, slip=0x6000)[3], 0x6004)
 

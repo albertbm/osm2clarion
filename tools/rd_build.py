@@ -671,9 +671,12 @@ def is_inside(l):
     return len(l) > 12 and l[12]
 
 RAMP_CODES = {'connector': 0x2000, 'loop': 0x6000}
+CARRIAGEWAY = 0x1000    # every factory class-1 link that is no ramp has code 1: 2,355 of 2,355 on QY7 B58R050R, 59,552 of 59,552 on QY8 B48R060R
 
 def ramp_code(l):
-    """The link code of a ramp: 2 on a connector, 6 on a loop, the format's slip code on any other slip."""
+    """The link code of a ramp: 2 on a connector, 6 on a loop, the format's slip code on any other
+    slip. A motorway carriageway has 1."""
+    if l[5] == 'motorway': return CARRIAGEWAY
     return RAMP_CODES.get(l[5].partition(':')[0], FMT.slip_code if is_slip(l) else 0)
 
 def link_code(l):

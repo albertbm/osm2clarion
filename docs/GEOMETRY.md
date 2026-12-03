@@ -484,7 +484,9 @@ holds a rule for each unless noted.
   UK sample and 88.2% of a Finnish QY7 one. A slip is class 6 or 7, never its road's class, and
   codes 2 and 6 go on the `motorway_link` ways that touch motorways only (ROAD-CLASSES.md).
   Code 1 is one carriageway of a divided road, one-way on all 2,608 class 1-2 links that have
-  it on QY7 B58R050R; classes 1 and 2 never have code 0 there or on QY8 B48R060R (0 of 61,696).
+  it on QY7 B58R050R; classes 1 and 2 never have code 0 there or on QY8 B48R060R (0 of 80,634).
+  The writer sets it on every `motorway` way. On classes 3 to 7 it marks the divided roads
+  only (3,231 of 30,635 class-3 links in Finland) and the writer leaves those at 0.
 - Junction field. Bits 11-9 of shape word 3 and of graph w4 say what a link is inside a
   junction: 0 on 98.3% of links, 1 on a link inside a junction (1.1% on QY8 B48R060R, median
   18 units, 97% under 60), 2 on a turning link (0.6%, three in four one-way), 3 rare. Shape and
