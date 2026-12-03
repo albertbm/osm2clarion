@@ -76,6 +76,8 @@ DEFAULT = ((5, 8), 7, 7)
 # A ramp's class is not its road's: factory code 3 is on classes 6-9 only (0 of 49,962 class 0-2 links), class 6
 # where level 4 carries the slip and 7 where not; codes 2 and 6 are class 2. rd_build names the kind: 'slip:trunk_link'.
 RAMPS = {'slip6': ((6, 6), 6, 6), 'slip': ((6, 7), 7, 7), 'connector': ((7, 2), 2, 3), 'loop': ((7, 2), 2, 3)}
+# A ring's class is its level's, not its road's: 6 on level 4, 7 on level 2 only, 9 on level 1 only (82,244 of 82,244 factory rings have one class).
+RAMPS.update(ring6=((6, 6), 6, 6), ring7=((6, 7), 7, 7), ring9=((4, 9), 7, 7))
 
 def highway(kind):
     """The highway value of a road kind, without the ramp kind in front."""
@@ -185,6 +187,7 @@ OFF5 = frozenset()     # pick_level5 sets it: ways of a level-5 route left on le
 # is one piece but for a few islands: 36,320 of 36,432 nodes on QY7, 82,360 of 82,538 on QY8.
 LEVEL5_PART = 0.05     # a separate part stays on level 5 from this share of its km
 OFF4 = frozenset()     # pick_level5 sets it: numbered ways left off the coarse levels
+RING_LEVELS = {}       # rd_build.ring_kinds sets it: {way id: levels} of the ways of a ring whose ways disagreed
 # A numbered secondary road (class 5) is a level-2 road: on the factory tiles 0.1 to 2.2% of
 # class-5 link ends have a level above in Finland and Britain, 10 and 24% on two Norwegian
 # tiles, where class 3 has 91% and up. A profile lifts them all, or names the routes that go up.
@@ -201,6 +204,7 @@ def coarse_levels(hw, ref=None, junction=None, wid=None):
     main street with no number, stays off, and so does class 5 unless the profile lifts it. An unnumbered motorway, trunk or primary way goes
     in where it joins numbered roads (PIECES); ferries go in as the factory's do."""
     if hw.startswith('loop:'): return ()    # factory code 6 has no upper link: 11,408 of 11,411
+    if wid in RING_LEVELS: return RING_LEVELS[wid]
     hw = highway(hw)                        # a ramp goes up with the roads it joins, whatever its own class
     cls = CLASSES.get(hw, DEFAULT)[1]
     if cls not in NUMBERED and cls != 10 or wid in OFF4: return ()

@@ -2,7 +2,7 @@
 """The link code of a one-way slip road: shape word 3's top nibble, 3 on both formats."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools'))
-import clarion_format, fa_encode, rd_build
+import clarion_format, fa_encode, rd_build, rd_encode
 
 
 def link(hw, d, junction=None):
@@ -76,6 +76,50 @@ class LinkCode(unittest.TestCase):
             self.assertFalse(rd_build.is_slip(link('primary_link', 1)))
         finally:
             rd_build.SLIP_WAYS = frozenset()
+
+    def ring_ways(self, ring=('tertiary',) * 3, arms=('tertiary', 'tertiary', 'residential'), refs=(None,) * 3):
+        """A ring of three ways through A, B and C with a road coming in at each."""
+        A, B, C = (0.0, 64.0), (0.001, 64.0), (0.0005, 64.001)
+        def way(i, hw, pts, ref=None, junction=None): return dict(id=i, hw=hw, dir=1, ref=ref, junction=junction, nodes=[list(p) for p in pts])
+        return ([way(1 + n, hw, pts, refs[n], 'roundabout') for n, (hw, pts) in enumerate(zip(ring, ((A, B), (B, C), (C, A))))]
+                + [way(10 + n, hw, (p, (p[0], p[1] - 0.01 * (n + 1)))) for n, (hw, p) in enumerate(zip(arms, (A, B, C))) if hw])
+
+    def test_ring_kinds(self):
+        l2 = {'trunk', 'primary', 'tertiary'}
+        def kinds(**kw): return set(rd_build.ring_kinds(self.ring_ways(**kw), l2).values())
+        fa_encode.PIECES = {}
+        try:
+            self.assertEqual(kinds(), {'ring7'}, 'a level-2 ring')
+            self.assertEqual(kinds(ring=('residential',) * 3, arms=('residential',) * 3), {'ring9'}, 'a level-1 ring')
+            self.assertEqual(kinds(ring=('residential',) * 3), {'ring7'}, 'level-2 roads at two nodes lift it')
+            self.assertEqual(kinds(ring=('residential',) * 3, arms=('tertiary', 'residential', None)), {'ring9'}, 'one is a dead end')
+            self.assertEqual(kinds(ring=('primary',) * 3), {'ring7'}, 'level 4 leaves it out')
+            fa_encode.PIECES = {1: (4,), 2: (4,), 3: (4,)}
+            self.assertEqual(kinds(ring=('primary',) * 3), {'ring6'}, 'level 4 has it')
+            self.assertFalse(fa_encode.RING_LEVELS)
+            # two ways of the ring are on level 4 and one is not: the roads that come in decide
+            fa_encode.PIECES = {1: (4,), 2: (5, 4), 10: (5, 4), 11: (4,)}
+            ways = self.ring_ways(ring=('primary',) * 3, arms=('primary', 'primary', 'tertiary'))
+            self.assertEqual(set(rd_build.ring_kinds(ways, l2).values()), {'ring6'})
+            self.assertEqual(fa_encode.RING_LEVELS, {1: (4,), 2: (4,), 3: (4,)}, 'level 5 comes in at one node only')
+            self.assertEqual(fa_encode.coarse_levels('ring6:primary', None, 'roundabout', 3), (4,))
+            fa_encode.RING_LEVELS.clear()
+            fa_encode.PIECES = {1: (4,), 10: (4,)}
+            ways = self.ring_ways(ring=('primary',) * 3, arms=('primary', 'tertiary', 'tertiary'))
+            self.assertEqual(set(rd_build.ring_kinds(ways, l2).values()), {'ring7'}, 'level 4 ends at the ring')
+            self.assertEqual(fa_encode.RING_LEVELS, {1: (), 2: (), 3: ()})
+        finally:
+            fa_encode.PIECES = None; fa_encode.RING_LEVELS.clear()
+
+    def test_a_ring_has_its_levels_class(self):
+        # factory rings are class 6, 7 or 9 at level 1 and 6 or 7 at level 2, whatever road runs in
+        for kind, want in (('ring6', (6, 6)), ('ring7', (7, 7)), ('ring9', (9, None))):
+            for hw in ('trunk', 'primary', 'secondary_unnumbered', 'residential'):
+                self.assertEqual(fa_encode.layer_class(kind + ':' + hw, 1)[1], want[0])
+                if want[1]: self.assertEqual(fa_encode.layer_class(kind + ':' + hw, 2), (6, want[1]))
+        self.assertEqual(fa_encode.layer_class('ring9:residential', 1)[0], 4, 'drawn in the layer of class 9')
+        self.assertEqual(rd_build.link_code(link('ring6:trunk', 1, 'roundabout')), 0x7000)
+        self.assertEqual(rd_encode.speed_of('ring7:tertiary', None, 'km/h'), rd_encode.speed_of('tertiary', None, 'km/h'))
 
     def test_a_shape_ends_where_two_links_do_not_meet(self):
         # a shape stores each link's end point only, so a link drawn after a gap would start at the wrong node

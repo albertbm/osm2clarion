@@ -88,6 +88,39 @@ Finland), 9,328 of 9,588 (QY7 Germany) and 9,327 of 9,552 (QY8 Germany). Code 6 
 link (202 of 202, 11,206 of 11,209). A short or two-way `trunk_link` and the like keeps its
 road's class with code 0.
 
+A roundabout does not keep its road's class either. The factory has link code 7 on classes 6, 7
+and 9: 0 of 4,485 ring links on QY7 B58R050R and 0 of 148,880 on QY8 B40R060R are class 3, 4, 5
+or 8. `rd_build.ring_kinds` gives every ring one kind, from the levels that carry it:
+
+| kind | where the ring is | level-1 class | level-2 class | level-4 and 5 class |
+|---|---|---|---|---|
+| `ring6` | on level 4 | 6 | 6 | 6 |
+| `ring7` | on level 2, not on level 4 | 7 | 7 | n/a |
+| `ring9` | on level 1 only | 9 | n/a | n/a |
+
+Measured on rings joined from their code-7 links, five QY7 tiles (B58R050R, B58R058R, B60R050R,
+B58R048R, B48R060R) and four QY8 tiles of the 2017 card (B58R050R, B48R060R, B40R060R, B50R068R),
+82,244 rings off the tile edges. All the links of a ring have one class on 82,244 of 82,244. The
+class is the level's on every tile at 99.65% or better: 874 of 874 on QY7 B58R050R, 21,645 of
+21,721 on QY8 B48R060R, where 76 class-6 rings are on level 2 only. The other misses are 22
+class-2 and 5 class-12 rings in Germany and Finland on QY7. The two formats have the same rule.
+Levels 4 and 5 of the whole coarse file agree: every ring link is class 6 on QY8 (102,167 at
+level 4, 9,255 at level 5) and 84,413 of 84,555 on QY7.
+
+Which levels carry a ring follows from its roads. A ring is on level 4 where a level-4 road comes
+in at two or more of its nodes, and the same at level 2: 99.9% or better on every tile at both
+levels, so a ring is never the end of a level's road and never a gap in one. A ring with
+residential streets (class 8) on every side is class 9, level 1 only. The writer keeps the levels
+a ring had and reads the kind off them, with two additions from that count: a ring of minor ways
+goes on level 2 when level-2 roads come in at two of its nodes, and a ring whose ways disagree
+about level 4 or 5 goes on the level whole or not at all (`fa_encode.RING_LEVELS`). No factory
+ring is half on a level.
+
+Against the 2014 map the class is the factory's on 651 of 836 Finnish roundabouts that both maps
+have (77.9%; 22.2% with the road's class). Every miss is a ring the two maps put on different
+levels, mostly an OSM `tertiary` the factory has as a class-8 street (77) and an OSM `primary`
+the factory keeps off level 4 (74).
+
 A road that reaches level 2 has the same class at level 1: on the factory tile B30R070R each of the
 36,326 level-2 links steps onto a level-1 link of its own class, the level-1 shape of a link has the
 graph's class (ids pair per class), and classes 8 and 9 hold level-1-only roads. The level-2 layer is 7 for classes 1 and 2, otherwise 6; levels 3 and 4 are always layer 6.

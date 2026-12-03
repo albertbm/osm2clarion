@@ -483,6 +483,8 @@ holds a rule for each unless noted.
   one-way `*_link` on a connector of 120 m or more. That last rule matches the factory on 87.1% of a
   UK sample and 88.2% of a Finnish QY7 one. A slip is class 6 or 7, never its road's class, and
   codes 2 and 6 go on the `motorway_link` ways that touch motorways only (ROAD-CLASSES.md).
+  A ring is class 6, 7 or 9 by the levels that carry it, one class for the whole ring
+  (ROAD-CLASSES.md).
   Code 1 is one carriageway of a divided road, one-way on all 2,608 class 1-2 links that have
   it on QY7 B58R050R; classes 1 and 2 never have code 0 there or on QY8 B48R060R (0 of 80,634).
   The writer sets it on every `motorway` way. On classes 3 to 7 it marks the divided roads

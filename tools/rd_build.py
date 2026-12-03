@@ -443,6 +443,47 @@ def ramp_kinds(ways, slips):
             out[w['id']] = 'slip6' if fa_encode.coarse_levels(w['hw'], w.get('ref'), w.get('junction'), w['id']) else 'slip'
     return out
 
+def ring_kinds(ways, l2):
+    """{way id: kind} for the ways of a roundabout (fa_encode.RAMPS): 'ring6' where level 4
+    has the ring, 'ring7' where only level 2 does, 'ring9' for a level-1 ring. A factory ring
+    is on the levels its roads are on: a road of the level comes in at two or more of its
+    nodes on 99.9% of 82,244 rings, at level 2 and at level 4. That count puts a ring of
+    minor ways on level 2, and settles the ways of a ring that disagree about level 4 or 5
+    (fa_encode.RING_LEVELS). No factory ring is half on a level. l2 is the level-2 road kinds."""
+    def levels(w): return fa_encode.coarse_levels(w['hw'], w.get('ref'), w.get('junction'), w['id'])
+    rings = [w for w in ways if w.get('junction') in fa_encode.JUNCTIONS]
+    top = {}
+    def find(i):
+        while top.setdefault(i, i) != i: top[i] = top[top[i]]; i = top[i]
+        return i
+    first = {}
+    for w in rings:
+        for p in map(tuple, w['nodes']):
+            if p in first: top[find(w['id'])] = find(first[p])
+            else: first[p] = w['id']
+    arms = collections.defaultdict(set)     # ring point: the levels of the roads that meet the ring there
+    for w in ways:
+        if w.get('junction') in fa_encode.JUNCTIONS: continue
+        on = None
+        for p in map(tuple, w['nodes']):
+            if p not in first: continue
+            if on is None: on = set(levels(w)) | ({2} if w['hw'] in l2 else set())
+            arms[p] |= on
+    parts = collections.defaultdict(list)
+    for w in rings: parts[find(w['id'])].append(w)
+    out = {}
+    for part in parts.values():
+        pts = {p for w in part for p in map(tuple, w['nodes'])}
+        def joined(lv): return sum(lv in arms[p] for p in pts if p in arms) >= 2
+        had = {levels(w) for w in part}
+        coarse = next(iter(had))
+        if len(had) > 1:
+            coarse = tuple(lv for lv in (5, 4) if joined(lv))
+            for w in part: fa_encode.RING_LEVELS[w['id']] = coarse
+        kind = 'ring6' if coarse else 'ring7' if joined(2) or any(w['hw'] in l2 for w in part) else 'ring9'
+        for w in part: out[w['id']] = kind
+    return out
+
 INSIDE = frozenset()
 INSIDE_METRES = 34    # 30 parcel units; past that the factory's share of marked links falls under 2 in 3
 INSIDE_CLASS = 8      # service roads (class 9) are left out: the factory marks 2 in 3 of those
@@ -1605,11 +1646,17 @@ def main():
                       f'{len(fa_encode.PIECES)} unnumbered pieces between numbered roads')
     l2 = set(l2) | {fa_encode.UNNUMBERED[h] for h in l2 if h in fa_encode.UNNUMBERED}
     kinds = ramp_kinds(ways, SLIP_WAYS)     # after pick_level5: a slip's class says whether level 4 has it
+    fa_encode.RING_LEVELS.clear()
+    kinds.update(ring_kinds(ways, l2))      # a ring on a ramp is a ring
+    hws = {w['hw'] for w in ways}
     for w in ways:
         if w['id'] in kinds: w['hw'] = kinds[w['id']] + ':' + w['hw']
     l2 |= {k + ':' + h for h in l2 if h.endswith('_link') for k in ('slip', 'slip6', 'connector')}   # a loop is a level-1 road: 11,206 of 11,209
+    l2 |= {k + ':' + h for h in hws for k in ('ring6', 'ring7')}   # a ring's kind says whether level 2 has it
     tally = collections.Counter(kinds.values())
     report.append('ramps: %d slips on level 4, %d below it, %d connectors, %d loops' % (tally['slip6'], tally['slip'], tally['connector'], tally['loop']))
+    report.append('rings: %d ways on level 4, %d on level 2, %d on level 1; %d ways of rings whose ways disagreed about a level' % (
+        tally['ring6'], tally['ring7'], tally['ring9'], len(fa_encode.RING_LEVELS)))
     signs = {w['id']: w['dest'] for w in ways if w.get('dest')} if signs_path else None
     lanes = collections.defaultdict(list)
     if signs_path:
