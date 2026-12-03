@@ -890,14 +890,18 @@ def next_point(l, node, idx):
     if idx[l[0]] == node: return inner[0] if inner else l[1]
     return inner[-1] if inner else l[0]
 
-MAX_DEPARTURE = 100   # degrees: a ramp leaving at more than this is not an exit from that approach
+SECOND_ARM_MAX = 110   # degrees: under it the factory signs a second approach on 2 exits in 3, past 120 on 1 in 70
 
 def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0):
     """Signposts of one level-1 parcel, before the record is laid out.
 
-    A sign hangs on a ramp (any *_link way with destination tags) at the node where it leaves
-    a road that is not a ramp; the approach is the incoming road link whose heading the ramp
-    departs from by the smallest turn. Returns [dict(exit=(chain, occurrence),
+    A sign hangs on a ramp (any *_link way with destination tags) at the node where it
+    leaves. The approach is the link the ramp turns least from, among those traffic can
+    arrive on, at any angle; other links that turn SECOND_ARM_MAX or less get the sign too.
+    A one-way ramp that arrives counts only at a fork, where a second ramp leaves, and is
+    then the one approach. A ramp that runs on from one with the same sign gets no second one. On three
+    factory QY8 cards that is the factory's set of approaches on 94% of signed slip exits
+    (docs/GEOMETRY.md). Returns [dict(exit=(chain, occurrence),
     approach=(chain, occurrence), in_occ=(chain, occurrence), side, heading, bits, text)],
     where occurrence n of a chain is the start node of its link n and len(chain) its last
     node (fa_encode.shape_words). approach is the node before the junction, in_occ the
@@ -907,10 +911,15 @@ def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0):
     for k, l in enumerate(L):
         inc[idx[l[0]]].append(k); inc[idx[l[1]]].append(k)
     def roads_at(n, k): return [kk for kk in inc[n] if kk != k and not L[kk][5].endswith('_link')]
+    def one_way_ramp(kk): return L[kk][10] != 0 and L[kk][5].endswith('_link')
+    def arrives(kk, n): return L[kk][10] == 0 or idx[L[kk][1] if L[kk][10] > 0 else L[kk][0]] == n
+    def text_of(kk):
+        dest = signs.get(L[kk][3])
+        return sec4_write.sign_text(dest, upper, FMT) if dest else None
     out = []
     for k, l in enumerate(L):
-        if not l[5].endswith('_link') or not signs.get(l[3]): continue
-        text = sec4_write.sign_text(signs[l[3]], upper, FMT)
+        if not l[5].endswith('_link'): continue
+        text = text_of(k)
         if text is None: continue   # blank destination tags name nothing; skip at the source
         a, b = idx[l[0]], idx[l[1]]
         if l[10] > 0: J, fwd = a, True
@@ -920,23 +929,24 @@ def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0):
             ends = [(n, f) for n, f in ((a, True), (b, False)) if roads_at(n, k)]
             if len(ends) != 1: continue
             J, fwd = ends[0]
-        p_out = next_point(l, J, idx)
-        h_out = heading(nodes[J], p_out, kx)
-        best = None
-        for kk in roads_at(J, k):
-            la = L[kk]
-            if la[10] > 0 and idx[la[1]] != J: continue
-            if la[10] < 0 and idx[la[0]] != J: continue
-            into_fwd = idx[la[1]] == J           # travelling la in storage order ends at J
-            t = abs(turn_deg(heading(next_point(la, J, idx), nodes[J], kx), h_out))
-            if t <= MAX_DEPARTURE and (best is None or t < best[0]): best = (t, kk, into_fwd)
-        if best is None: continue
-        _, kk, into_fwd = best
-        ie, ne = pos[k]; ia, na = pos[kk]
-        out.append(dict(exit=(ie, ne if fwd else ne + 1), approach=(ia, na if into_fwd else na + 1),
-                        in_occ=(ia, na + 1 if into_fwd else na), side=1 if fwd else 2,
-                        heading=round(h_out / (math.pi / 8)) % 16,
-                        bits=sec4_write.APPROACH_FWD if into_fwd else sec4_write.APPROACH_BWD, text=text))
+        arms = [kk for kk in inc[J] if kk != k and arrives(kk, J)]
+        if not arms: continue
+        h_out = heading(nodes[J], next_point(l, J, idx), kx)
+        turn = {kk: abs(turn_deg(heading(next_point(L[kk], J, idx), nodes[J], kx), h_out)) for kk in arms}
+        arms.sort(key=turn.get)
+        ramps_in = [kk for kk in arms if one_way_ramp(kk)]
+        if arms[0] in ramps_in and text_of(arms[0]) == text: continue   # the factory repeats a ramp's sign on 1% of the nodes along it
+        fork = bool(ramps_in) and any(one_way_ramp(kk) and not arrives(kk, J) for kk in inc[J] if kk != k)
+        if not fork: arms = [kk for kk in arms if kk not in ramps_in]   # staying on the one ramp is no turn to sign
+        if not arms: continue
+        ie, ne = pos[k]
+        for kk in arms[:1] + ([] if fork else [kk for kk in arms[1:] if turn[kk] <= SECOND_ARM_MAX]):
+            into_fwd = idx[L[kk][1]] == J           # travelling the approach in storage order ends at J
+            ia, na = pos[kk]
+            out.append(dict(exit=(ie, ne if fwd else ne + 1), approach=(ia, na if into_fwd else na + 1),
+                            in_occ=(ia, na + 1 if into_fwd else na), side=1 if fwd else 2,
+                            heading=round(h_out / (math.pi / 8)) % 16,
+                            bits=sec4_write.APPROACH_FWD if into_fwd else sec4_write.APPROACH_BWD, text=text))
     return out
 
 def ring_hops(plain):

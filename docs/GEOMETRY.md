@@ -329,6 +329,35 @@ record to four bytes and lists no approach for a sign reached over one link. A r
 gets a plate on the junction view only when a letter leads it (`E75`); the factory writes
 Finnish national roads bare and first (`2=4:E75`), and so do we.
 
+The approach `rd_build.find_signposts` writes is the link the ramp turns least from, among
+the links traffic can arrive on, with no limit on the angle, and any other such link that
+turns 110 degrees or less. Measured on every one-way slip exit (link code 3) of the 2014,
+2016 and 2017 European QY8 cards, parcel-edge nodes left out, angles on the ground:
+
+- Off a road, with no ramp arriving, the straightest arm is signed on 23,972 of 25,078 signed exits (95.6%)
+  with two or more arms. 1,238 of the 87,767 signed arms on the 2014 card turn more than 100
+  degrees. A ramp's only arm is signed as often at 100 to 130 degrees (54 of 70) as at 60 to
+  100 (1,589 of 1,998).
+- A second arm is signed too on 3,293 of 4,815 two-arm exits where it turns under 110
+  degrees, on 220 of 727 at 110 to 120, and on 259 of 18,445 past 120 (2014 card). Three in
+  four such pairs carry one text. With the second arm the rule fits 80,771 of 84,238, 84,364
+  of 87,880 and 86,442 of 90,031 signed exits (95.9%, 96.0%, 96.0%); the straightest arm
+  alone fits 94.8%.
+- At a fork, one ramp in and two out, the sign comes from the ramp: 11,871 of 11,909,
+  12,479 of 12,510 and 12,971 of 13,007 signed exits.
+- Where a ramp only goes on and a side road joins, the factory signs from the side road, not
+  the ramp (10,888 of 14,110 signed exits fit the rule on the arms that are not the ramp). It
+  repeats the sign the ramp got where it started on 983 of 87,453 such nodes, and on 164 of
+  11,725 forks, so a ramp that runs on from one with the same sign gets no second one. That
+  holds only when the ramp before it is the straightest arm: OSM signs are often a bare road
+  number, and two ramps that meet a road at one node can carry the same one.
+
+All told the rule gives the factory's set of approaches on 103,530 of 110,257, 107,773 of
+114,548 and 110,639 of 117,570 signed slip exits (93.9%, 94.1%, 94.1%). The rule it
+replaces, the straightest road within 100 degrees and never a ramp, fits 79%. Over every sign
+of the cards, slip or not, 9% of approaches turn more than 100 degrees and the count thins
+out evenly to 160.
+
 Lanes hang on the in link's node record instead. Its sub-record has `0x4000` in word 12
 and, after the key, the offset E of an extended record. Two zero words sit between the
 last sub-record and the first extended record. At E come five (offset, count) pairs, of
