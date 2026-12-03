@@ -473,14 +473,18 @@ and a stock 2017 QY8 card (B50R068R, B58R060R, B68R050R and its LEV3456R.DAT). `
 holds a rule for each unless noted.
 
 - Link code. The top nibble of shape word 3 and of graph w4 is one code per link: 0 plain,
-  1 carriageway, 3 slip road, 7 roundabout ring, with 2, 5, 6, 8 and 9 seen and not named. At
+  1 carriageway, 2 motorway connector, 3 slip road, 6 loop off a motorway and back (a lay-by
+  or a service area), 7 roundabout ring, with 5, 8 and 9 seen and not named. At
   levels 1 and 2 every link of a shape carries the shape's code in the graph (3,812,205 of
   3,812,205 level-1 links, 187,373 of 187,373 at level 2) and no shape has links of two
   codes. At levels 4 and 5 the same holds (699,090 of 699,120 on QY8, 499,073 of 499,085 on
   QY7), and a level-4 link has the code of its level-2 links (24,373 of 24,373). The writer
   sets 7 from `junction=roundabout|circular`, and 3 on both formats for a `motorway_link` or a
   one-way `*_link` on a connector of 120 m or more. That last rule matches the factory on 87.1% of a
-  UK sample and 88.2% of a Finnish QY7 one; code 1 follows no rule found yet.
+  UK sample and 88.2% of a Finnish QY7 one. A slip is class 6 or 7, never its road's class, and
+  codes 2 and 6 go on the `motorway_link` ways that touch motorways only (ROAD-CLASSES.md).
+  Code 1 is one carriageway of a divided road, one-way on all 2,608 class 1-2 links that have
+  it on QY7 B58R050R; classes 1 and 2 never have code 0 there or on QY8 B48R060R (0 of 61,696).
 - Junction field. Bits 11-9 of shape word 3 and of graph w4 say what a link is inside a
   junction: 0 on 98.3% of links, 1 on a link inside a junction (1.1% on QY8 B48R060R, median
   18 units, 97% under 60), 2 on a turning link (0.6%, three in four one-way), 3 rare. Shape and

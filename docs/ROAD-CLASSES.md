@@ -70,6 +70,24 @@ Layer 7 takes classes 1-2, layer 6 takes 3-7, layer 5 class 8, layer 4 class 9, 
 | `service`, `track` | 4 | 9 | 7, never used | 7 | n/a |
 | anything else | 5 | 8 | 7 | 7 | n/a |
 
+A ramp does not keep the class in this table. The factory has link code 3, the slip road, on
+classes 6 to 9 only: 0 of 49,962 class 0-2 links carry it on QY7 B58R050R and QY8 B48R060R.
+`rd_build.ramp_kinds` sorts the `*_link` ways, and `fa_encode.RAMPS` gives each kind its class:
+
+| kind | what it is | class | code | levels |
+|---|---|---|---|---|
+| slip on level 4 | a `motorway_link`, or a one-way `*_link` on a connector of 120 m or more, that level 4 carries | 6 | 3 | as its road |
+| slip below it | the same, where level 4 leaves it out | 7 | 3 | 1 and 2 |
+| connector | a `motorway_link` whose connector touches motorways only, of more than one `ref` | 2 | 2 | as its road |
+| loop | the same with one `ref`: off the motorway and back on, a lay-by or a service area | 2 | 6 | 1 only |
+
+A factory class-6 slip is on level 4 (937 of 937 on QY7, 21,367 of 21,412 on QY8) and a class-7 slip
+never is (35,011 of 35,011). Found by shape, a one-way arm at a node where a motorway goes through
+that ends on a lower road, the factory's slips are class 6 or 7 with code 3 on 582 of 603 (QY7
+Finland), 9,328 of 9,588 (QY7 Germany) and 9,327 of 9,552 (QY8 Germany). Code 6 has no upper
+link (202 of 202, 11,206 of 11,209). A short or two-way `trunk_link` and the like keeps its
+road's class with code 0.
+
 A road that reaches level 2 has the same class at level 1: on the factory tile B30R070R each of the
 36,326 level-2 links steps onto a level-1 link of its own class, the level-1 shape of a link has the
 graph's class (ids pair per class), and classes 8 and 9 hold level-1-only roads. The level-2 layer is 7 for classes 1 and 2, otherwise 6; levels 3 and 4 are always layer 6.

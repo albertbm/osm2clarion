@@ -27,6 +27,46 @@ class LinkCode(unittest.TestCase):
                 way(6, 'primary', 1, 4, 4 + 500 * m)]
         self.assertEqual(rd_build.slip_ways(ways), {1, 2, 5})
 
+    def test_ramp_kinds(self):
+        def way(i, hw, pts, ref=None): return dict(id=i, hw=hw, dir=1, ref=ref, nodes=[[x, 64.0] for x in pts])
+        ways = [way(1, 'motorway', (0, 1, 2), '1'), way(2, 'motorway', (5, 6), '4'), way(3, 'trunk', (8, 9), '50'),
+                way(10, 'motorway_link', (1, 1.5)), way(11, 'motorway_link', (1.5, 2)),     # off road 1 and back on
+                way(12, 'motorway_link', (0, 5)),                                          # road 1 to road 4
+                way(13, 'motorway_link', (6, 8)),                                          # road 4 to the trunk road
+                way(14, 'trunk_link', (9, 9.5)), way(15, 'trunk_link', (8, 8.5))]
+        fa_encode.PIECES = {13: (4,), 14: (4,)}
+        try:
+            kinds = rd_build.ramp_kinds(ways, frozenset({10, 11, 12, 13, 14}))
+        finally:
+            fa_encode.PIECES = None
+        self.assertEqual(kinds, {10: 'loop', 11: 'loop', 12: 'connector', 13: 'slip6', 14: 'slip6'})
+        fa_encode.PIECES = {}
+        try:
+            self.assertEqual(rd_build.ramp_kinds(ways, frozenset({13}))[13], 'slip', 'level 4 leaves it out')
+        finally:
+            fa_encode.PIECES = None
+
+    def test_ramp_classes(self):
+        # the factory has code 3 on classes 6 to 9 only, and codes 2 and 6 on class 2
+        self.assertEqual(fa_encode.layer_class('slip6:motorway_link', 1), (6, 6))
+        self.assertEqual(fa_encode.layer_class('slip:trunk_link', 1), (6, 7))
+        self.assertEqual(fa_encode.layer_class('slip:trunk_link', 2), (6, 7))
+        self.assertEqual(fa_encode.layer_class('connector:motorway_link', 2), (7, 2))
+        self.assertEqual(fa_encode.layer_class('loop:motorway_link', 1), (7, 2))
+        self.assertEqual(fa_encode.coarse_levels('slip6:motorway_link'), (5, 4))
+        self.assertEqual(fa_encode.coarse_levels('loop:motorway_link'), ())
+
+    def test_ramp_codes(self):
+        rd_build.SLIP_WAYS = frozenset({1})
+        try:
+            self.assertEqual(rd_build.link_code(link('slip6:motorway_link', 1)), 0x3000)
+            self.assertEqual(rd_build.link_code(link('connector:motorway_link', 1)), 0x2000)
+            self.assertEqual(rd_build.link_code(link('loop:motorway_link', 1)), 0x6000)
+        finally:
+            rd_build.SLIP_WAYS = frozenset()
+        self.assertEqual(self.words(clarion_format.X08_02, slip=0x2000)[3], 0x2000)
+        self.assertEqual(self.words(clarion_format.X08_03, slip=0x6000)[3], 0x6004)
+
     def test_is_slip(self):
         rd_build.SLIP_WAYS = frozenset({7})
         try:

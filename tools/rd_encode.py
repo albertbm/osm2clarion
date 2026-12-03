@@ -43,7 +43,7 @@ def speed_of(hw, maxspeed=None, unit='km/h'):
     if p is not None:
         v = round(fa_encode.to_kmh(*p))
         if 1 <= v <= 200: return v
-    return SPEED_KMH.get(hw, DEFAULT_SPEED_KMH)
+    return SPEED_KMH.get(fa_encode.highway(hw), DEFAULT_SPEED_KMH)
 
 LENGTH_UNITS = (1, 2, 4, 20)        # metres per value step by multiplier code
 TIME_UNITS = (1, 2, 4, 40)          # tenths of a second per value step by multiplier code

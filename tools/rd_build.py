@@ -412,6 +412,37 @@ def slip_ways(ways):
     return frozenset(w['id'] for w in links if w['hw'] == 'motorway_link'
                      or w['dir'] != 0 and length[find(w['id'])] >= SLIP_METRES)
 
+def ramp_kinds(ways, slips):
+    """{way id: kind} for the ways whose class is not their road's (fa_encode.RAMPS). A
+    motorway_link whose connector touches motorways only is a loop back onto the one road, or
+    a connector between two. Factory Finland has code 6 on 98 of 105 such loops, and code 2 on
+    34 of 34 connectors where its map has motorways at both ends too (51 of 78 over all). Any
+    other way in `slips` is a slip, of the class level 4 gives it."""
+    links = [w for w in ways if w['hw'].endswith('_link')]
+    at = collections.defaultdict(list)
+    for w in ways:
+        for p in map(tuple, w['nodes']): at[p].append(w)
+    top = {}
+    def find(i):
+        while top.setdefault(i, i) != i: top[i] = top[top[i]]; i = top[i]
+        return i
+    for w in links:
+        for p in map(tuple, w['nodes']):
+            for v in at[p]:
+                if v['hw'].endswith('_link'): top[find(w['id'])] = find(v['id'])
+    touched = collections.defaultdict(set)
+    for w in links:
+        for p in map(tuple, w['nodes']):
+            touched[find(w['id'])].update((v['hw'], v.get('ref')) for v in at[p] if not v['hw'].endswith('_link'))
+    out = {}
+    for w in links:
+        roads = touched[find(w['id'])]
+        if w['hw'] == 'motorway_link' and roads and all(hw == 'motorway' for hw, _ in roads):
+            out[w['id']] = 'loop' if len(roads) == 1 else 'connector'
+        elif w['id'] in slips:
+            out[w['id']] = 'slip6' if fa_encode.coarse_levels(w['hw'], w.get('ref'), w.get('junction'), w['id']) else 'slip'
+    return out
+
 INSIDE = frozenset()
 INSIDE_METRES = 34    # 30 parcel units; past that the factory's share of marked links falls under 2 in 3
 INSIDE_CLASS = 8      # service roads (class 9) are left out: the factory marks 2 in 3 of those
@@ -639,10 +670,16 @@ def is_inside(l):
     """The link is one of INSIDE: the factory's mark on a link inside a junction."""
     return len(l) > 12 and l[12]
 
+RAMP_CODES = {'connector': 0x2000, 'loop': 0x6000}
+
+def ramp_code(l):
+    """The link code of a ramp: 2 on a connector, 6 on a loop, the format's slip code on any other slip."""
+    return RAMP_CODES.get(l[5].partition(':')[0], FMT.slip_code if is_slip(l) else 0)
+
 def link_code(l):
-    """The link code in graph w4 and in shape word 3: 7 on a ring, the format's slip code, else 0,
+    """The link code in graph w4 and in shape word 3: 7 on a ring, the ramp's code, else 0,
     with the junction mark beside it."""
-    code = 0x7000 if l[11] in ('roundabout', 'circular') else FMT.slip_code if is_slip(l) else 0
+    code = 0x7000 if l[11] in ('roundabout', 'circular') else ramp_code(l)
     return code | (fa_encode.INSIDE if is_inside(l) else 0)
 
 def chain_links(links):
@@ -1115,7 +1152,7 @@ def find_lanes(L, nodes, idx, groups, geo, lanes, kx=1.0):
             turns = [o[0] for o in outs]; masks = [0] * len(outs); covered = 0
             ahead = min(range(len(turns)), key=lambda i: abs(turns[i]))
             fork = len(outs) < 4 and all(abs(t) <= LANE_FORK_MAX for t in turns)
-            motorway = fa_encode.CLASSES.get(l[5], fa_encode.DEFAULT)[0][1] < 3
+            motorway = fa_encode.layer_class(l[5], 1)[1] < 3
             if fork and motorway and not is_slip(l):
                 # the unit takes the carriageway as the way on and a slip as the arm, whatever their angles (Navi.exe 0x5ed5bc)
                 on = [i for i, o in enumerate(outs) if not is_slip(L[o[1]])]
@@ -1369,7 +1406,7 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
                   for g in groups]
         dirs = [[L[k][10] for k in g] for g in groups]
         rings = [all(L[k][11] in ('roundabout', 'circular') for k in g) for g in groups]
-        slips = [all(is_slip(L[k]) for k in g) for g in groups]
+        slips = [ramp_code(L[g[0]]) if len({ramp_code(L[k]) for k in g}) == 1 else 0 for g in groups]
         insides = [all(is_inside(L[k]) for k in g) for g in groups]
         area = area_of(level, pc) if AREA_BASE is not None else None
         # a level-1 parcel is 1.875' by 1.25' in 2048 units each way
@@ -1564,6 +1601,12 @@ def main():
         report.append(f'level 5: {len(fa_encode.LEVEL5_ROUTES)} routes, {km5:.0f} of {km4:.0f} level-4 km; '
                       f'{len(fa_encode.PIECES)} unnumbered pieces between numbered roads')
     l2 = set(l2) | {fa_encode.UNNUMBERED[h] for h in l2 if h in fa_encode.UNNUMBERED}
+    kinds = ramp_kinds(ways, SLIP_WAYS)     # after pick_level5: a slip's class says whether level 4 has it
+    for w in ways:
+        if w['id'] in kinds: w['hw'] = kinds[w['id']] + ':' + w['hw']
+    l2 |= {k + ':' + h for h in l2 if h.endswith('_link') for k in ('slip', 'slip6', 'connector')}   # a loop is a level-1 road: 11,206 of 11,209
+    tally = collections.Counter(kinds.values())
+    report.append('ramps: %d slips on level 4, %d below it, %d connectors, %d loops' % (tally['slip6'], tally['slip'], tally['connector'], tally['loop']))
     signs = {w['id']: w['dest'] for w in ways if w.get('dest')} if signs_path else None
     lanes = collections.defaultdict(list)
     if signs_path:
