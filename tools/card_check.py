@@ -689,18 +689,27 @@ def check_l2_nflags(L2, fmt=None):
     return result('l2_nflags', ok, st)
 
 
+RING_CLASSES = {6, 7, 9}  # a ring's class is its level's: 6 on level 4, 7 on level 2 only, 9 on level 1 only
+RING_ODD = 0.005          # factory worst: 117 of 85,782 ring links on QY7 B48R060R are class 2 or 12
+
+
 def check_roundabouts(L1, L2, SH1, fmt=None):
     """Roundabout ring entries carry w4 & 0x7000 == 0x7000 at L1 and L2, and a section-1
     ring string's header word 3 (fa_encode.shape_words: cls, ring-flag, name, ...) is
     0x7004 on QY8 and 0x7000 on QY7. Not a clean 100%% invariant even on factory - Koln and a UK tile disagree
     on it - so this reports counts and passes if the two sides are at least mutually
-    consistent where both are present."""
+    consistent where both are present. A ring link is class 6, 7 or 9, never its road's
+    class: 0 of 4,485 on QY7 B58R050R and 0 of 148,880 on QY8 B40R060R are class 3, 4, 5 or 8."""
     st = collections.Counter()
     ring_nodes = {1: set(), 2: set()}
     for level, recs in ((1, L1), (2, L2nodes(L2))):
         for pc, a in recs.items():
             for n in a['nodes']:
                 ring = any(e['w4'] & 0x7000 == 0x7000 for e in n['entries'] if not e['cls'] & 0x8000)
+                for e in n['entries']:
+                    if not e['cls'] & 0x8000 and e['w4'] & 0x7000 == 0x7000:
+                        st['%d:ring link ends' % level] += 1
+                        st['%d:ring link ends of a road class' % level] += e['cls'] & 0xf not in RING_CLASSES
                 st['%d:nodes' % level] += 1
                 st['%d:ring nodes (w4 mask)' % level] += ring
                 if ring:
@@ -728,7 +737,9 @@ def check_roundabouts(L1, L2, SH1, fmt=None):
     total_rings = st['1:section-1 ring strings (code 7 in word 3)']
     consistent = st['1:ring strings with ring-flagged entries at both ends']
     ok = total_rings == 0 or consistent == total_rings
-    return result('roundabouts', ok, st)
+    odd = sum(st['%d:ring link ends of a road class' % lv] for lv in (1, 2))
+    ok = ok and odd <= RING_ODD * sum(st['%d:ring link ends' % lv] for lv in (1, 2))
+    return result('roundabouts', ok, st, ['ring link ends of a class other than 6, 7 and 9: %d (want %.1f%% or less)' % (odd, 100 * RING_ODD)])
 
 
 def check_shape_link_codes(L1, L2, SH1, SH2):
