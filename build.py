@@ -53,9 +53,10 @@ TOOLS = os.path.join(HERE, 'tools')
 sys.path.insert(0, TOOLS)
 import buildstamp
 import cardcopy
+import cws_sys
 import clarion_profile
 
-GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'consent', 'check']
+GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'consent', 'cws', 'check']
 AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'addr', 'inter', 'point', 'master', 'card',
               'check']
 
@@ -466,7 +467,7 @@ def make_config(P, local, cells, base, osm, work):
         card_naming=need('card_naming'),
         cards_log=need('build', 'cards_log'), poicap=need('poicap'),
         roads_poc=need('roads_poc'), addr=need('addr'), allow_leftovers=B.get('allow_leftovers', []),
-        profile=P.path)
+        cws_url=raw.get('cws_url'), cws_apn=raw.get('cws_apn'), profile=P.path)
     return cfg
 
 
@@ -571,6 +572,17 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
         stamp('me0_consent', cfg['units'][unit]['consent_cmd'], part)
         buildstamp.set_fields(mpart, consent='ran')
 
+    def cws():
+        """The server URL (and APN) from the local file, written into CWS_SYS; a unit's own value wins."""
+        u = cfg['units'][unit]
+        url, apn = u.get('cws_url', cfg.get('cws_url')), u.get('cws_apn', cfg.get('cws_apn'))
+        if url is None and apn is None:
+            print('no cws_url for %s: CWS_SYS stays as the base has it' % unit)
+            return
+        cws_sys.report(cws_sys.write_card(part, url, apn))
+        # the values stay out of the manifest; it records which fields were set
+        stamp('cws_sys', ' '.join(n for n, v in (('url', url), ('apn', apn)) if v is not None), part)
+
     def map_step():
         prep()
         run(py, tool('build_gen_lev.py'), '--config', conf, '--unit', unit, '--slug', slug, work,
@@ -652,11 +664,11 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
                 print('removed a stale file from an earlier run:', p)
 
     if args.get('map-from'):
-        return [('prep', prep), ('map', map_step), ('consent', consent), ('check', check)], clear_stale
+        return [('prep', prep), ('map', map_step), ('consent', consent), ('cws', cws), ('check', check)], clear_stale
     if args.get('restamp-from'):
-        return [('prep', prep), ('restamp', restamp_step), ('consent', consent), ('check', check)], clear_stale
+        return [('prep', prep), ('restamp', restamp_step), ('consent', consent), ('cws', cws), ('check', check)], clear_stale
     return [('prep', prep), ('cards', cards_step), ('poi', poi), ('icons', icons), ('addr', addr),
-            ('consent', consent), ('check', check)], clear_stale
+            ('consent', consent), ('cws', cws), ('check', check)], clear_stale
 
 
 def build_mode(P):
@@ -779,7 +791,7 @@ def main():
     if '--list' in argv:
         short = [k for k in ('map-from', 'restamp-from') if k in args]
         if short and mode == 'generate':
-            names = ['prep', short[0].split('-')[0], 'consent', 'check']
+            names = ['prep', short[0].split('-')[0], 'consent', 'cws', 'check']
         print('\n'.join(names))
         return
     if argv or 'base' not in args or 'out' not in args:
