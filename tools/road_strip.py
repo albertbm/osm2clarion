@@ -27,7 +27,14 @@ graph) is emptied, as lev_build.py writes it without a graph.
 The tile is read through tile_scan, never whole, and the format comes from the profile; a
 tile in another format is refused.
 
-    road_strip.py --profile NAME SRC OUT [SRC OUT ...]
+    road_strip.py --profile NAME [--cells A,B,..] SRC OUT [SRC OUT ...]
+
+road_strip.py --only-cells A,B,.. LEV3456R.DAT OUT writes the other half: the coarse parcels over
+the cells and none else, for checking them against the cells' tiles.
+
+With --cells the coarse file keeps every parcel outside those cells whole: roads, graph and
+all. Without it every parcel's roads go. A tile is always stripped whole; the caller names
+only the tiles it means to rebuild.
 """
 import os
 import re
@@ -35,6 +42,7 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import clarion_bg
 import clarion_profile
 import clarion_tile
 import lev_file
@@ -175,41 +183,90 @@ def cut_record(r: lev_file.LevRec | None) -> lev_file.LevRec | None:
     return r if plain is r['plain'] else lev_file.ZRec(plain=plain)
 
 
-def strip_lev(src, out, fmt):
-    with open(src, 'rb') as f:
-        lev = lev_file.read(f.read())
-    if lev['fmt'] is not fmt:
-        raise SystemExit('%s is %s, the profile says %s' % (src, lev['fmt'].name, fmt.name))
+def cell_squares(cells):
+    """The (y, x) south-west mesh of each cell; a cell is 8 by 8 meshes."""
+    return [tile_cell(c) for c in cells]
+
+
+def parcel_in_cells(level, D, row, col, squares, x_base):
+    """Whether parcel (row, col) of a directory overlaps one of the cells. The box holds the
+    directory's south-west mesh, its x less the format's x_base (the directory's own x is
+    stored less 1024 at levels 4 and 5 only); level 6 is never cut."""
+    if level not in (3, 4, 5):
+        return False
+    meshes = clarion_bg.LEVELS[level]['dir_meshes']
+    h, w = meshes / len(D['rows']), meshes / D['cols']
+    y0, x0 = D['box'][1] + row * h, ((D['box'][2] + x_base) & 0xffff) + col * w
+    return any(y0 < cy + 8 and cy < y0 + h and x0 < cx + 8 and cx < x0 + w for cy, cx in squares)
+
+
+def cut_lev(lev, squares=None):
+    """Strip the road records of a read LEV file in place: of every parcel, or with `squares`
+    (cell south-west meshes) only of the parcels that overlap one of those cells. Returns the
+    record counts in and kept."""
     n_in = nkept = 0
     for sec in lev['sections']:
         for L in sec['levels']:
             for D in L['dirs']:
+                two = D['pairs'] == 2 * D['cols']
                 for i, row in enumerate(D['rows']):
                     if not row:
                         continue
                     n_in += sum(r is not None for r in row)
+                    hit = [squares is None or parcel_in_cells(L['level'], D, i, k // 2 if two else k, squares, lev['fmt'].x_base)
+                           for k in range(len(row))]
                     if sec['id'] == 2:
+                        if squares is not None:
+                            row = [None if h else r for h, r in zip(hit, row)]
+                            D['rows'][i] = row if any(r is not None for r in row) else None
+                            nkept += sum(r is not None for r in row)
                         continue
-                    if D['pairs'] == 2 * D['cols']:
-                        row = [None if k % 2 == 0 else r for k, r in enumerate(row)]
+                    if two:
+                        row = [None if h and k % 2 == 0 else r for k, (h, r) in enumerate(zip(hit, row))]
                     elif L['level'] == 5:
-                        row = [cut_record(r) for r in row]
+                        row = [cut_record(r) if h else r for h, r in zip(hit, row)]
                     D['rows'][i] = row if any(r is not None for r in row) else None
                     nkept += sum(r is not None for r in row)
-            if sec['id'] == 2:
+            if sec['id'] == 2 and squares is None:
                 L['dirs'] = []
-    fields = lev['fields'].copy()
-    fields['box_rows'] = [(sid, r) for sid, r in fields['box_rows'] if sid == 1] + [(2, [])]
-    lev['fields'] = fields
+    if squares is None:
+        fields = lev['fields'].copy()
+        fields['box_rows'] = [(sid, r) for sid, r in fields['box_rows'] if sid == 1] + [(2, [])]
+        lev['fields'] = fields
+    return n_in, nkept
+
+
+def keep_lev_cells(lev, squares):
+    """Empty every parcel of levels 3 to 5 that does not overlap one of the cells, in place: the
+    area's own part of a coarse file, for the checks that hold it against the area's tiles."""
+    for sec in lev['sections']:
+        for L in sec['levels']:
+            for D in L['dirs']:
+                two = D['pairs'] == 2 * D['cols']
+                for i, row in enumerate(D['rows']):
+                    if not row or L['level'] not in (3, 4, 5):
+                        continue
+                    row = [r if parcel_in_cells(L['level'], D, i, k // 2 if two else k, squares, lev['fmt'].x_base) else None
+                           for k, r in enumerate(row)]
+                    D['rows'][i] = row if any(r is not None for r in row) else None
+
+
+def strip_lev(src, out, fmt, cells=None):
+    """The coarse file without road records, whole or only over `cells`; the rest stays as it was."""
+    with open(src, 'rb') as f:
+        lev = lev_file.read(f.read())
+    if lev['fmt'] is not fmt:
+        raise SystemExit('%s is %s, the profile says %s' % (src, lev['fmt'].name, fmt.name))
+    n_in, nkept = cut_lev(lev, cell_squares(cells) if cells is not None else None)
     b = lev_file.write(lev)
     with open(out, 'wb') as f:
         f.write(b)
     return 'LEV3456R', n_in, nkept, 0, len(b)
 
 
-def strip(src, out, fmt):
+def strip(src, out, fmt, cells=None):
     if os.path.basename(src).upper().endswith('LEV3456R.DAT'):
-        return strip_lev(src, out, fmt)
+        return strip_lev(src, out, fmt, cells)
     m = re.search(r'B[0-9A-F]{2}R[0-9A-F]{3}R', os.path.basename(src).upper())
     assert m, 'no cell name in %s' % src
     cell = m.group(0)
@@ -246,9 +303,22 @@ if __name__ == '__main__':
     import cli_help; cli_help.help_exit(__doc__)
     argv = sys.argv[1:]
     P = clarion_profile.take_arg(argv)
+    cells = None
+    if '--only-cells' in argv:
+        i = argv.index('--only-cells'); only = argv[i + 1].split(','); del argv[i:i + 2]
+        if len(argv) != 2:
+            sys.exit(__doc__)
+        with open(argv[0], 'rb') as f:
+            lev = lev_file.read(f.read())
+        keep_lev_cells(lev, cell_squares(only))
+        with open(argv[1], 'wb') as f:
+            f.write(lev_file.write(lev))
+        sys.exit()
+    if '--cells' in argv:
+        i = argv.index('--cells'); cells = argv[i + 1].split(','); del argv[i:i + 2]
     if not argv or len(argv) % 2:
         sys.exit(__doc__)
     for src, out in zip(argv[::2], argv[1::2]):
-        cell, n_in, nkept, ncountry, size = strip(src, out, P.fmt)
+        cell, n_in, nkept, ncountry, size = strip(src, out, P.fmt, cells)
         print('%s %s: %d records in, %d background and %d country records kept, %d bytes -> %s'
               % (cell, P.fmt.name, n_in, nkept, ncountry, size, out))

@@ -241,9 +241,13 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         pairs = []
         for n in sorted(os.listdir(fac)):
             if not n.endswith('.DAT') or n == 'MMAIN001.DAT': continue
-            dest = levs if n == 'LEV3456R.DAT' else tile_src.get(n[:-4], os.path.join(outmap, n))
-            pairs += [os.path.join(fac, n), dest]
-        run(tool('road_strip.py'), '--profile', prof, *pairs)
+            if n == 'LEV3456R.DAT':
+                pairs += [os.path.join(fac, n), levs]
+            elif n[:-4] in tile_src:
+                pairs += [os.path.join(fac, n), tile_src[n[:-4]]]
+            else:     # outside the area the card keeps its map, byte for byte
+                shutil.copyfile(os.path.join(fac, n), os.path.join(outmap, n))
+        run(tool('road_strip.py'), '--profile', prof, '--cells', ','.join(cells), *pairs)
 
     def roads_step():
         args = ['--keep-names'] * bool(B.get('keep_names')) + ['--upper-names'] * bool(B.get('upper_names'))
@@ -382,8 +386,12 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         print('%d written files read back as built' % len(want))
         # the roads of our own rebuilt cell and coarse file; the factory tiles are never parsed
         ours = [os.path.join(outmap, c + '.DAT') for c in cells]
-        run(tool('card_check.py'), '--tiles', *ours, '--lev', lev_out, '--roads', roads)
-        run(tool('drive_check.py'), '--tiles', *ours, '--lev', lev_out)
+        # the coarse parcels of other countries are factory's and have no level-2 tile here to be held to
+        lev_cells = j('LEV3456R.cells.DAT')
+        run(tool('road_strip.py'), '--profile', prof, '--only-cells', ','.join(cells), lev_out, lev_cells)
+        run(tool('card_check.py'), '--tiles', *ours, '--lev', lev_cells, '--roads', roads)
+        run(tool('card_check.py'), '--card', part, '--base', base, '--cells', ','.join(cells))
+        run(tool('drive_check.py'), '--tiles', *ours, '--lev', lev_cells)
         for name in sorted(addr_card()[1]):
             fn = name.split(':')[1]
             if fn.startswith('ADDRE'):

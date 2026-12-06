@@ -54,8 +54,8 @@ class TestBaseRules(unittest.TestCase):
             rows = [None] * 44
             rows[28] = [None] * 44
             rows[28][24], rows[28][28] = slot_in, slot_out     # B58R048R covers cols 24..27
-            D = dict(box=(0, 0, 0, 0), cols=44, y=32, x=65416, typ=0x81, pairs=44, rows=rows)
-            return dict(sections=[dict(id=2, levels=[dict(level=4, typ=0x81, dirs=[D])])])
+            D = dict(box=(120, 32, 904, 992), cols=44, y=32, x=65416, typ=0x81, pairs=44, rows=rows)
+            return dict(fmt=clarion_format.X08_03, sections=[dict(id=2, levels=[dict(level=4, typ=0x81, dirs=[D])])])
         import road_strip
         sq = road_strip.cell_squares(['B58R048R'])
         base = lev({'plain': b'old'}, {'plain': b'keep'})

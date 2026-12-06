@@ -42,7 +42,7 @@ today only the emptied stage dirs keep one out.
 |---|---|
 | `factory` | copies the base card's map files into `--work`, clearing those of an earlier base |
 | `osm` | turn restrictions and the area's roads from the OSM extract |
-| `strip` | `road_strip.py`: removes the roads from every tile and from the coarse file |
+| `strip` | `road_strip.py`: removes the roads from the area's tiles and from the coarse parcels over them; every other tile is copied as it is |
 | `roads` | `rd_build.py`: the area's roads into each of its cells, from one `roads.json` so roads meet at cell edges |
 | `coarse` | `lev_add_roads.py`: coarse roads, and the level-2 graph when `coarse_graph` is set |
 | `sec4` | `sec4_write.py` when `[build] sec4` is set: a section-4 record for each parcel with a direction sign or a lane list the `roads` step found (`[build] signposts`), as the factory writes them, then `sec4_check.py`; records `strip` kept stay, and without `sec4` the tile is copied as is |
@@ -51,7 +51,7 @@ today only the emptied stage dirs keep one out.
 | `point` | with `[build] point`: `extract_pois.py` reads the OSM facilities, then `addr/build_point.py` writes the country's POI search on the rebuilt tiles |
 | `master` | `make_mmain.py`: MMAIN001.DAT from the tile headers |
 | `card` | a copy of the base card with the tiles, the coarse file, MMAIN and the street, intersection and POI search files written on |
-| `check` | reads every written file back off the image, runs `card_check.py` on the rebuilt cells, the coarse file and the area's `roads.json` (never on a factory tile), `drive_check.py` on the same files, `addr_resolve.py` on the rewritten street-search file (every record must land on a point of its own road), `inter_resolve.py` on the intersection file (every crossing on a node both streets share) and `point_resolve.py` on the POI file (every place on a link of the rebuilt roads), then `card_verify.py`'s version, index and MMAIN checks; renames the card on a pass |
+| `check` | reads every written file back off the image, runs `card_check.py` on the rebuilt cells, the coarse file and the area's `roads.json` (never on a factory tile), `card_check.py --base` (the coarse selectors equal the base card's, and no tile or coarse parcel outside the cells differs from it), `drive_check.py` on the same files, `addr_resolve.py` on the rewritten street-search file (every record must land on a point of its own road), `inter_resolve.py` on the intersection file (every crossing on a node both streets share) and `point_resolve.py` on the POI file (every place on a link of the rebuilt roads), then `card_verify.py`'s version, index and MMAIN checks; renames the card on a pass |
 
 ## build_gen_lev.py
 

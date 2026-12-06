@@ -255,6 +255,74 @@ class TestRoadStrip(unittest.TestCase):
         self.assertEqual(f['box_rows'][2], (4, [(1, 0, (12, 5, 15, 30))]))
 
 
+class TestAreaStrip(unittest.TestCase):
+    """Area mode strips the coarse file over the cells and nothing else."""
+
+    @staticmethod
+    def lev():
+        def d(pairs):
+            rows = [None] * 44
+            for r in (27, 28, 31):
+                rows[r] = [{'plain': bytes([r, k])} for k in range(pairs)]
+            return dict(box=(120, 32, 904, 992), cols=44, y=32, x=65416, typ=0x91, pairs=pairs, rows=rows)
+        return dict(fmt=QY8, fields=dict(box_rows=[(1, []), (2, [(4, 0, (1, 2, 3, 4))])]), sections=[
+            dict(id=1, levels=[dict(level=4, typ=0x91, dirs=[d(88)])]),
+            dict(id=2, levels=[dict(level=4, typ=0x81, dirs=[d(44)])])])
+
+    def test_only_the_parcels_over_the_cells_lose_their_roads(self):
+        lev = self.lev()
+        n_in, kept = road_strip.cut_lev(lev, road_strip.cell_squares(['B58R048R']))
+        road, graph = lev['sections'][0]['levels'][0]['dirs'][0], lev['sections'][1]['levels'][0]['dirs'][0]
+        # B58R048R covers meshes y 88..95, x 952..959: L4 parcels rows 28..31, cols 24..27
+        self.assertIsNotNone(road['rows'][27][2 * 24])        # row 27 is outside: kept
+        self.assertEqual([r is None for r in road['rows'][28][2 * 24:2 * 28:2]], [True] * 4)
+        self.assertIsNotNone(road['rows'][28][2 * 24 + 1])    # background pair stays
+        self.assertIsNotNone(road['rows'][28][2 * 28])        # the next cell east keeps its roads
+        self.assertIsNotNone(graph['rows'][27][24])
+        self.assertIsNotNone(graph['rows'][28][28])
+        self.assertTrue(all(graph['rows'][28][c] is None for c in range(24, 28)))
+        self.assertTrue(all(graph['rows'][31][c] is None for c in range(24, 28)))
+        self.assertEqual(lev['fields']['box_rows'][1], (2, [(4, 0, (1, 2, 3, 4))]))
+        self.assertEqual((n_in, kept), (3 * 88 + 3 * 44, 3 * 88 + 3 * 44 - 8 - 8))
+
+    def test_our_graph_fills_the_emptied_slots_of_a_file_that_kept_its_own(self):
+        import lev_add_roads
+        lev = self.lev()
+        road_strip.cut_lev(lev, road_strip.cell_squares(['B58R048R']))
+        old = lev['sections'][1]['levels'][0]['dirs']
+        mine = dict(old[0], rows=[None] * 44)
+        mine['rows'][28] = [None] * 44
+        mine['rows'][28][25] = {'plain': b'ours'}
+        D, = lev_add_roads.merge_dirs(old, mine)
+        self.assertEqual(D['rows'][28][25], {'plain': b'ours'})
+        self.assertEqual(D['rows'][28][28], {'plain': bytes([28, 28])})
+        self.assertEqual(D['rows'][27][24], {'plain': bytes([27, 24])})
+        self.assertEqual(lev_add_roads.merge_dirs([], mine), [mine])
+        with self.assertRaises(SystemExit):
+            lev_add_roads.merge_dirs(old, dict(mine, y=40))
+
+    def test_only_the_cells_keeps_what_strip_leaves_out(self):
+        lev = self.lev()
+        road_strip.keep_lev_cells(lev, road_strip.cell_squares(['B58R048R']))
+        graph = lev['sections'][1]['levels'][0]['dirs'][0]
+        self.assertIsNone(graph['rows'][27])
+        self.assertEqual([r is not None for r in graph['rows'][28][22:30]], [False, False, True, True, True, True, False, False])
+
+    def test_a_level_3_directory_stores_its_x_unshifted(self):
+        sq = road_strip.cell_squares(['B58R048R'])      # meshes y 88..95, x 952..959
+        d = lambda x: dict(box=(96, 88, x, x + 8), cols=16, y=88, x=x, rows=[None] * 16)
+        self.assertTrue(road_strip.parcel_in_cells(3, d(952), 0, 15, sq, 0))
+        self.assertFalse(road_strip.parcel_in_cells(3, d(960), 0, 0, sq, 0))
+        self.assertFalse(road_strip.parcel_in_cells(3, d(944), 0, 15, sq, 0))
+
+    def test_no_cells_strips_the_whole_file(self):
+        lev = self.lev()
+        road_strip.cut_lev(lev)
+        self.assertEqual(lev['sections'][1]['levels'][0]['dirs'], [])
+        self.assertEqual(lev['fields']['box_rows'][1], (2, []))
+        self.assertTrue(all(r is None for r in lev['sections'][0]['levels'][0]['dirs'][0]['rows'][27][::2]))
+
+
 class TestQY7Roads(unittest.TestCase):
 
     NODES = [(100, 200), (300, 400), (500, 600), (700, 800)]

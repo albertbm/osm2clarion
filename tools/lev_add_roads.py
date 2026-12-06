@@ -25,6 +25,21 @@ import lev_roads
 import rd_build
 
 
+def merge_dirs(old, new):
+    """The coarse graph directory of a file that kept its other parcels' graph: ours fills the
+    slots that road_strip emptied. A file with no graph takes ours whole."""
+    if not old:
+        return [new]
+    if len(old) != 1 or any(old[0][k] != new[k] for k in ('box', 'cols', 'y', 'x', 'typ', 'pairs')):
+        raise SystemExit('the coarse graph of the file does not share the grid of ours')
+    D = old[0]
+    for i, row in enumerate(new['rows']):
+        if row is None: continue
+        mine = D['rows'][i] or [None] * len(row)
+        D['rows'][i] = [b if b is not None else a for a, b in zip(mine, row)]
+    return [D]
+
+
 def add(src, out, P, ways, l2_tiles=()):
     with open(src, 'rb') as f:
         lev = lev_file.read(f.read())
@@ -40,13 +55,15 @@ def add(src, out, P, ways, l2_tiles=()):
         dirs, gstats = lev_graph.build(ways, P, list(l2_tiles))
         # the route line is drawn from the shape of each graph link, so both come from one graph
         stats.update({k: v[:4] for k, v in lev_roads.graph_build(levels, gstats.shapes, P.country, keep=True).items()})
+        had_graph = any(L['dirs'] for L in lev_file.section(lev, 1)['levels'])
         for L in lev_file.section(lev, 1)['levels']:
-            if L['level'] in dirs: L['dirs'] = [dirs[L['level']]]
+            if L['level'] in dirs: L['dirs'] = merge_dirs(L['dirs'], dirs[L['level']])
         cells = lev_build.arcmin(*lev_build.cells_box(P.cells))
-        fields = lev['fields'].copy()
-        fields['box_rows'] = [(sid, r) for sid, r in fields['box_rows'] if sid != 2] + [
-            (2, [(5, 0, tuple(P.bounds)), (4, 0, cells)])]
-        lev['fields'] = fields
+        if not had_graph:   # a file that kept its graph keeps its boxes
+            fields = lev['fields'].copy()
+            fields['box_rows'] = [(sid, r) for sid, r in fields['box_rows'] if sid != 2] + [
+                (2, [(5, 0, tuple(P.bounds)), (4, 0, cells)])]
+            lev['fields'] = fields
         stats.update({'graph %d' % k: gstats.counts[k] for k in (4, 5)})
     b = lev_file.write(lev)
     with open(out, 'wb') as f:

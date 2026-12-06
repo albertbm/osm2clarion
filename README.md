@@ -269,8 +269,9 @@ The unit must also accept a car position west of 20 W first; see the shipment bo
 
 ### Finland (QY7, area mode)
 
-The base card keeps its own map. The roads are stripped from every tile, and the roads of one
-town, or of all Finland, are rebuilt from OSM. For a stock European Clarion QY7221NL card
+The base card keeps its own map. The roads are stripped from the area's tiles and the coarse parcels over them, and the
+roads of one town, or of all Finland, are rebuilt from OSM. Every other tile, and the coarse
+parcels outside the area, stay as the card shipped them. For a stock European Clarion QY7221NL card
 (2014 database), Geofabrik's `finland-latest.osm.pbf` and a Ryhti address CSV at
 `build/ryhti-finland.csv`, made with `tools/addr/pull_ryhti.py` (see
 [ADDRESS-IMPORT.md](docs/ADDRESS-IMPORT.md)). `profiles/finland.toml` has two areas:

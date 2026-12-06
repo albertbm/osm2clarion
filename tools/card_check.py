@@ -1639,7 +1639,7 @@ def lev_outside_cells(card, base, squares):
                 for i, (ra, rb) in enumerate(zip(da['rows'], db['rows'])):
                     ra, rb = ra or [None] * da['pairs'], rb or [None] * da['pairs']
                     for k, (x, y) in enumerate(zip(ra, rb)):
-                        if road_strip.parcel_in_cells(la['level'], da, i, k // 2 if two else k, squares):
+                        if road_strip.parcel_in_cells(la['level'], da, i, k // 2 if two else k, squares, card['fmt'].x_base):
                             continue
                         if rec_bytes(x) != rec_bytes(y):
                             diff.append((sa['id'], la['level'], i, k))
