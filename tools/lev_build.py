@@ -93,10 +93,10 @@ def level6(dbm, land):
     hdr[0], hdr[1] = clarion_bg.parcel_code(6, 2 * y0, 2 * x0)
     hdr[2], hdr[3], hdr[4] = L6_TYPE, 0xffff, 0xffff
     hdr[7], hdr[13], hdr[15], hdr[17], hdr[20] = 0xffff, 0xffff, 0xffff, 0xffff, 0xffff
-    layers = {1: dict(kind=0x80, shapes=polys)}
+    layers: dict[int, clarion_bg.Group] = {1: clarion_bg.Sub(kind=0x80, shapes=polys)}
     if coast:
-        layers[11] = dict(kind=0x40, shapes=coast)
-    rec = clarion_bg.build_record(dict(hdr=hdr, nlayers=26, layers=layers, sections={}))
+        layers[11] = clarion_bg.Sub(kind=0x40, shapes=coast)
+    rec = clarion_bg.build_record(clarion_bg.Record(hdr=hdr, nlayers=26, layers=layers, sections={}))
     return rec + bytes(len(rec) % 2), len(polys), len(coast)
 
 

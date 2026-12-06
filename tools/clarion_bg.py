@@ -10,6 +10,7 @@ rather than return it short of its tail.
 """
 import math
 import struct
+from typing import NotRequired, TypedDict
 
 MAGIC = b'\x00\x01\x00\x03'
 
@@ -31,6 +32,30 @@ LEVELS = {5: dict(cols=11, rows=11, dir_meshes=88, typ=0x90, seatype=0x8012, coa
 # tile B48R060R (Koeln): 01a forest, 01d park, 015 lake, 014 river.
 AREA_CLASSES = {'forest': (3, 0x01a), 'heath': (3, 0x01b), 'park': (3, 0x01d),
                 'water': (7, 0x015), 'river': (7, 0x014), 'bay': (7, 0x014)}   # shipped bays and fjords are 014
+
+class Shape(TypedDict):
+    type: int
+    ref: int
+    pts: list[tuple[int, int]]
+    idx: NotRequired[int]
+
+class Sub(TypedDict):
+    kind: int
+    shapes: list[Shape]
+    more: NotRequired[list['Sub']]
+
+class RawGroup(TypedDict):
+    raw: bytes
+    note: NotRequired[str]
+
+Group = Sub | RawGroup
+
+class Record(TypedDict):
+    hdr: list[int]
+    nlayers: int
+    layers: dict[int, Group]
+    sections: dict[str, bytes]
+    gi: NotRequired[int]
 
 def tile_cell(name):
     """South-west mesh (y0, x0) of tile BbbRrrr: filenames are hexadecimal."""
@@ -87,12 +112,12 @@ def parcel_code(level, row, col):
         lo1 = (((col & 0x3f) >> 2) << 4) | 0xc | (col & 3)
     return (((C >> 8) << 7 | R) << 8) | lo0, ((C & 0xff) << 8) | lo1
 
-def parse_shapes(d, p, kind, n):
-    shapes = []
+def parse_shapes(d, p, kind, n) -> tuple[int, list[Shape]]:
+    shapes: list[Shape] = []
     for _ in range(n):
         if kind == 0:
             typ, ref, x, y = struct.unpack_from('>HHHH', d, p); p += 8
-            s = dict(type=typ, ref=ref, pts=[(x, y & 0x7fff)])
+            s = Shape(type=typ, ref=ref, pts=[(x, y & 0x7fff)])
             if y & 0x8000:   # bit 15 of y: a halfword index into the record's point side section follows
                 s['idx'] = struct.unpack_from('>H', d, p)[0]; p += 2
             shapes.append(s)
@@ -102,17 +127,17 @@ def parse_shapes(d, p, kind, n):
             for _ in range(cnt - 1):
                 x += s8(d[p]); y += s8(d[p+1]); p += 2
                 pts.append((x, y))
-            shapes.append(dict(type=typ, ref=ref, pts=pts))
+            shapes.append(Shape(type=typ, ref=ref, pts=pts))
     return p, shapes
 
-def parse_group(d, p, end):
+def parse_group(d, p, end) -> Group:
     """A layer: sub-group count, header word count, then per sub-group a header word (kind
     in the top two bits, count in the rest: a level-2 point group runs past 255) and (all but
     the last) the word offset where it ends; extras kept as 'more'."""
     start = p
     nsub, hw = struct.unpack_from('>HH', d, p)
     if nsub == 0 or nsub > 8 or hw != 2 + 2 * nsub - 1:
-        return dict(raw=d[p:end])
+        return RawGroup(raw=d[p:end])
     q = p + 4; subs = []
     for i in range(nsub):
         kind, n = d[q] & 0xc0, struct.unpack_from('>H', d, q)[0] & 0x3fff; q += 2
@@ -120,16 +145,16 @@ def parse_group(d, p, end):
         if i < nsub - 1: stop = start + 2 * struct.unpack_from('>H', d, q)[0]; q += 2
         subs.append((kind, n, stop))
     try:
-        parsed = []
+        parsed: list[Sub] = []
         for kind, n, stop in subs:
             q, shapes = parse_shapes(d, q, kind, n)
-            if stop is not None and q != stop: return dict(raw=d[start:end], note='sub-group length mismatch')
-            parsed.append(dict(kind=kind, shapes=shapes))
+            if stop is not None and q != stop: return RawGroup(raw=d[start:end], note='sub-group length mismatch')
+            parsed.append(Sub(kind=kind, shapes=shapes))
     except (struct.error, IndexError):
-        return dict(raw=d[start:end], note='truncated')
+        return RawGroup(raw=d[start:end], note='truncated')
     pad = d[q:end]
     if len(pad) >= 4 or any(pad):
-        return dict(raw=d[start:end], note='unparsed tail')
+        return RawGroup(raw=d[start:end], note='unparsed tail')
     g = parsed[0]
     if len(parsed) > 1: g['more'] = parsed[1:]
     return g
@@ -151,7 +176,7 @@ def build_shapes(kind, shapes):
                 out += struct.pack('>bb', dx, dy)
     return bytes(out)
 
-def build_group(g):
+def build_group(g: Group) -> bytes:
     if 'raw' in g: return g['raw']
     subs = [g] + g.get('more', [])
     bodies = [build_shapes(s['kind'], s['shapes']) for s in subs]
@@ -169,15 +194,15 @@ def build_group(g):
 
 TYPE_LAST = {5: 0x25, 7: 0x14}   # layer: the type whose subgroup follows the rising rest on the QY8 cards
 
-def typed_group(layer, kind, shapes):
+def typed_group(layer, kind, shapes) -> Sub:
     """A layer's group with a subgroup per shape type, as the QY8 cards write polygon and
     line layers: types rising, but for TYPE_LAST. Layer 11 also puts 0xcb before 0x09 and
     0xca last, which nothing here writes."""
-    by = {}
+    by: dict[int, list[Shape]] = {}
     for s in shapes: by.setdefault(s['type'], []).append(s)
     if layer == 11 and {t & 0xff for t in by} & {0xca, 0xcb}:
         raise ValueError('layer 11 types 0xca and 0xcb have their own order, not written here')
-    subs = [dict(kind=kind, shapes=by[t]) for t in sorted(by, key=lambda t: (t & 0xff == TYPE_LAST.get(layer), t))]
+    subs = [Sub(kind=kind, shapes=by[t]) for t in sorted(by, key=lambda t: (t & 0xff == TYPE_LAST.get(layer), t))]
     g = subs[0]
     if len(subs) > 1: g['more'] = subs[1:]
     return g
@@ -208,28 +233,28 @@ def emblem_entry(emblem_id):
 ICON = 0x00ff               # the facility icon point; its side entry carries the detailed code
 ICON_CODES = {11: 2000, 30: 3272}   # side codes of the genres without a sub-category (hospital, rest area)
 
-def icon_layer(points, labels=()):
+def icon_layer(points, labels=()) -> Sub:
     """Layer-25 group of facility icons after any typed label points, as the factory lays
     it out: points [(x, y, code)] become 00ff points with a side entry each (icon_side)."""
     shapes = list(labels)
-    shapes += [dict(type=ICON, ref=0xffff, pts=[(x, y)], idx=6 * i) for i, (x, y, code) in enumerate(points)]
-    return dict(kind=0, shapes=shapes)
+    shapes += [Shape(type=ICON, ref=0xffff, pts=[(x, y)], idx=6 * i) for i, (x, y, code) in enumerate(points)]
+    return Sub(kind=0, shapes=shapes)
 
 def icon_side(points):
     """The record's point side section for icon_layer's points, one 12-byte entry each."""
     return b''.join(emblem_entry(code) for x, y, code in points)
 
-def add_point(rec, typ, x, y, side=None):
+def add_point(rec: Record, typ, x, y, side=None) -> Shape:
     """Add one layer-25 point to a parsed record and keep what the layer holds. A plain
     typed point goes before the icons, where the factory puts them; a point with a side
     entry (side: the bytes appended to the point section) goes last with its halfword index.
     Returns the shape."""
     g = rec['layers'].get(25)
     if g is None:
-        g = rec['layers'][25] = dict(kind=0, shapes=[])
+        g = rec['layers'][25] = Sub(kind=0, shapes=[])
         rec['nlayers'] = max(rec['nlayers'], 26)
     assert 'raw' not in g and g['kind'] == 0 and not g.get('more'), 'layer 25 is not one parsed point group'
-    s = dict(type=typ, ref=0xffff, pts=[(x, y)])
+    s = Shape(type=typ, ref=0xffff, pts=[(x, y)])
     if side is None:
         g['shapes'].insert(next((i for i, sh in enumerate(g['shapes']) if 'idx' in sh), len(g['shapes'])), s)
         return s
@@ -248,7 +273,7 @@ def bg_slot(w):
     if w[7] != 0xffff and w[8]: return 7
     return 9
 
-def parse_record(d):
+def parse_record(d) -> Record:
     w = list(struct.unpack_from('>22H', d, 0))
     assert w[2] in (0x19, 0x3e8, 0xfa, 0xfa0), 'not a background record (w2=%#x)' % w[2]   # 0xfa: roads (even pair) and level 5
     gi = bg_slot(w)
@@ -266,20 +291,20 @@ def parse_record(d):
         reach = max([off + ln for off, ln in table if off != 0xffff] + [nlayers])
         assert reach == geo_len, ('layers reach %d of %d units: a road-shape record, whose '
                                   'layer pairs count shapes, is not modelled here' % (reach, geo_len))
-    layers = {}
+    layers: dict[int, Group] = {}
     for i, (off, ln) in enumerate(table):
         if off == 0xffff: continue
         p = base + 4*off
         layers[i] = parse_group(d, p, p + 4*ln)
-    sections = {}
+    sections: dict[str, bytes] = {}
     for name, (oi, li) in dict(names=(11, 12), s13=(13, 14), points=(15, 16), s17=(17, 18)).items():
         if w[oi] != 0xffff and w[li]:
             sections[name] = d[4*w[oi]:4*w[oi] + 4*w[li]]
         elif w[oi] != 0xffff and w[oi] != 0:
             sections[name] = b''
-    return dict(hdr=w, nlayers=nlayers, layers=layers, sections=sections, gi=gi)
+    return Record(hdr=w, nlayers=nlayers, layers=layers, sections=sections, gi=gi)
 
-def build_record(r):
+def build_record(r: Record) -> bytes:
     w = list(r['hdr'])
     nlayers = r['nlayers']
     geo = bytearray(b'\xff\xff\x00\x00' * nlayers)

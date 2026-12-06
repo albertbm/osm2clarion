@@ -20,10 +20,13 @@ def main():
     for sec in read_tile(d)['sections']:
         for L in sec['levels']:
             for D in L['dirs']:
+                assert 'off' in D       # read_tile sets it
                 for i, s in D['slots'].items():
+                    assert 'block_off' in s     # read_tile sets it
                     p = s['block_off']
                     for r in s['recs']:
-                        name = f"{outdir}/d{D['off']:06x}_t{D['typ']:02x}_y{D['y']}_x{D['x']}_s{i:02d}_k{r['k']:02d}{'_e%d' % r['sub'] if r.get('sub') else ''}_@{p:06x}"
+                        sub = r.get('sub')
+                        name = f"{outdir}/d{D['off']:06x}_t{D['typ']:02x}_y{D['y']}_x{D['x']}_s{i:02d}_k{r['k']:02d}{'_e%d' % sub if sub else ''}_@{p:06x}"
                         if fmt.is_zlib(r['raw']):
                             out = fmt.inflate(r['raw'])
                             assert len(out) == 2 * r['words']

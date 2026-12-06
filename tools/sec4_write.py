@@ -293,28 +293,28 @@ def road_parcels(t):
     return {m: {s: sorted(set(c)) for s, c in rows.items() if c} for m, rows in out.items()}
 
 
-def make_dir(y, x, country, signs, fmt=clarion_format.DEFAULT):
+def make_dir(y, x, country, signs, fmt=clarion_format.DEFAULT) -> clarion_tile.Dir:
     """One level-1 section-4 directory for mesh (y, x), x as a directory stores it;
     signs = {(row, col): subs}."""
-    D = dict(off=0, kind=DIR_KIND, ab=(SLOTS, PAIRS), y=y, x=x, typ=DIR_TYPE,
+    D = clarion_tile.Dir(off=0, kind=DIR_KIND, ab=(SLOTS, PAIRS), y=y, x=x, typ=DIR_TYPE,
              box=(y + 1, y, x, (x + 1) & 0xffff), body=256, slots={}, nslots=SLOTS,
              empty_bodies={i: ABSENT * PAIRS for i in range(SLOTS)})
     add_records(D, country, signs, fmt)
     return D
 
 
-def add_records(D, country, signs, fmt=clarion_format.DEFAULT):
+def add_records(D: clarion_tile.Dir, country, signs, fmt=clarion_format.DEFAULT):
     """Write a record for each parcel in signs = {(slot, col): subs}, replacing one already
     there, and return how many were written."""
     y, x, n = D['y'], (D['x'] + fmt.x_base) & 0xffff, 0
     for slot in sorted({s for s, _ in signs}):
-        s = D['slots'].get(slot) or dict(tag=0, body=ABSENT * PAIRS, recs=[])
+        s = D['slots'].get(slot) or clarion_tile.Slot(tag=0, body=ABSENT * PAIRS, recs=[])
         body, recs = bytearray(s['body']), {r['k']: r for r in s['recs']}
         for col in sorted(c for r, c in signs if r == slot):
             plain, comp = record(y * 32 + slot, x * 32 + col, country, signs[(slot, col)], fmt)
             struct.pack_into('>II', body, 8 * col, len(comp) // 2, len(plain) // 2)
-            recs[col] = dict(k=col, raw=comp, words=len(plain) // 2); n += 1
-        D['slots'][slot] = dict(tag=0, body=bytes(body), recs=[recs[k] for k in sorted(recs)])
+            recs[col] = clarion_tile.Rec(k=col, raw=comp, words=len(plain) // 2); n += 1
+        D['slots'][slot] = clarion_tile.Slot(tag=0, body=bytes(body), recs=[recs[k] for k in sorted(recs)])
         D.get('empty_bodies', {}).pop(slot, None)
     return n
 
@@ -457,8 +457,8 @@ def main(argv):
     else:
         dirs = [make_dir(y, x, country, signs[(y, x)], fmt) for y, x in sorted(signs)]
         nrec = sum(len(s['recs']) for D in dirs for s in D['slots'].values())
-        sec = dict(id=4, count=0, taddr=0,
-                   levels=[dict(level=1, typ=DIR_TYPE, dirs=dirs)], table_words=0)
+        sec = clarion_tile.Section(id=4, count=0, taddr=0,
+                                   levels=[clarion_tile.Level(level=1, typ=DIR_TYPE, dirs=dirs)], table_words=0)
         t['sections'].append(sec)
         t['header'] = patch_header(t['header'], len(dirs), box, fmt)
     nw, _, _ = clarion_tile.table_words(sec)

@@ -101,8 +101,10 @@ def place_one(t, cam, level, cam_id):
     direction = direction_byte(cam.get('direction_bearing_deg'))
     side = cb.camera_service_record(direction, speed_code(cam['speed_limit_kmh']), cam_id)
     s = cb.add_point(rec, CAMERA, x, y, side=side)
+    idx = s.get('idx')
+    assert idx is not None     # add_point sets it whenever a side entry is given
     write_record(sl, r, cb.build_record(rec))
-    return dict(row=row, col=col, x=x, y=y, direction=direction, idx=s['idx'])
+    return dict(row=row, col=col, x=x, y=y, direction=direction, idx=idx)
 
 
 def _metres(lon, lat, a, b):

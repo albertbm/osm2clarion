@@ -3,12 +3,17 @@
 import math, os, struct, sys, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from shapely.geometry import box, LineString, MultiLineString, Point, Polygon, MultiPolygon, GeometryCollection
+from shapely.geometry.base import BaseGeometry, BaseMultipartGeometry
 from shapely.ops import unary_union
 import clarion_bg, clarion_format, clarion_tile, tile_header
 
 from clarion_bg import MESH_W, MESH_H, UNITS, LEVELS, tile_cell, mesh_to_lon, mesh_to_lat, parcel_geo
 ZWBITS = 13   # 8 KiB window, as in the shipped files
 FMT = clarion_format.DEFAULT   # bg_tiles.use_profile sets the profile's
+
+def parts(g: BaseGeometry) -> list[BaseGeometry]:
+    """The members of a multi-part geometry, or the geometry itself."""
+    return list(g.geoms) if isinstance(g, BaseMultipartGeometry) else [g]
 
 def quant(v, v0, span):
     return max(0, min(UNITS - 1, int(round((v - v0) / span * UNITS))))
@@ -84,8 +89,8 @@ def no_holes(p):
     out = []
     for half in (box(a - 1, b - 1, x, d + 1), box(x, b - 1, c + 1, d + 1)):
         g = p.intersection(half)
-        for q in (g.geoms if hasattr(g, 'geoms') else [g]):
-            if q.geom_type == 'Polygon' and not q.is_empty:
+        for q in parts(g):
+            if isinstance(q, Polygon) and not q.is_empty:
                 out += no_holes(q)
     return out
 
@@ -118,7 +123,7 @@ def to_parcel(coords, lon0, lat0, w, h, closed=False):
         tol *= 2
 to_parcel.oversize = 0
 
-def ring_shape(ring, lon0, lat0, w, h, typ):
+def ring_shape(ring, lon0, lat0, w, h, typ) -> clarion_bg.Shape | None:
     coords = list(ring.coords)
     if ring.is_ccw: coords.reverse()      # shipped sea polygons run clockwise
     pts = to_parcel(coords, lon0, lat0, w, h, closed=True)
@@ -126,17 +131,16 @@ def ring_shape(ring, lon0, lat0, w, h, typ):
     if len(pts) < 4:
         ring_shape.dropped += 1
         return None
-    return dict(type=typ, ref=0xffff, pts=pts)
+    return clarion_bg.Shape(type=typ, ref=0xffff, pts=pts)
 ring_shape.dropped = 0
 
-def line_shapes(geom, lon0, lat0, w, h, typ):
-    lines = []
+def line_shapes(geom, lon0, lat0, w, h, typ) -> list[clarion_bg.Shape]:
+    lines: list[clarion_bg.Shape] = []
     if geom.is_empty: return lines
-    parts = geom.geoms if hasattr(geom, 'geoms') else [geom]
-    for g in parts:
+    for g in parts(geom):
         if isinstance(g, LineString) and len(g.coords) >= 2:
             pts = to_parcel(list(g.coords), lon0, lat0, w, h)
-            if len(pts) >= 2: lines.append(dict(type=typ, ref=0xffff, pts=pts))
+            if len(pts) >= 2: lines.append(clarion_bg.Shape(type=typ, ref=0xffff, pts=pts))
     return lines
 
 def parse_labels(spec):
@@ -175,7 +179,7 @@ def name_section(labels):
     return bytes(out)
 
 def build_parcel_record(level, y0, x0, row, col, sea_polys, coast, labels, nlayers=26, area_polys=(), extra_layers=None,
-                        icons=()):
+                        icons=()) -> tuple[bytes, bytes]:
     """(y0, x0) the directory's south-west mesh, (row, col) the parcel inside it; icons are
     facility icon points [(x, y, code)] for layer 25 and the point side section."""
     L = LEVELS[level]
@@ -192,28 +196,28 @@ def build_parcel_record(level, y0, x0, row, col, sea_polys, coast, labels, nlaye
     w[7], w[8] = 0xffff, 0
     w[13], w[14] = 0xffff, 0; w[15], w[16] = 0xffff, 0; w[17], w[18] = 0xffff, 0
     w[19], w[20] = 0, 0xffff
-    layers = {}
-    if area_polys: layers[0] = dict(kind=0x80, shapes=area_polys)
-    if sea_polys: layers[1] = dict(kind=0x80, shapes=sea_polys)
-    if coast: layers[11] = dict(kind=0x40, shapes=coast)
+    layers: dict[int, clarion_bg.Group] = {}
+    if area_polys: layers[0] = clarion_bg.Sub(kind=0x80, shapes=area_polys)
+    if sea_polys: layers[1] = clarion_bg.Sub(kind=0x80, shapes=sea_polys)
+    if coast: layers[11] = clarion_bg.Sub(kind=0x40, shapes=coast)
     for li, shapes in (extra_layers or {}).items():
         # shipped records never split a subgroup by count: one holds 676 polygons
-        if shapes: layers[li] = clarion_bg.typed_group(li, 0x80, shapes) if FMT.bg_by_type else dict(kind=0x80, shapes=shapes)
-    sections = {'names': name_section(labels)} if labels else {}   # shipped records omit it when empty
+        if shapes: layers[li] = clarion_bg.typed_group(li, 0x80, shapes) if FMT.bg_by_type else clarion_bg.Sub(kind=0x80, shapes=shapes)
+    sections: dict[str, bytes] = {'names': name_section(labels)} if labels else {}   # shipped records omit it when empty
     if icons:
         layers[25] = clarion_bg.icon_layer(icons)
         sections['points'] = clarion_bg.icon_side(icons)
-    rec = dict(hdr=w, nlayers=nlayers if layers else 0, layers=layers, sections=sections)
+    rec = clarion_bg.Record(hdr=w, nlayers=nlayers if layers else 0, layers=layers, sections=sections)
     plain = clarion_bg.build_record(rec)
     c = zlib.compressobj(6, zlib.DEFLATED, ZWBITS, 8)
     comp = c.compress(plain) + c.flush()
     if len(comp) % 2: comp += b'\0'      # the shipped files pad odd streams with a zero byte
     return plain, comp
 
-def encode_level(level, y0, x0, land, coast_lines, coverage, sea_name):
+def encode_level(level, y0, x0, land, coast_lines, coverage, sea_name) -> dict[int, dict[int, tuple[bytes, bytes]]]:
     """Records for one directory. Returns {row: {col: (plain, comp)}}."""
     L = LEVELS[level]
-    out = {}
+    out: dict[int, dict[int, tuple[bytes, bytes]]] = {}
     for row in range(L['rows']):
         for col in range(L['cols']):
             lon0, lat0, w, h = parcel_geo(level, y0, x0, row, col)
@@ -221,7 +225,7 @@ def encode_level(level, y0, x0, land, coast_lines, coverage, sea_name):
             if rect.intersection(coverage).area <= 0: continue
             sea = rect.difference(land)
             sea_polys = []
-            polys = sea.geoms if hasattr(sea, 'geoms') else [sea]
+            polys = parts(sea)
             for p in polys:
                 if not isinstance(p, Polygon) or p.is_empty: continue
                 for piece in no_holes(p):
@@ -241,32 +245,34 @@ def encode_level(level, y0, x0, land, coast_lines, coverage, sea_name):
             out.setdefault(row, {})[col] = build_parcel_record(level, y0, x0, row, col, sea_polys, coast, labels)
     return out
 
-def make_dir(level, y0, x0, recs):
+def make_dir(level, y0, x0, recs) -> clarion_tile.Dir:
     """A directory object for clarion_tile.write_tile."""
     L = LEVELS[level]
     body, nslots = L['body'], L['slots']
     npairs = body // 8
     def empty_pair(k):
         return b'\x7f\xff\xff\xff\x7f\xff\xff\xff' if (level == 1 and k % 2 == 0) else b'\xff' * 8
-    slots = {}
+    slots: dict[int, clarion_tile.Slot] = {}
     for row, cols in sorted(recs.items()):
         pairs = [empty_pair(k) for k in range(npairs)]
-        rlist = []
+        rlist: list[clarion_tile.Rec] = []
         for col, (plain, comp) in sorted(cols.items()):
             assert len(comp) % 2 == 0 and len(plain) % 2 == 0
             pairs[2 * col + 1] = struct.pack('>II', len(comp) // 2, len(plain) // 2)
-            rlist.append(dict(k=2 * col + 1, raw=comp, words=len(plain) // 2))
-        slots[row] = dict(body=b''.join(pairs), recs=rlist)
+            rlist.append(clarion_tile.Rec(k=2 * col + 1, raw=comp, words=len(plain) // 2))
+        slots[row] = clarion_tile.Slot(body=b''.join(pairs), recs=rlist)
     empty = b''.join(empty_pair(k) for k in range(npairs))
     n = L['dir_meshes']
-    return dict(kind=L['kind'], ab=L['ab'], y=y0, x=x0, typ=L['typ'], body=body, nslots=nslots, slots=slots,
+    return clarion_tile.Dir(kind=L['kind'], ab=L['ab'], y=y0, x=x0, typ=L['typ'], body=body, nslots=nslots, slots=slots,
                 empty_bodies={i: empty for i in range(nslots) if i not in slots},
                 box=(y0 + n, y0, x0, x0 + n))
 
-def data_box_arcmin(level, dirs):
+def data_box_arcmin(level, dirs: list[clarion_tile.Dir]):
     lat0 = lat1 = lon0 = lon1 = None
     for D in dirs:
-        for row, cols in D['_recs'].items():
+        recs = D.get('_recs')
+        assert recs is not None     # build_tile and build_cell set it on every directory
+        for row, cols in recs.items():
             for col in cols:
                 a, b, w, h = parcel_geo(level, D['y'], D['x'], row, col)
                 lon0 = a if lon0 is None else min(lon0, a); lon1 = a + w if lon1 is None else max(lon1, a + w)
@@ -278,7 +284,7 @@ def data_box_arcmin(level, dirs):
 def build_tile(name, template, land, coast_lines, coverage, sea_name, db_bounds=None):
     """Return tile bytes. template: bytes of a real tile whose 0x1000 header is reused."""
     yb, xb = tile_cell(name)
-    dirs = {2: [], 1: []}
+    dirs: dict[int, list[clarion_tile.Dir]] = {2: [], 1: []}
     for level in (2, 1):
         n = LEVELS[level]['dir_meshes']
         for y0 in range(yb, yb + 8, n):
@@ -291,12 +297,12 @@ def build_tile(name, template, land, coast_lines, coverage, sea_name, db_bounds=
                 dirs[level].append(D)
     return assemble_tile(name, template, dirs, db_bounds)
 
-def assemble_tile(name, template, dirs, db_bounds=None, data_version=None, road_section=True):
+def assemble_tile(name, template, dirs: dict[int, list[clarion_tile.Dir]], db_bounds=None, data_version=None, road_section=True):
     """Header, section tables and container for directories from make_dir. With a
     template its 0x1000 header is reused; with None, tile_header writes one."""
-    sec1 = dict(id=1, count=0, levels=[dict(level=l, typ=t, dirs=dirs.get(l, [])) for l, t in tile_header.LEVELS[1]])
-    sec2 = dict(id=2, count=0, levels=[dict(level=l, typ=t, dirs=[]) for l, t in tile_header.LEVELS[2]])
-    t = dict(sections=[sec1, sec2] if road_section else [sec1])
+    sec1 = clarion_tile.Section(id=1, count=0, levels=[clarion_tile.Level(level=l, typ=t, dirs=dirs.get(l, [])) for l, t in tile_header.LEVELS[1]])
+    sec2 = clarion_tile.Section(id=2, count=0, levels=[clarion_tile.Level(level=l, typ=t, dirs=[]) for l, t in tile_header.LEVELS[2]])
+    t = clarion_tile.Tile(header=b'', sections=[sec1, sec2] if road_section else [sec1])   # header set below
     for sec in t['sections']:
         nw, _, _ = clarion_tile.table_words(sec); sec['count'] = -(-2 * nw // 256)
     boxes = [(l, 0, data_box_arcmin(l, dirs[l])) for l in (2, 1) if dirs.get(l)]
