@@ -669,6 +669,13 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
             ('consent', consent), ('cws', cws), ('check', check)], clear_stale
 
 
+def untested_note(P):
+    """Say so when the profile is marked untested, as a generated QY8 country update is."""
+    if P.build.get('untested'):
+        print('note: profile %s is untested on this unit series. Check the card on the unit before you rely on it.'
+              % P.name)
+
+
 def build_mode(P):
     """The profile's build mode, refused where the chain cannot write the profile's format."""
     mode = P.build.get('mode')
@@ -798,6 +805,7 @@ def main():
     if argv or 'base' not in args or 'out' not in args:
         raise SystemExit(__doc__)
     need_deps()
+    untested_note(P)
     base, out = os.path.abspath(expand(args['base'])), os.path.abspath(expand(args['out']))
     work = os.path.abspath(expand(args.get('work') or os.path.join('build', os.path.basename(out)[:-4])))
     os.makedirs(work, exist_ok=True)
