@@ -76,7 +76,7 @@ class CardInfo:
 
     @property
     def stock_size(self):
-        lo, hi = STOCK_GIB.get(self.series, (14.0, 16.0))
+        lo, hi = STOCK_GIB.get(self.series or '', (14.0, 16.0))
         return lo <= self.gib <= hi
 
     @property

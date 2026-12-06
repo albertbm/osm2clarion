@@ -23,6 +23,7 @@ import subprocess
 import sys
 import time
 import zlib
+from typing import Any
 from collections import namedtuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -346,11 +347,12 @@ def pbf_header(path):
         bh = dict(_fields(f.read(n)))
         if bh.get(1) != b'OSMHeader':
             raise ValueError('first block is not an OSM header')
-        if not isinstance(bh.get(3), int):
+        size = bh.get(3)
+        if not isinstance(size, int):
             raise ValueError('bad header size')
-        blob = dict(_fields(f.read(bh[3])))
+        blob = dict(_fields(f.read(size)))
     data = blob[1] if 1 in blob else zlib.decompress(blob[3])
-    out = {'bbox': None, 'timestamp': None}
+    out: dict[str, Any] = {'bbox': None, 'timestamp': None}
     for num, v in _fields(data):
         if num == 1:
             b = {k: _zigzag(x) * 1e-9 for k, x in _fields(v)}

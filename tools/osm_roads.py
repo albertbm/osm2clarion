@@ -243,7 +243,7 @@ def region(pbf, relations=None, box=None, buffer_m=0.0):
                 if not a.from_way() and a.orig_id() in relations:
                     found[a.orig_id()] = (a.tags.get('name'), shapely.wkb.loads(fab.create_multipolygon(a), hex=True))
         H().apply_file(pbf, locations=True)
-        missing = set(relations) - set(found)
+        missing = set(relations or ()) - set(found)
         if missing: raise SystemExit('relations not found as areas: %s' % sorted(missing))
         g = unary_union([v[1] for v in found.values()])
         region.names = {k: v[0] for k, v in found.items()}
