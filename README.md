@@ -66,6 +66,48 @@ cd osm2clarion
 uv run python -m unittest discover -s tests
 ```
 
+## Check your setup
+
+Run this before a first build. It reads your files and runs nothing else:
+
+```
+uv run build.py doctor --profile iceland --base BASE-CARD.img --out cards/builds/IS-001-ZE1-iceland.img
+```
+
+Each check prints one line: OK, WARN or FAIL. A WARN is a build that runs but loses
+something. A FAIL is a build that stops, or makes a card the unit refuses. Every WARN and FAIL
+comes with a line saying what to do, and the exit code is 1 when anything fails. It checks:
+
+- the tools: Python, the pinned libraries, `uv`, and the consent tool a unit's local file names;
+- free space in the work and output directories, against the card size and the profile's work
+  files;
+- the base card: it is a whole-card copy, from the right series (QY7 or QY8), the right
+  generation of unit, and carries the map version the profile builds for;
+- the OSM extract: it is a readable `.osm.pbf`, how many days old it is, and whether its
+  bounding box covers the profile's areas;
+- the address, postcode, coastline and turns files, and whether `cws_url` is set. Without
+  `cws_url` the card's CARWINGS and charging-station update still points at Nissan's server,
+  which is gone.
+
+It takes the flags a build takes, with the same profile and local file: `--profile`, `--base`,
+`--out`, `--work`, `--osm`, `--area` and `--local`. `--unit ZE1` names the unit when `--out` does
+not (`--unit ZE1,ZE0` checks each unit's base from the local file). `--max-age DAYS` sets when an
+extract counts as old (90 by default). A profile can set `[build] work_gb` for what its work
+directory needs, and `app = "G214ELNI.062"` under a `[units.NAME]` table to check the base
+card's app version too.
+
+To see what one card image is, without a profile:
+
+```
+uv run tools/cardinfo.py BASE-CARD.img
+```
+
+It prints the series, the generation (G214 for ZE0, AZE0 and e-NV200, G218 for ZE1), the
+app version the unit prints on a mismatch, the market, the map database and DATA VERSION,
+whether it is a stock-size card and how much room is free on it. Add `--profile NAME` to see
+which of the profile's units the card can be the base of. Japanese cards are named as such
+and are not supported.
+
 ## The base card
 
 Every build starts from a full image of a card that runs in your unit. The build reads it and

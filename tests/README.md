@@ -150,3 +150,15 @@ That writes `MMAIN001.DAT`, `DRSTR001.DAT`, `LEV3456R.DAT` and all 52 tiles into
 under the database the card reports. Commit the result and the comparison runs from then on.
 Until it is filled in, that one case skips and the rebuild cases run anyway, since they
 compare the card against itself rather than against a recorded digest.
+
+## test_cardinfo.py and test_doctor.py
+
+Need nothing but the standard library. `fakecard.py` builds small card images in code: an MBR
+and one FAT32 volume holding the files `cardinfo` reads (`VER_INFO`, a tile with a DATA VERSION
+stamp, a skin file that ends in its version name). `test_doctor.py` builds an OSM header block
+the same way. No card data is involved.
+
+`test_cardinfo.py` covers the series, generation, app version, market and map version of QY8
+and QY7 images, a Japanese card, mixed stamps, the free-space count and stock size. `test_doctor.py`
+runs each check on its own (tools, disk, base card, OSM extract, optional inputs), then the
+command on a synthetic setup and checks its output and exit code.

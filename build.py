@@ -5,7 +5,12 @@
     ./build.py --profile NAME --base CARD --out OUT.img [--work DIR] [--osm PBF] [--area NAME,...]
                [--addr-area NAME] [--addresses CSV] [--local FILE] [--what TEXT] [--prev IMG] [--stage DIR]
                [--write GROUPS] [--map-from CARD | --restamp-from CARD] [--only STEP | --from STEP] [--list]
+    ./build.py doctor [--profile NAME] [--base CARD] [--out OUT.img] [--work DIR] [--osm PBF] [--area NAME,...]
+              [--local FILE] [--unit NAME[,NAME]] [--max-age DAYS]
     ./build.py --profile NAME --units ZE1,ZE0,ME0 --out OUT-{unit}-SLUG.img [--base CARD] [--work DIR] [...]
+
+`doctor` checks the setup before a build and runs nothing: tools, disk space, the base card, the OSM
+extract and the optional inputs, one OK, WARN or FAIL line each (see tools/doctor.py).
 
 Everything specific to a region, a unit or a data source is in profiles/NAME.toml. [build] mode
 picks the chain:
@@ -84,15 +89,8 @@ def pins():
 
 def need_deps():
     """The steps run under this interpreter, so it must have the pinned library versions."""
-    from importlib import metadata
-    off = []
-    for name, want in sorted(pins().items()):
-        try:
-            have = metadata.version(name)
-        except metadata.PackageNotFoundError:
-            have = None
-        if have != want:
-            off.append('%s %s (pinned %s)' % (name, have or 'missing', want))
+    import doctor
+    off = doctor.dep_problems(pins())
     if off:
         raise SystemExit('this interpreter has %s; run this as `uv run build.py ...`, which installs '
                          'the versions in uv.lock' % ', '.join(off))
@@ -765,8 +763,11 @@ def build_units(profile, argv, args):
 
 
 def main():
-    import cli_help; cli_help.help_exit(__doc__)
     argv = sys.argv[1:]
+    if argv[:1] == ['doctor']:
+        import doctor
+        sys.exit(doctor.main(argv[1:], sys.modules[__name__]))
+    import cli_help; cli_help.help_exit(__doc__)
     profile = argv[argv.index('--profile') + 1] if '--profile' in argv else None
     if '--units' in argv:
         rest = list(argv)
