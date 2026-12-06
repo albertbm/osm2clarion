@@ -225,23 +225,42 @@ def cells_step(s, f, bbox, tiles, name):
         raise Refuse('%s. %s' % (x, 'profiles/%s.toml is a hand-made profile for it.' % os.path.basename(hand)[:-5]
                                  if os.path.exists(hand) else 'This wizard cannot do that country.'))
     cells = cellmod.cells_for_bbox(bbox, tiles)
-    if not cells:
+    land = cellmod.land_cells(cells, f)
+    if not land:
         raise Refuse('The card has no map tile in %s, so there is nothing to update. Adding a country is not '
                      'done by this wizard yet.' % name)
+    dropped = [c for c in cells if c not in land]
+    cells = land
     near = cellmod.neighbours(cells, s.features, f)
     by_id = {x['properties']['id']: x for x in s.features}
     allowed = {t.strip().lower() for v in s.a.allow_neighbour for t in v.split(',') if t.strip()}
-    left = {k: v for k, v in near.items() if k.lower() not in allowed and code_of(by_id[k]).lower() not in allowed}
+
+    def top(k):
+        """The widest neighbour that holds k: Norway for one of its regions."""
+        while near[k]['parent'] in near:
+            k = near[k]['parent']
+        return k
+
+    def ok(k):
+        """Allowed by its id or code, or through a parent: allowing NO allows its regions."""
+        while k:
+            if k.lower() in allowed or (k in by_id and code_of(by_id[k]).lower() in allowed):
+                return True
+            k = by_id[k]['properties'].get('parent') if k in by_id else None
+        return False
+    left = {k: v for k, v in near.items() if not ok(k)}
     if left:
-        names = ', '.join('%s (%s)' % (v['name'], code_of(by_id[k])) for k, v in left.items())
+        tops = list(dict.fromkeys(top(k) for k in left))
+        names = ', '.join('%s (%s)' % (near[k]['name'], code_of(by_id[k])) for k in tops)
         raise Refuse(
             "%s's cells overlap the areas of %s.\n"
             "Rebuilding a cell from one extract removes every road in it, the neighbour's too, and nothing puts "
             "them back. The check compares areas, not roads: the overlap can be open sea.\n"
             "Merging extracts is not supported yet. If the overlap is sea only, or you accept gaps there, "
             "run again with --allow-neighbour %s"
-            % (name, names, ','.join(code_of(by_id[k]) for k in left)))
-    return cells, [v['name'] for v in near.values()]
+            % (name, names, ','.join(code_of(by_id[k]) for k in tops)))
+    near = {k: v for k, v in near.items() if k == top(k)}
+    return cells, [v['name'] for v in near.values()], dropped
 
 
 def extract_step(s, f, iso2):
@@ -363,7 +382,9 @@ def wizard(s, local_dir):
     cells_step(s, f, index_bbox(f), tiles, name)      # refuse before a large download, not after
     pbf = extract_step(s, f, iso2)
     bbox = e.bbox_of(pbf)
-    cells, near = cells_step(s, f, bbox, tiles, name)
+    cells, near, dropped = cells_step(s, f, bbox, tiles, name)
+    if dropped:
+        s.say('Left out, no land of %s: %s.' % (name, ' '.join(dropped)))
     s.say('%s: %d cells to rebuild, %s.' % (name, len(cells), ' '.join(cells)))
     if near:
         s.say('Allowed: %s. Their roads in the shared cells are removed and not rebuilt, so the card has gaps '

@@ -55,8 +55,11 @@ class TestRoundTrip(unittest.TestCase):
         with open(os.path.join(ROOT, 'profiles', 'finland.toml'), 'rb') as f:
             hand = tomllib.load(f)
         got = parsed(finland())
-        for key in ('name', 'description', 'country', 'format', 'build', 'source', 'grid', 'roads', 'targets'):
+        for key in ('name', 'description', 'country', 'format', 'build', 'source', 'roads', 'targets'):
             self.assertEqual(got[key], hand[key], key)
+        # the hand profile derives the grid cells from its boxes; the generated one lists them
+        self.assertEqual({k: v for k, v in got['grid'].items() if k != 'cells'}, hand['grid'])
+        self.assertEqual(got['grid']['cells'], hand['areas']['finland']['cells'])
         self.assertEqual(got['areas']['finland'], hand['areas']['finland'])
 
     def test_the_known_differences(self):
@@ -84,7 +87,8 @@ class TestRoundTrip(unittest.TestCase):
             with open(path, 'w', encoding='utf-8') as f:
                 f.write(gen_profile.render(finland()))
             P = clarion_profile.load(path)
-        self.assertEqual((P.name, P.country, P.format, P.cells), ('finland', 246, 'x08-02', []))
+        self.assertEqual((P.name, P.country, P.format), ('finland', 246, 'x08-02'))
+        self.assertEqual(P.cells, P.areas['finland']['cells'])
         self.assertEqual(P.build['mode'], 'area')
         self.assertEqual(clarion_profile.cells_for(P.boxes, TILES), P.areas['finland']['cells'])
 

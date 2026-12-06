@@ -62,6 +62,13 @@ class TestCellList(unittest.TestCase):
                 cells.bbox_of(p)
 
 
+class TestLandCells(unittest.TestCase):
+    def test_the_polygon_drops_the_two_cells_a_bbox_adds_and_gives_the_profile_list(self):
+        want = clarion_profile.load('finland').raw['areas']['finland']['cells']
+        got = cells.cells_for_bbox((19.0, 59.7, 31.6, 70.1), TILES)
+        self.assertEqual(cells.land_cells(got, own('FI')), want)
+
+
 class TestGeometry(unittest.TestCase):
     SQUARE = [(0, 0), (10, 0), (10, 10), (0, 10), (0, 0)]
 
@@ -112,3 +119,12 @@ class TestNeighbours(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestNeighbourNames(unittest.TestCase):
+    def test_html_breaks_go_and_the_parent_is_kept(self):
+        region = {'type': 'Feature', 'geometry': own('NO')['geometry'],
+                  'properties': {'id': 'nord-norge', 'name': 'Nord-Norge<br />(Northern Norway)', 'parent': 'norway'}}
+        got = cells.neighbours(['B68R050R'], FEATURES + [region], own('FI'))
+        self.assertEqual(got['nord-norge']['name'], 'Nord-Norge (Northern Norway)')
+        self.assertEqual(got['nord-norge']['parent'], 'norway')

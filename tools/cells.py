@@ -9,6 +9,7 @@ TILES.txt lists the card's tile names, one a line. The extract's header bbox giv
 With --index, the other Geofabrik countries whose areas reach those cells are listed.
 """
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -38,6 +39,13 @@ def cells_for_bbox(bbox, tiles, boxes=None):
 def trim(cells, drop):
     """cells without the ones in drop: empty sea a person has looked at and left out."""
     return [c for c in cells if c not in set(drop)]
+
+
+def land_cells(cells, feature):
+    """The cells whose tile touches the country's Geofabrik polygon. A bbox also takes in empty
+    sea and the neighbours' coast (Finland's box reaches Sweden and Norway); the polygon does not."""
+    rings = _rings(feature)
+    return [c for c in cells if any(rect_hits_ring(clarion_profile.cell_box(c), r) for r in rings)]
 
 
 def _inside(pt, ring):
@@ -98,7 +106,8 @@ def neighbours(cells, features, own):
         rings = _rings(f)
         hit = [c for c, b in boxes.items() if any(rect_hits_ring(b, r) for r in rings)]
         if hit:
-            out[p['id']] = {'name': p['name'], 'cells': sorted(hit)}
+            out[p['id']] = {'name': re.sub(r'\s*<br\s*/?>\s*', ' ', p['name']), 'cells': sorted(hit),
+                            'parent': p.get('parent')}
     return out
 
 

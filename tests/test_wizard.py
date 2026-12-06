@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """wizard: `build.py init` on scripted answers, with the card, the network and the checks faked."""
+import json
 import os
 import sys
 import tempfile
@@ -133,6 +134,40 @@ class TestNeighbours(unittest.TestCase):
         r = Run(self, ['--yes'] + ALLOW + FI)
         self.assertIn('Allowed:', r.text)
         self.assertIn('gaps', r.text)
+
+    def test_cells_with_no_land_of_the_country_are_left_out(self):
+        r = Run(self, ['--yes'] + ALLOW + FI)
+        self.assertIn('Left out, no land of Finland: B60R058R B68R058R', r.text)
+        self.assertEqual(len(r.local_file('finland.profile.toml')['grid']['cells']), 7)
+
+
+class TestRegionalNeighbours(unittest.TestCase):
+    """Geofabrik lists Norway's regions beside Norway; one allowance for the country covers them."""
+
+    def index(self):
+        with open(INDEX, encoding='utf-8') as f:
+            d = json.load(f)
+        no = next(x for x in d['features'] if x['properties']['id'] == 'norway')
+        d['features'].append({'type': 'Feature', 'geometry': no['geometry'], 'properties': {
+            'id': 'nord-norge', 'name': 'Nord-Norge<br />(Northern Norway)', 'parent': 'norway'}})
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, 'index.json')
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(d, f)
+        return path
+
+    def test_allowing_the_country_allows_its_regions(self):
+        r = Run(self, ['--yes'] + ALLOW + FI + ['--index', self.index()])
+        self.assertEqual(r.code, 0, r.text)
+        self.assertNotIn('<br', r.text)
+
+    def test_a_refusal_names_the_country_and_not_its_regions(self):
+        r = Run(self, ['--yes', '--allow-neighbour', 'EE,RU,SE'] + FI + ['--index', self.index()])
+        self.assertEqual(r.code, 1)
+        self.assertIn('Norway (NO)', r.text)
+        self.assertNotIn('Nord-Norge', r.text)
+        self.assertNotIn('<br', r.text)
 
 
 class TestRefusals(unittest.TestCase):

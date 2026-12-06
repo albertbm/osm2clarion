@@ -34,6 +34,7 @@ NOTES = {
     ('build', 'mode'): 'the card keeps its map; roads in the cells are rebuilt from OSM',
     ('build', 'untested'): 'no country update has been driven on this series; the build says so',
     ('build', 'local'): 'per-machine paths',
+    ('grid', 'cells'): 'the strip step takes these, not the box',
     ('grid', 'boxes'): 'cells outside these boxes are left out',
 }
 
@@ -98,7 +99,7 @@ def profile_data(info, name, iso, relation, cells, bbox, osm, boxes=None, local=
         'build': build,
         'source': {'osm': osm},
         'areas': {key: {'relations': list(relation), 'cells': list(cells), 'bbox': box_list(bbox)}},
-        'grid': {'bbox': table(bbox)},
+        'grid': {'bbox': table(bbox), 'cells': list(cells)},
         'roads': dict(ROADS, speed_unit='mph' if int(iso) in MPH else 'km/h'),
         'addr': {'source': 'osm', 'box': [bbox[1], bbox[3], bbox[0], bbox[2]]},
     }
