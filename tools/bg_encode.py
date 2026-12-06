@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Land polygons and coastline ways into Clarion background records and a tile. Level 2 is one directory per 4x4-mesh quadrant (parcel 7.5' x 5'), level 1 one per mesh (parcel 1.875' x 1.25'); slot pair index = 2*col + 1, parcel coordinates run 0..2047."""
 import math, os, struct, sys, zlib
+from dataclasses import dataclass
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from shapely.geometry import box, LineString, MultiLineString, Point, Polygon, MultiPolygon, GeometryCollection
 from shapely.geometry.base import BaseGeometry, BaseMultipartGeometry
@@ -106,6 +107,13 @@ def densify(pts):
 
 MAX_VERTS = 600   # shipped sea polygons never exceed 677; the unit stops filling long ones
 
+@dataclass
+class Counts:
+    oversize: int = 0   # units over MAX_VERTS that shipped anyway
+    dropped: int = 0    # rings under four points
+
+COUNTS = Counts()
+
 def to_parcel(coords, lon0, lat0, w, h, closed=False):
     """Quantise to parcel units; simplify until it fits the vertex budget."""
     from shapely.geometry import LineString, LinearRing
@@ -118,10 +126,9 @@ def to_parcel(coords, lon0, lat0, w, h, closed=False):
         dedup = [pts[0]] + [p for a, p in zip(pts, pts[1:]) if p != a]
         out = densify(dedup)
         if len(out) <= MAX_VERTS or tol > 64:
-            if len(out) > MAX_VERTS: to_parcel.oversize += 1   # the unit stops filling it; we ship it anyway
+            if len(out) > MAX_VERTS: COUNTS.oversize += 1   # the unit stops filling it; we ship it anyway
             return out
         tol *= 2
-to_parcel.oversize = 0
 
 def ring_shape(ring, lon0, lat0, w, h, typ) -> clarion_bg.Shape | None:
     coords = list(ring.coords)
@@ -129,10 +136,9 @@ def ring_shape(ring, lon0, lat0, w, h, typ) -> clarion_bg.Shape | None:
     pts = to_parcel(coords, lon0, lat0, w, h, closed=True)
     if pts[0] != pts[-1]: pts.append(pts[0])
     if len(pts) < 4:
-        ring_shape.dropped += 1
+        COUNTS.dropped += 1
         return None
     return clarion_bg.Shape(type=typ, ref=0xffff, pts=pts)
-ring_shape.dropped = 0
 
 def line_shapes(geom, lon0, lat0, w, h, typ) -> list[clarion_bg.Shape]:
     lines: list[clarion_bg.Shape] = []

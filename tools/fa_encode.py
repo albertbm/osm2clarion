@@ -3,6 +3,8 @@
 """The road-shape record (kind 0x00fa) in the even pair of a level-1 background directory:
 header, a geometry unit of twelve layer pairs, then the shapes, one per drawn link chain."""
 import collections, math, os, re, struct, sys
+from dataclasses import dataclass, field
+from typing import Any
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_bg
 import clarion_format
@@ -462,6 +464,13 @@ def junctions(chains):
         for lid, a, b, inner in c: deg[a] += 1; deg[b] += 1
     return sum(1 for n in deg.values() if n >= 3)
 
+@dataclass
+class LastRecord:
+    items: list[Any] = field(default_factory=list)
+    index: dict[str, Any] = field(default_factory=dict)
+
+LAST = LastRecord()   # what the latest build_record call laid out
+
 def build_record(level, y0, x0, row, col, nodes, chains, layer=None, name_off=0xffff, name_offs=None, hws=None,
                  styles=None, country=None, dirs=None, gs=None, rings=None, area=None, uppers=None, slips=None, insides=None):
     """A level-1 or level-2 road-shape record and its compressed form, shapes grouped by layer.
@@ -470,7 +479,7 @@ def build_record(level, y0, x0, row, col, nodes, chains, layer=None, name_off=0x
     gs, level 1 only: {chain index: {node occurrence: G}} as shape_words takes it. G is the
     link-word index of the occurrence's section-4 sub-record, which depends on this record's
     layout; the layout does not depend on G's value, so build twice: once with placeholder
-    values to read the node word offsets off last_index, then with the real ones."""
+    values to read the node word offsets off LAST.index, then with the real ones."""
     assert country, 'build_record needs the country code'
     if hws is None: hws = [None] * len(chains)
     lc = [layer_class(hw, level, layer) for hw in hws]
@@ -513,17 +522,17 @@ def build_record(level, y0, x0, row, col, nodes, chains, layer=None, name_off=0x
              0xffff, 0, 0, country, 0]
         plain = struct.pack('>22H', *w) + struct.pack('>%dH' % len(unit), *unit)
     comp = FMT.deflate(plain)
-    build_record.last_items = [item_words(shapes[i], level, (name_offs[i] if name_offs else name_off), country, area)
+    LAST.items = [item_words(shapes[i], level, (name_offs[i] if name_offs else name_off), country, area)
                                for i in order]
     # where each chain landed, in record words: the address files point at these
-    build_record.last_index = dict(code=code, unit=2 * w[7], shapes=[
+    LAST.index = dict(code=code, unit=2 * w[7], shapes=[
         dict(chain=i, at=2 * w[7] + at[i], layer=lc[i][0], cls=lc[i][1], length=len(shapes[i]),
              points=[(2 * w[7] + at[i] + o, lid, role) for o, lid, role in point_words(chains[i], level, styles[i], gs.get(i), heads[i])])
         for i in sorted(at)])
     return plain, comp
 
 def occurrence_words(index):
-    """{chain index: [record word offset of each node occurrence's x word]} from a last_index."""
+    """{chain index: [record word offset of each node occurrence's x word]} from a LAST.index."""
     return {S['chain']: [o for o, _, role in S['points'] if role in ('start', 'end')] for S in index['shapes']}
 
 STRING_HDR = {0: 7, 2: 8, 4: 9, 6: 10}   # words from the length word to the first point, by the type in word 0's top nibble

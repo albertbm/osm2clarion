@@ -266,7 +266,7 @@ class TestQY7Roads(unittest.TestCase):
         fa_encode.FMT = fmt
         try:
             plain, _ = fa_encode.build_record(level, 0x5d, 949, 11, 23, self.NODES, self.CHAINS, country=246, **kw)
-            return struct.unpack('>%dH' % (len(plain) // 2), plain), fa_encode.build_record.last_items
+            return struct.unpack('>%dH' % (len(plain) // 2), plain), fa_encode.LAST.items
         finally:
             fa_encode.FMT = old
 

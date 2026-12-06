@@ -1509,7 +1509,7 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
             for i, n in [s['exit'] for s in found] + [s['in_occ'] for s in laned]: gs.setdefault(i, {})[n] = 0
             fa0, _ = fa_encode.build_record(level, pc[0], pc[1], pc[2], pc[3], nodes, chains, name_offs=name_offs, hws=hws,
                                             styles=styles, country=COUNTRY, dirs=dirs, gs=gs, rings=rings, area=area, uppers=uppers, slips=slips, insides=insides)
-            occ = fa_encode.occurrence_words(fa_encode.build_record.last_index)
+            occ = fa_encode.occurrence_words(fa_encode.LAST.index)
             before = STATE.signpost_dropped.copy(), STATE.lane_dropped.copy()
             hops = ring_hops(fa0)
             subs = signpost_subs(found, occ, hops)
@@ -1531,9 +1531,9 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
             break
         fa = fa_encode.build_record(level, pc[0], pc[1], pc[2], pc[3], nodes, chains, name_offs=name_offs, hws=hws,
                                     styles=styles, country=COUNTRY, dirs=dirs, gs=gs, rings=rings, area=area, uppers=uppers, slips=slips, insides=insides)
-        ENC.index[pc] = shape_index_record(level, pc, fa_encode.build_record.last_index, groups, ids, L,
+        ENC.index[pc] = shape_index_record(level, pc, fa_encode.LAST.index, groups, ids, L,
                                                       label_of, no_names)
-        section, _ = fa_encode.names_section(labels, fa_encode.build_record.last_items, base)
+        section, _ = fa_encode.names_section(labels, fa_encode.LAST.items, base)
         out[pc] = out[pc] + fa + (None if no_names else section,)
     return out
 

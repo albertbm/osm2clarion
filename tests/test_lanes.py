@@ -269,7 +269,7 @@ class TestLaneParcel(unittest.TestCase):
         gs = {}
         for i, n in [s['exit'] for s in found] + [s['in_occ'] for s in laned]: gs.setdefault(i, {})[n] = 0
         fa0, _ = fa_encode.build_record(1, 96, 898, 7, 9, nodes, chains, gs=gs, **kw)
-        occ = fa_encode.occurrence_words(fa_encode.build_record.last_index)
+        occ = fa_encode.occurrence_words(fa_encode.LAST.index)
         hops = rd_build.ring_hops(fa0)
         subs = rd_build.signpost_subs(found, occ, hops)
         at = {s.pop('exit'): s for s in subs}

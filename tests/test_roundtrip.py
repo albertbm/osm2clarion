@@ -1523,7 +1523,7 @@ class TestRoadShapes(unittest.TestCase):
         plain, _ = fa_encode.build_record(1, 96, 898, 7, 9, self.NODES, chains,
                                           hws=['motorway', 'residential'], country=352)
         w, unit = self.unit_words(plain)
-        ix = fa_encode.build_record.last_index
+        ix = fa_encode.LAST.index
         a_slot, a_x, _ = self.key_slot_abs(0, ix, chains, self.NODES)[-1]    # chain 0's tail: node 1
         b_slot, b_x, _ = self.key_slot_abs(1, ix, chains, self.NODES)[0]     # chain 1's start: node 1
         a0_slot, _, _ = self.key_slot_abs(0, ix, chains, self.NODES)[0]      # chain 0's start: node 0, solo
@@ -1547,7 +1547,7 @@ class TestRoadShapes(unittest.TestCase):
         plain, _ = fa_encode.build_record(1, 96, 898, 7, 9, nodes, chains,
                                           hws=['service', 'trunk', 'motorway'], country=352)
         w, unit = self.unit_words(plain)
-        ix = fa_encode.build_record.last_index
+        ix = fa_encode.LAST.index
         a_slot, a_x, _ = self.key_slot_abs(0, ix, chains, nodes)[-1]   # a's tail: node 3
         b_slot, b_x, _ = self.key_slot_abs(1, ix, chains, nodes)[0]    # b's start: node 3
         c_slot, c_x, _ = self.key_slot_abs(2, ix, chains, nodes)[0]    # c's start: node 3
@@ -1661,7 +1661,7 @@ class TestSpeedLimits(unittest.TestCase):
         st = [[fa_encode.style_word(80), fa_encode.style_word(None)], [fa_encode.style_word(30)]]
         plain, _ = fa_encode.build_record(1, 96, 898, 7, 9, TestShapeIndex.NODES, CH,
                                           hws=['trunk', 'residential'], styles=st, country=352)
-        ix = fa_encode.build_record.last_index
+        ix = fa_encode.LAST.index
         _, _, shapes = fa_encode.parse_record(plain)
         for S in ix['shapes']:
             got = next(s for s in shapes if s['at'] == S['at'])
@@ -2098,7 +2098,7 @@ class TestShapeIndex(unittest.TestCase):
 
     def test_index_matches_parse(self):
         plain, _ = fa_encode.build_record(1, 96, 898, 7, 9, self.NODES, self.CHAINS, hws=['trunk', 'residential'], country=352)
-        ix = fa_encode.build_record.last_index
+        ix = fa_encode.LAST.index
         code, unit, shapes = fa_encode.parse_record(plain)
         self.assertEqual((code, unit), (ix['code'], 22))
         self.assertEqual(len(shapes), 2)
@@ -2109,7 +2109,7 @@ class TestShapeIndex(unittest.TestCase):
 
     def test_offsets_follow_kanren(self):
         plain, _ = fa_encode.build_record(1, 96, 898, 7, 9, self.NODES, self.CHAINS[1:], hws=['residential'], country=352)
-        S = fa_encode.build_record.last_index['shapes'][0]
+        S = fa_encode.LAST.index['shapes'][0]
         k, i = S['points'][0][0] - 22, S['points'][-1][0] - 22
         self.assertEqual(k, S['at'] + 7 - 22)
         self.assertEqual(i - k, 2 * 2 + 1)
@@ -2423,18 +2423,18 @@ class TestAgainstBgEncode(unittest.TestCase):
         self.assertEqual(clarion_bg.build_record(r), plain)
 
     def test_short_rings_are_counted(self):
-        was = bg_encode.ring_shape.dropped
+        was = bg_encode.COUNTS.dropped
         from shapely.geometry import LinearRing
         lon0, lat0, w, h = clarion_bg.parcel_geo(1, 96, 898, 7, 9)
         tiny = LinearRing([(lon0, lat0), (lon0 + w * 1e-9, lat0), (lon0, lat0)])
         self.assertIsNone(bg_encode.ring_shape(tiny, lon0, lat0, w, h, 0))
-        self.assertEqual(bg_encode.ring_shape.dropped, was + 1)
+        self.assertEqual(bg_encode.COUNTS.dropped, was + 1)
 
     def test_oversize_rings_are_counted(self):
         import bg_tiles
 
         from shapely.geometry import Point
-        was = bg_encode.to_parcel.oversize
+        was = bg_encode.COUNTS.oversize
         lon0, lat0, w, h = clarion_bg.parcel_geo(1, 96, 898, 7, 9)
         circle = list(Point(lon0 + w / 2, lat0 + h / 2).buffer(min(w, h) / 2, quad_segs=100).exterior.coords)
         saved, bg_encode.MAX_VERTS = bg_encode.MAX_VERTS, 8
@@ -2442,7 +2442,7 @@ class TestAgainstBgEncode(unittest.TestCase):
             bg_encode.to_parcel(circle, lon0, lat0, w, h, closed=True)
         finally:
             bg_encode.MAX_VERTS = saved
-        self.assertEqual(bg_encode.to_parcel.oversize, was + 1)
+        self.assertEqual(bg_encode.COUNTS.oversize, was + 1)
 
     def test_landuse_min_drop_is_counted(self):
         import json

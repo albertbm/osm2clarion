@@ -502,7 +502,7 @@ class Resolve(unittest.TestCase):
             plain, _ = fa_encode.build_record(1, 93, 949, 11, col, self.NODES, chains, country=246)
         finally:
             fa_encode.FMT = old
-        ix = fa_encode.build_record.last_index
+        ix = fa_encode.LAST.index
         v, node = {}, [c[0][1] for c in chains]
         for S in ix['shapes']:
             ends = [chains[S['chain']][0][1]] + [b for _, _, b, _ in chains[S['chain']]]

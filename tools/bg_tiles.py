@@ -365,7 +365,7 @@ def main():
         tile = build_cell(name, land, coast, tree, tmpl, P.bounds, version, road_section)
         open(f'{outdir}/{name}.DAT', 'wb').write(tile)
         print(name, len(tile), 'bytes')
-    dropped = dict(DROPPED, oversize_rings=bg_encode.to_parcel.oversize, short_rings=bg_encode.ring_shape.dropped)
+    dropped = dict(DROPPED, oversize_rings=bg_encode.COUNTS.oversize, short_rings=bg_encode.COUNTS.dropped)
     if any(dropped.values()):
         print('dropped silently:', ', '.join(f'{k} {v}' for k, v in dropped.items() if v))
 

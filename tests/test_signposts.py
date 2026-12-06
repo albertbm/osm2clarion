@@ -386,7 +386,7 @@ class TestGuidanceWords(unittest.TestCase):
         nodes = [(pt[0], pt[1], pt[2], pt[5]) for pt in S[0]['pts'] if pt[5] is not None]
         self.assertEqual([(x, y) for _, x, y, _ in nodes], [self.NODES[0], self.NODES[1], self.NODES[2]])
         self.assertEqual([n['G'] for _, _, _, n in nodes], [None, 37, None])
-        occ = fa_encode.occurrence_words(fa_encode.build_record.last_index)
+        occ = fa_encode.occurrence_words(fa_encode.LAST.index)
         self.assertEqual(occ[0], [o for o, _, _, _ in nodes], 'occurrence_words names the x words')
         self.assertEqual(sec4_check.key_base(plain), 22)
 
@@ -428,7 +428,7 @@ class TestParcelInvariants(unittest.TestCase):
         gs = {}
         for s in found: gs.setdefault(s['exit'][0], {})[s['exit'][1]] = 0
         fa0, _ = fa_encode.build_record(1, 96, 898, 7, 9, nodes, chains, hws=hws, styles=styles, country=352, dirs=dirs, gs=gs)
-        occ = fa_encode.occurrence_words(fa_encode.build_record.last_index)
+        occ = fa_encode.occurrence_words(fa_encode.LAST.index)
         subs = rd_build.signpost_subs(found, occ, rd_build.ring_hops(fa0))
         for s, Lw in zip(subs, sec4_write.sub_offsets(subs)):
             for i, o in gs.items():
