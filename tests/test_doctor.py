@@ -462,5 +462,18 @@ class TestBuildStart(TestCommand):
 
 
 
+
+class TestOutDir(unittest.TestCase):
+    def test_a_missing_folder_under_a_writable_one_is_fine(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = doctor.check_out_dir(os.path.join(d, 'a', 'b'))
+            self.assertEqual(r[0].level, OK)
+
+    def test_a_folder_under_a_file_fails(self):
+        with tempfile.NamedTemporaryFile() as f:
+            r = doctor.check_out_dir(os.path.join(f.name, 'x'))
+            self.assertEqual(r[0].level, FAIL)
+
+
 if __name__ == '__main__':
     unittest.main()

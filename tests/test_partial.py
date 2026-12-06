@@ -164,5 +164,15 @@ class TestCardsLog(unittest.TestCase):
             self.assertIn('Base `bases/b.img`', rows[0])
 
 
+class TestCloneMakesFolder(unittest.TestCase):
+    def test_parent_folder_is_created(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, 'a.img')
+            Path(src).write_bytes(b'x')
+            dst = os.path.join(d, 'new', 'deeper', 'b.img')
+            cardcopy.clone(src, dst)
+            self.assertEqual(Path(dst).read_bytes(), b'x')
+
+
 if __name__ == '__main__':
     unittest.main()

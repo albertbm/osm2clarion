@@ -176,6 +176,15 @@ def disk_needs(mode, card_bytes, shares, work_gib, cards=1):
     return cards * (int(work_gib * GIB) + stage), cards * copy
 
 
+def check_out_dir(path):
+    """The output folder exists or can be made: the nearest existing parent is a writable folder."""
+    near = nearest(path)
+    if os.path.isdir(near) and os.access(near, os.W_OK | os.X_OK):
+        return [Result(OK, 'output dir', path if near == os.path.abspath(path) else '%s (made at build)' % path)]
+    return [Result(FAIL, 'output dir', 'cannot make %s: %s is not a writable folder' % (path, near),
+                   'Pick another --out.')]
+
+
 def check_disk(mode, card_bytes, work, out_dir, shares, work_gib, cards=1, usage=shutil.disk_usage,
                device=lambda p: os.stat(p).st_dev):
     need_work, need_out = disk_needs(mode, card_bytes, shares, work_gib, cards)
@@ -533,6 +542,7 @@ def run_checks(args, build, quick=False):
         info0.size if info0 else GUESS_CARD)
     work = os.path.abspath(os.path.expanduser(args['work'])) if args.get('work') else os.path.abspath('build')
     out_dir = os.path.dirname(out_path) if out_path else os.getcwd()
+    results += check_out_dir(out_dir)
     shares = False
     if base and os.path.isfile(base) and os.path.isdir(nearest(out_dir)):
         mounts = system_mounts()
