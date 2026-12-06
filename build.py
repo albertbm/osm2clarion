@@ -5,9 +5,13 @@
     ./build.py --profile NAME --base CARD --out OUT.img [--work DIR] [--osm PBF] [--area NAME,...]
                [--addr-area NAME] [--addresses CSV] [--local FILE] [--what TEXT] [--prev IMG] [--stage DIR]
                [--write GROUPS] [--map-from CARD | --restamp-from CARD] [--only STEP | --from STEP] [--list]
+    ./build.py init [--card IMAGE] [--country CODE] [--yes] [--no-doctor] [...]
     ./build.py doctor [--profile NAME] [--base CARD] [--out OUT.img] [--work DIR] [--osm PBF] [--area NAME,...]
               [--local FILE] [--unit NAME[,NAME]] [--max-age DAYS]
     ./build.py --profile NAME --units ZE1,ZE0,ME0 --out OUT-{unit}-SLUG.img [--base CARD] [--work DIR] [...]
+
+`init` asks about a card image and a country, downloads the extract, and writes a profile and a local
+file under local/ for a country update (see tools/wizard.py, or `build.py init --help`).
 
 `doctor` checks the setup before a build and runs nothing: tools, disk space, the base card, the OSM
 extract and the optional inputs, one OK, WARN or FAIL line each (see tools/doctor.py).
@@ -774,6 +778,9 @@ def main():
     if argv[:1] == ['doctor']:
         import doctor
         sys.exit(doctor.main(argv[1:], sys.modules[__name__]))
+    if argv[:1] == ['init']:
+        import wizard
+        sys.exit(wizard.run(argv[1:], sys.modules[__name__]))
     import cli_help; cli_help.help_exit(__doc__)
     profile = argv[argv.index('--profile') + 1] if '--profile' in argv else None
     if '--units' in argv:

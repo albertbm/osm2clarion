@@ -64,6 +64,14 @@ def table(b):
     return cellmod.as_box(b)
 
 
+def check_box(name, bbox):
+    """ProfileError when the bbox leaves the database's longitude range, which needs a shift."""
+    lo, hi = clarion_profile.EUROPE_BOUNDS[2] / 60, clarion_profile.EUROPE_BOUNDS[3] / 60
+    if bbox[0] < lo or bbox[2] > hi:
+        raise ProfileError('%s reaches past the database box (%g to %g E); a shift is not generated'
+                           % (name, lo, hi))
+
+
 def profile_data(info, name, iso, relation, cells, bbox, osm, boxes=None, local=None):
     """The profile as nested dicts. `bbox` is (lon_min, lat_min, lon_max, lat_max) from the extract;
     `boxes` are profile-style tables that trim it. Refuses what a country update cannot do yet."""
@@ -72,10 +80,7 @@ def profile_data(info, name, iso, relation, cells, bbox, osm, boxes=None, local=
         raise ProfileError('card series %r is not QY7 or QY8' % series)
     if info.japanese:
         raise ProfileError('Japanese cards are not supported')
-    lo, hi = clarion_profile.EUROPE_BOUNDS[2] / 60, clarion_profile.EUROPE_BOUNDS[3] / 60
-    if bbox[0] < lo or bbox[2] > hi:
-        raise ProfileError('%s reaches past the database box (%g to %g E); a shift is not generated'
-                           % (name, lo, hi))
+    check_box(name, bbox)
     if not cells:
         raise ProfileError('no cells: the card has no tile in %s' % name)
     key = slug(name)
