@@ -188,8 +188,6 @@ def main():
     a = ap.parse_args()
     P = clarion_profile.load(a.profile)
     fmt = P.fmt
-    if not fmt.refer_v5:
-        raise SystemExit('profile %s is format %s; INTER is written for X08-02 cards only' % (P.name, fmt.name))
     with fatread.Fat32(a.card) as fs:
         ic, _ = card_file(fs, '/REFER001/ICODE001.DAT')
         ordinal = icode_io.iso_ordinal(ic, P.country)
@@ -206,7 +204,7 @@ def main():
     keys, rows, firsts, seconds, st = build(nodes, Ladders(old), fmt.codec)
     if not firsts:
         raise SystemExit('no two named roads meet in the tiles')
-    out = inter_io.assemble(old.prefix, old.df, keys, rows, firsts, seconds, ordinal, fmt.deflate)
+    out = inter_io.assemble(old.prefix, old.df, keys, rows, firsts, seconds, ordinal, fmt.deflate, packed=old.packed)
     # what we wrote must read back as written
     back = inter_io.Inter(out)
     assert (back.keys, back.rows, back.first, back.second) == (keys, rows, firsts, seconds)
