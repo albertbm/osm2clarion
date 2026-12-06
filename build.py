@@ -57,6 +57,7 @@ machine. Each step prints the command it runs, so a step can be repeated by hand
 the steps, --only runs one and --from resumes at one.
 """
 import glob, hashlib, json, os, re, shlex, shutil, subprocess, sys
+from typing import Any, TypedDict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(HERE, 'tools')
@@ -434,7 +435,35 @@ def chain_problems(m, card_sha, full):
     return bad
 
 
-def make_config(P, local, cells, base, osm, work):
+class AreaConfig(TypedDict):
+    relations: list[Any]
+    cells: list[str]
+    bbox: list[float]
+
+
+class GenerateConfig(TypedDict):
+    """The JSON the generator tools read; the profile tables stay as parsed from TOML."""
+    units: dict[str, dict[str, Any]]
+    cells: Any
+    sec4_cells: list[str]
+    areas: dict[str, AreaConfig]
+    dealer: Any
+    road_tiles: list[str]
+    data: dict[str, str]
+    cameras: bool
+    speed_unit: str
+    card_naming: dict[str, Any]
+    cards_log: str
+    poicap: dict[str, Any]
+    roads_poc: dict[str, Any]
+    addr: dict[str, Any]
+    allow_leftovers: list[str]
+    cws_url: str | None
+    cws_apn: str | None
+    profile: str
+
+
+def make_config(P, local, cells, base, osm, work) -> GenerateConfig:
     """The JSON config the generator tools read, from the profile and the local file."""
     raw = merge(P.raw, local)
     B = raw.get('build', {})
@@ -469,9 +498,10 @@ def make_config(P, local, cells, base, osm, work):
     units = {}
     for u, c in need('units').items():
         units[u] = dict(c, icode=c.get('icode') or os.path.abspath(base))
-    cfg = dict(
+    cfg = GenerateConfig(
         units=units, cells=cells, sec4_cells=need('build', 'sec4_cells'),
-        areas={n: dict(relations=a['relations'], cells=a['cells'], bbox=a['bbox']) for n, a in need('areas').items()},
+        areas={n: AreaConfig(relations=a['relations'], cells=a['cells'], bbox=a['bbox'])
+               for n, a in need('areas').items()},
         dealer=raw.get('dealer'), road_tiles=need('build', 'road_tiles'), data=data,
         cameras=bool(B.get('cameras', True)), speed_unit=raw.get('roads', {}).get('speed_unit', 'km/h'),
         card_naming=need('card_naming'),

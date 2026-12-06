@@ -54,6 +54,7 @@ def run(argv):
         shutil.rmtree(os.path.join(out, d), ignore_errors=True)
 
     # 1: dealer/POI icon onto the road tile holding the dealer address
+    badge_out = None
     if dealer:
         rd_in = B + '/rd/%s.DAT' % dealer['road_tile']
         badge_out = out + '/%s.badge.DAT' % dealer['road_tile']
@@ -67,7 +68,7 @@ def run(argv):
     # the rest go in as rd_build left them.
     cam_in, cam_out = out + '/cam_in', out + '/cam_out'
     os.makedirs(cam_in, exist_ok=True)
-    if dealer:
+    if badge_out is not None:
         shutil.copy(badge_out, cam_in + '/%s.DAT' % dealer['road_tile'])
     for name in road_tiles:
         if not dealer or name != dealer['road_tile']:
@@ -95,6 +96,7 @@ def run(argv):
         shutil.copy(src, final_tiles[name])
     print('cameras placed:', {cid: len(hits) for cid, hits in report.items()})
 
+    placed = None
     if dealer:
         # 3: building-scale icon
         house_in = B + '/house/' + dealer['house_cell'] + '.DAT'
@@ -118,12 +120,15 @@ def run(argv):
                         '--category', str(dealer['category']), '--name', dealer['name'],
                         '--street', dealer['street'], '--town', dealer['town'], '--house', dealer['house'],
                         '--addre', out + '/ADDRE001.cmp', out + '/ADDRE001.ind', '--data-id', '1'])
+        placed = (house_out, dealer_out)
 
     # 5: write onto the card
+    point_size = None
     ed = Editor(img)
     for name, path in final_tiles.items():
         ed.write('MAPAL001', '%s.DAT' % name, open(path, 'rb').read())
-    if dealer:
+    if placed is not None:
+        house_out, dealer_out = placed
         point_size = os.path.getsize(dealer_out + '/POINT001.DAT')
         ed.write('HOUSE001', dealer['house_cell'] + '.DAT', open(house_out, 'rb').read())
         ed.write('REFER001', 'POINT001.DAT.cmp', open(dealer_out + '/POINT001.DAT.cmp', 'rb').read())
@@ -133,7 +138,8 @@ def run(argv):
     # 6: refresh DRSTR for every changed entry
     refresh: dict[tuple[str, str], int | None] = {('MAPAL001', '%s.DAT' % name): None for name in final_tiles}
     shown = list(final_tiles.values())
-    if dealer:
+    if placed is not None:
+        house_out, dealer_out = placed
         refresh[('HOUSE001', dealer['house_cell'] + '.DAT')] = None
         refresh[('REFER001', 'POINT001.DAT')] = point_size
         shown += [house_out, dealer_out + '/POINT001.DAT.cmp', dealer_out + '/POINT001.DAT.ind']

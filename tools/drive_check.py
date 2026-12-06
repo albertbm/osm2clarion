@@ -88,7 +88,9 @@ class Card:
         self.L1, self.L2, self.SH1, self.tile_of = {}, {}, {}, {}
         for t, name in zip(tiles, names or tiles):
             l1, l2, sh1 = card_check.load_road_tiles([t])
-            self.L1.update(l1), self.L2.update(l2), self.SH1.update(sh1)
+            self.L1.update(l1)
+            self.L2.update(l2)
+            self.SH1.update(sh1)
             name = os.path.basename(name)[:-4] if isinstance(name, str) else '?'
             self.tile_of.update((pc, name) for pc in l2)
         self.SH2 = load_level2_shapes(tiles)

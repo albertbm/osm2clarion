@@ -394,7 +394,7 @@ def main(argv):
         if dense:
             jobs.append(('hard', merge_blocks, (by['building'], to_m, to_deg), dict(gap=1.0, tol=4.0, min_area=60)))
     done = dict(zip([j[0] for j in jobs], forked(jobs, run_job, range(len(jobs)), workers)))
-    layers = [Layer(*cls, AREA, done[cls]) for cls, *_ in jobs if isinstance(cls, tuple)]
+    layers = [Layer(cls[0], cls[1], AREA, done[cls]) for cls, *_ in jobs if isinstance(cls, tuple)]
     if roads:
         layers.append(Layer(ROAD_LAYER, ROAD_CLASS, AREA, done['roads']))
     hard = None

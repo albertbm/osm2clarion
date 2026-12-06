@@ -23,28 +23,46 @@ import subprocess
 import sys
 import time
 import zlib
+from dataclasses import dataclass
+from typing import TypedDict
 
 import cardcopy  # tools/ is this script's own directory
 
 CARD_TOOLS = os.path.dirname(os.path.abspath(__file__))
-BASE_IMG = OUT_IMG = PBF = None
-O2C = O2C_ROOT = VENV_PY = FAT_TIME = CONFIG = None
-AREA_MUNICIPALITIES = SETTLEMENTS = FOLD = ADDR_ONLY = POI_TILES = None
+
+
+class Settlement(TypedDict):
+    la: int
+    lo: int
+    x: int
+    y: int
+
+
+@dataclass
+class Settings:
+    """Everything configure() resolves from the command line and the config file."""
+    base_img: str
+    out_img: str
+    pbf: str
+    o2c: str
+    o2c_root: str
+    venv_py: str
+    fat_time: float | None
+    municipalities: dict[str, list[str]]
+    settlements: dict[str, Settlement]
+    fold: str
+    addr_only: str | None
+    poi_tiles: list[str]
 
 
 def load_config(path):
-    global AREA_MUNICIPALITIES, SETTLEMENTS, FOLD, ADDR_ONLY, POI_TILES, CONFIG
-    CONFIG = json.load(open(os.path.expanduser(path)))
-    poicap = CONFIG['poicap']
-    AREA_MUNICIPALITIES = poicap['municipalities']
+    return json.load(open(os.path.expanduser(path)))
+
+
+def settlement_rows(poicap) -> dict[str, Settlement]:
     # settlement lat/lon words are stored as hex strings in config (JSON has no hex literals)
-    SETTLEMENTS = {name: dict(la=int(v['la'], 16), lo=int(v['lo'], 16), x=v['x'], y=v['y'])
-                    for name, v in poicap['settlements'].items()}
-    FOLD = poicap['fold']
-    ADDR_ONLY = poicap.get('addr_only_default')
-    # a facility gets its refs and icon from the road tile it lies in, so every road tile
-    POI_TILES = CONFIG.get('road_tiles') or [poicap['poi_tile']]
-    return CONFIG
+    return {name: Settlement(la=int(v['la'], 16), lo=int(v['lo'], 16), x=v['x'], y=v['y'])
+            for name, v in poicap['settlements'].items()}
 
 
 def restore_slots(out, old):
@@ -116,16 +134,16 @@ def check_poi_slots(plain):
                 raise SystemExit('slot %d entry with no records' % i)
 
 
-def fix_settlements(plain):
+def fix_settlements(plain, settlements: dict[str, Settlement]):
     """Rewrite the 8 settlement rows x-first, GRINDAVÍK also onto its correct parcel."""
     p = point_io.Point(plain)
     names = list(p.names)
     touched = {}
     for i, nr in enumerate(names):
         f = point_io.parse_name_record(nr)
-        if f['category'] != point_io.SETTLEMENT or f['name'] not in SETTLEMENTS:
+        if f['category'] != point_io.SETTLEMENT or f['name'] not in settlements:
             continue
-        fx = SETTLEMENTS[f['name']]
+        fx = settlements[f['name']]
         nf = dict(f)
         nf['lat'], nf['lon'], nf['x'], nf['y'] = fx['la'], fx['lo'], fx['x'], fx['y']
         if (f['lat'], f['lon']) != (fx['la'], fx['lo']):
@@ -138,7 +156,7 @@ def fix_settlements(plain):
         r = p.rec(i)
         d = point_io.parse_data_record(r)
         if d['name_idx'] in touched:
-            fx = SETTLEMENTS[touched[d['name_idx']]]
+            fx = settlements[touched[d['name_idx']]]
             nd = dict(d, nlevel=p.nlevel, levels=d['levels'][:p.nlevel])
             nd['lat'], nd['lon'], nd['x'], nd['y'] = fx['la'], fx['lo'], fx['x'], fx['y']
             recs.append(point_io.data_record(**nd))
@@ -152,9 +170,9 @@ def fix_settlements(plain):
     return full
 
 
-def extract_and_filter(workdir, areas):
+def extract_and_filter(workdir, areas, cfg: Settings):
     pois_json = os.path.join(workdir, 'pois.json')
-    subprocess.run([VENV_PY, os.path.join(O2C, 'extract_pois.py'), PBF, pois_json], check=True)
+    subprocess.run([cfg.venv_py, os.path.join(cfg.o2c, 'extract_pois.py'), cfg.pbf, pois_json], check=True)
 
     import pickle
     import osmium
@@ -163,7 +181,7 @@ def extract_and_filter(workdir, areas):
     from shapely.geometry import Point as SPoint
 
     fab = osmium.geom.WKBFactory()
-    municipalities = [m for area in areas for m in AREA_MUNICIPALITIES[area]]
+    municipalities = [m for area in areas for m in cfg.municipalities[area]]
     found = {}
 
     class H(osmium.SimpleHandler):
@@ -173,7 +191,7 @@ def extract_and_filter(workdir, areas):
                 return
             if tags.get('name') in municipalities:
                 found[tags['name']] = wkb.loads(fab.create_multipolygon(a))
-    H().apply_file(PBF, locations=True)
+    H().apply_file(cfg.pbf, locations=True)
     assert sorted(found) == sorted(municipalities), (sorted(found), municipalities)
     for poly in found.values():
         prepare(poly)
@@ -193,11 +211,11 @@ def extract_and_filter(workdir, areas):
     return area_json, found
 
 
-def run_poi_point(point_in, pois_json, road_tiles, point_out, allow_placeholder_refs=False):
-    cmd = [VENV_PY, os.path.join(O2C, 'poi_point.py'), point_in, pois_json, point_out]
+def run_poi_point(point_in, pois_json, road_tiles, point_out, cfg: Settings, allow_placeholder_refs=False):
+    cmd = [cfg.venv_py, os.path.join(cfg.o2c, 'poi_point.py'), point_in, pois_json, point_out]
     for t in road_tiles:
         cmd += ['--road-tile', t]
-    cmd += ['--municipalities', PBF, '--fold', FOLD, '--allow-missing-ladder']
+    cmd += ['--municipalities', cfg.pbf, '--fold', cfg.fold, '--allow-missing-ladder']
     if allow_placeholder_refs:
         cmd.append('--allow-placeholder-refs')
     subprocess.run(cmd, check=True)
@@ -327,25 +345,25 @@ def add_icons(tile_plains, pois_json, allow_placeholder_refs=False):
     return {name: clarion_tile.write_tile(tiles[name]) for name in sorted(touched)}
 
 
-def build_house_ranges(workdir, args):
+def build_house_ranges(workdir, args, cfg: Settings):
     """House-range card: the base card untouched except ADDRE001, rebuilt with per-link
     house-number ranges. Everything else stays whatever the base card already carries."""
     run = lambda *a: subprocess.run(a, check=True)
-    cardcopy.clone(BASE_IMG, OUT_IMG)
+    cardcopy.clone(cfg.base_img, cfg.out_img)
 
     addr_dir = os.path.join(workdir, 'addr')
     os.makedirs(addr_dir, exist_ok=True)
-    env = dict(os.environ, OSM2CLARION=O2C_ROOT,
+    env = dict(os.environ, OSM2CLARION=cfg.o2c_root,
                O2C_CONFIG=os.path.abspath(os.path.expanduser(args.config)))
     build_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'addr', 'build_addr_area0.py')
-    cmd = [VENV_PY, build_script, addr_dir, '--shapes'] + args.shapes + [
+    cmd = [cfg.venv_py, build_script, addr_dir, '--shapes'] + args.shapes + [
         '--area', args.area, '--house-ranges', args.house_ranges]
     if args.area != 'capital':
         print('warning: only ADDRE001 and ZCODE001 are replaced; POINT001 stays as it is on --base')
     if not args.all_streets and args.area == 'capital':
-        if not ADDR_ONLY:
+        if not cfg.addr_only:
             raise SystemExit('without --all-streets this needs [poicap] addr_only_default')
-        cmd += ['--only', ADDR_ONLY]
+        cmd += ['--only', cfg.addr_only]
     if args.no_ranges_town:
         cmd += ['--no-ranges-town', args.no_ranges_town]
     if args.addresses:
@@ -365,41 +383,42 @@ def build_house_ranges(workdir, args):
             writes.append('REFER001:%s.DAT.%s=%s' % (name, ext, path))
     cmp_out, ind_out = wrap(plain)
 
-    run(sys.executable, os.path.join(O2C, 'fatedit.py'), OUT_IMG, '--write', *writes)
-    run(sys.executable, os.path.join(O2C, 'drstr_refresh.py'), OUT_IMG,
+    run(sys.executable, os.path.join(cfg.o2c, 'fatedit.py'), cfg.out_img, '--write', *writes)
+    run(sys.executable, os.path.join(cfg.o2c, 'drstr_refresh.py'), cfg.out_img,
         'REFER001:ADDRE001.DAT=%d' % len(plain), 'REFER001:ZCODE001.DAT=%d' % len(zplain))
 
-    if FAT_TIME is not None:
+    if cfg.fat_time is not None:
         from fatedit import Editor
         from fatwrite import fat_time
-        ht, hd = fat_time(FAT_TIME)
-        editor = Editor(OUT_IMG)
+        ht, hd = fat_time(cfg.fat_time)
+        editor = Editor(cfg.out_img)
         for dirname, name in (('', 'DRSTR001.DAT'), ('REFER001', 'ADDRE001.DAT.cmp'), ('REFER001', 'ADDRE001.DAT.ind'),
                               ('REFER001', 'ZCODE001.DAT.cmp'), ('REFER001', 'ZCODE001.DAT.ind')):
             entry = editor.find(dirname, name)
+            assert entry is not None, name
             entry.short[18:20], entry.short[22:24], entry.short[24:26] = hd, ht, hd
         editor.close()
 
     print('ADDRE001 %d B plain (cmp %d, ind %d)' % (len(plain), len(cmp_out), len(ind_out)))
-    print('wrote', OUT_IMG)
+    print('wrote', cfg.out_img)
 
 
-def main(workdir, args):
+def main(workdir, args, cfg: Settings):
     os.makedirs(workdir, exist_ok=True)
     run = lambda *a: subprocess.run(a, check=True)
 
     if args.house_ranges:
-        return build_house_ranges(workdir, args)
+        return build_house_ranges(workdir, args, cfg)
 
-    cardcopy.clone(BASE_IMG, OUT_IMG)
+    cardcopy.clone(cfg.base_img, cfg.out_img)
 
     point_cmp = os.path.join(workdir, 'POINT001.DAT.cmp')
     point_ind = os.path.join(workdir, 'POINT001.DAT.ind')
-    tiles_in = {t: os.path.join(workdir, t + '.DAT') for t in POI_TILES}
-    run(sys.executable, os.path.join(CARD_TOOLS, 'extract.py'), BASE_IMG, 'REFER001/POINT001.DAT.cmp', point_cmp)
-    run(sys.executable, os.path.join(CARD_TOOLS, 'extract.py'), BASE_IMG, 'REFER001/POINT001.DAT.ind', point_ind)
+    tiles_in = {t: os.path.join(workdir, t + '.DAT') for t in cfg.poi_tiles}
+    run(sys.executable, os.path.join(CARD_TOOLS, 'extract.py'), cfg.base_img, 'REFER001/POINT001.DAT.cmp', point_cmp)
+    run(sys.executable, os.path.join(CARD_TOOLS, 'extract.py'), cfg.base_img, 'REFER001/POINT001.DAT.ind', point_ind)
     for t, path in tiles_in.items():
-        run(sys.executable, os.path.join(CARD_TOOLS, 'extract.py'), BASE_IMG, 'MAPAL001/%s.DAT' % t, path)
+        run(sys.executable, os.path.join(CARD_TOOLS, 'extract.py'), cfg.base_img, 'MAPAL001/%s.DAT' % t, path)
 
     from cmp_wrap import wrap as _wrap  # noqa: F811
     ind = open(point_ind, 'rb').read()
@@ -411,16 +430,16 @@ def main(workdir, args):
     assert len(plain) == unc
 
     print('settlement fix:')
-    plain = fix_settlements(plain)
+    plain = fix_settlements(plain, cfg.settlements)
 
     print('POI extract + filter:')
-    pois_json, munis = extract_and_filter(workdir, args.areas)
+    pois_json, munis = extract_and_filter(workdir, args.areas, cfg)
 
     print('poi_point.py:')
     plain_path = os.path.join(workdir, 'POINT001.plain.DAT')
     open(plain_path, 'wb').write(plain)
     merged_path = os.path.join(workdir, 'POINT001.merged.DAT')
-    run_poi_point(plain_path, pois_json, list(tiles_in.values()), merged_path,
+    run_poi_point(plain_path, pois_json, list(tiles_in.values()), merged_path, cfg,
                   getattr(args, 'allow_placeholder_refs', False))
 
     print('orphan municipality ladder override:')
@@ -445,25 +464,26 @@ def main(workdir, args):
     open(cmp_out, 'wb').write(final_cmp)
     open(ind_out, 'wb').write(final_ind)
 
-    run(sys.executable, os.path.join(O2C, 'fatedit.py'), OUT_IMG, '--write',
+    run(sys.executable, os.path.join(cfg.o2c, 'fatedit.py'), cfg.out_img, '--write',
         *['MAPAL001:%s.DAT=%s' % item for item in tiles_out.items()],
         'REFER001:POINT001.DAT.cmp=%s' % cmp_out,
         'REFER001:POINT001.DAT.ind=%s' % ind_out)
-    run(sys.executable, os.path.join(O2C, 'drstr_refresh.py'), OUT_IMG,
+    run(sys.executable, os.path.join(cfg.o2c, 'drstr_refresh.py'), cfg.out_img,
         *['MAPAL001:%s.DAT' % t for t in tiles_out], 'REFER001:POINT001.DAT=%d' % len(final_plain))
 
-    if FAT_TIME is not None:
+    if cfg.fat_time is not None:
         from fatedit import Editor
         from fatwrite import fat_time
-        ht, hd = fat_time(FAT_TIME)
-        editor = Editor(OUT_IMG)
+        ht, hd = fat_time(cfg.fat_time)
+        editor = Editor(cfg.out_img)
         for dirname, name in ((('', 'DRSTR001.DAT'),) + tuple(('MAPAL001', t + '.DAT') for t in tiles_out)
                               + (('REFER001', 'POINT001.DAT.cmp'), ('REFER001', 'POINT001.DAT.ind'))):
             entry = editor.find(dirname, name)
+            assert entry is not None, name
             entry.short[18:20], entry.short[22:24], entry.short[24:26] = hd, ht, hd
         editor.close()
 
-    print('wrote', OUT_IMG)
+    print('wrote', cfg.out_img)
 
 
 def parser():
@@ -496,24 +516,29 @@ def parser():
 
 
 def configure(args, p):
-    global O2C, O2C_ROOT, VENV_PY, BASE_IMG, OUT_IMG, PBF, FAT_TIME, point_io, cb, clarion_tile, wrap
+    global point_io, cb, clarion_tile, wrap
     if not args.config:
         p.error('--config PATH is required (or set $O2C_CONFIG)')
     config = load_config(args.config)
+    poicap = config['poicap']
+    settlements = settlement_rows(poicap)
+    fold = poicap['fold']
+    addr_only = poicap.get('addr_only_default')
+    # a facility gets its refs and icon from the road tile it lies in, so every road tile
+    poi_tiles = config.get('road_tiles') or [poicap['poi_tile']]
     args.areas = args.area.split(',')
-    unknown = [a for a in args.areas if a not in AREA_MUNICIPALITIES]
+    unknown = [a for a in args.areas if a not in poicap['municipalities']]
     if unknown:
         p.error('unknown --area: %s' % ', '.join(unknown))
     if not args.pbf:
         args.pbf = config['data']['pbf']
     root = os.path.abspath(os.path.expanduser(args.osm2clarion))
-    O2C = os.path.join(root, 'tools')
-    O2C_ROOT = root
+    o2c = os.path.join(root, 'tools')
     required_tools = (('point_io.py', 'clarion_bg.py', 'clarion_tile.py', 'fatedit.py', 'drstr_refresh.py',
                         'cmp_wrap.py') if args.house_ranges else
                        ('extract_pois.py', 'poi_point.py', 'point_io.py', 'clarion_bg.py', 'clarion_tile.py',
                         'fatedit.py', 'drstr_refresh.py', 'cmp_wrap.py'))
-    missing = [name for name in required_tools if not os.path.isfile(os.path.join(O2C, name))]
+    missing = [name for name in required_tools if not os.path.isfile(os.path.join(o2c, name))]
     if missing:
         p.error('--osm2clarion %s is missing tools/%s' % (root, ', tools/'.join(missing)))
     if args.house_ranges and not args.shapes:
@@ -521,44 +546,48 @@ def configure(args, p):
     if args.all_streets and not args.house_ranges:
         p.error('--all-streets needs --house-ranges')
     # the POI and address tools run under this interpreter, the one with the pinned libraries
-    VENV_PY = sys.executable
+    venv_py = sys.executable
     for module in ('osmium', 'shapely'):
         try:
             __import__(module)
         except ImportError:
-            p.error('%s cannot import %s; run it as `uv run`' % (VENV_PY, module))
-    BASE_IMG = os.path.abspath(os.path.expanduser(args.base))
-    OUT_IMG = os.path.abspath(os.path.expanduser(args.out))
-    PBF = os.path.abspath(os.path.expanduser(args.pbf))
+            p.error('%s cannot import %s; run it as `uv run`' % (venv_py, module))
+    base_img = os.path.abspath(os.path.expanduser(args.base))
+    out_img = os.path.abspath(os.path.expanduser(args.out))
+    pbf = os.path.abspath(os.path.expanduser(args.pbf))
+    fat_time = None
     if args.fat_time:
         try:
-            FAT_TIME = time.mktime(time.strptime(args.fat_time, '%Y-%m-%d %H:%M:%S'))
+            fat_time = time.mktime(time.strptime(args.fat_time, '%Y-%m-%d %H:%M:%S'))
         except ValueError:
             p.error('--fat-time must be YYYY-MM-DD HH:MM:SS')
-    for label, path in (('--base', BASE_IMG), ('--pbf', PBF)):
+    for label, path in (('--base', base_img), ('--pbf', pbf)):
         if not os.path.isfile(path):
             p.error('%s file does not exist: %s' % (label, path))
     if not os.path.isdir(CARD_TOOLS):
         p.error('card tools directory does not exist: %s' % CARD_TOOLS)
-    out_parent = os.path.dirname(OUT_IMG)
+    out_parent = os.path.dirname(out_img)
     if not os.path.isdir(out_parent):
         p.error('--out parent directory does not exist: %s' % out_parent)
-    sys.path.insert(0, O2C)
+    sys.path.insert(0, o2c)
     sys.path.insert(0, CARD_TOOLS)
     import point_io as _point_io, clarion_bg as _cb, clarion_tile as _clarion_tile  # noqa: E402
     from cmp_wrap import wrap as _wrap  # noqa: E402
     point_io, cb, clarion_tile, wrap = _point_io, _cb, _clarion_tile, _wrap
-    return os.path.abspath(os.path.expanduser(args.workdir))
+    cfg = Settings(base_img=base_img, out_img=out_img, pbf=pbf, o2c=o2c, o2c_root=root, venv_py=venv_py,
+                   fat_time=fat_time, municipalities=poicap['municipalities'],
+                   settlements=settlements, fold=fold, addr_only=addr_only, poi_tiles=poi_tiles)
+    return os.path.abspath(os.path.expanduser(args.workdir)), cfg
 
 
 if __name__ == '__main__':
     arg_parser = parser()
     options = arg_parser.parse_args()
-    workdir = configure(options, arg_parser)
+    workdir, settings = configure(options, arg_parser)
     # built under a temporary name, so a run that dies leaves nothing at --out
-    final, OUT_IMG = OUT_IMG, OUT_IMG + '.tmp'
-    if os.path.exists(OUT_IMG):
-        os.remove(OUT_IMG)
-    main(workdir, options)
-    os.replace(OUT_IMG, final)
+    final, settings.out_img = settings.out_img, settings.out_img + '.tmp'
+    if os.path.exists(settings.out_img):
+        os.remove(settings.out_img)
+    main(workdir, options, settings)
+    os.replace(settings.out_img, final)
     print('renamed to', final)

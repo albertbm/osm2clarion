@@ -266,7 +266,7 @@ def graph_len(word, units=rd_encode.LENGTH_UNITS):
 
 
 def cross(L1, pc, e):
-    d = SIDE.get(e['cls'] & 0xe000)
+    d = SIDE[e['cls'] & 0xe000]
     npc = (pc[0] + d[0], pc[1] + d[1])
     k = e['other'] & 0x3fff
     if npc not in L1 or k >= len(L1[npc]['nodes']):
@@ -909,7 +909,7 @@ def check_length_time_units(L1, L2):
     st = collections.Counter()
     n = len(ratios)
     med = sorted(ratios)[n // 2] if n else None
-    ok = n == 0 or 0.85 <= med <= 1.2
+    ok = med is None or 0.85 <= med <= 1.2
     st['l2_vs_l1_links_compared'] = n
     if med is not None:
         st['median_ratio_x1000'] = round(med * 1000)
@@ -1053,7 +1053,9 @@ def check_l2_nodes_on_l1(L1, L2, tol=8):
         blocks = {x['upper'] & 0x3fff: x for x in b['nodes']}
         for k, n in enumerate(a['nodes']):
             x = blocks.get(k)
-            pc1 = l1_parcel(pc2, x['parcel']) if x else None
+            if x is None:
+                continue
+            pc1 = l1_parcel(pc2, x['parcel'])
             if pc1 not in L1 or x['child'] >= len(L1[pc1]['nodes']):
                 continue
             m = L1[pc1]['nodes'][x['child']]
@@ -1218,7 +1220,7 @@ def check_coarse_shapes(lev4, lev5, coarse, fmt=None):
                     if 'S' in g and way != {g['S'][2]}:
                         st['L%d one-way bits not the link\'s' % lv] += 1
                     if lv == 4:
-                        has5 = g.get('S', g.get('E'))[1] > 0
+                        has5 = (g['S'] if 'S' in g else g['E'])[1] > 0
                         st['L4 links level 5 has'] += has5
                         if has5 and above is None:
                             st['L4 shapes not naming their level-5 link'] += 1
@@ -1770,6 +1772,7 @@ def main(argv):
     args = ap.parse_args(argv)
 
     report = {}
+    tiles = {}
 
     if args.card:
         files = extract_card(args.card)

@@ -147,7 +147,7 @@ def load_cameras(path, roads, unit='km/h'):
         near = [w for w, (x0, y0, x1, y1) in zip(roads, boxes)
                 if x0 - 0.02 <= c['lon'] <= x1 + 0.02 and y0 - 0.01 <= c['lat'] <= y1 + 0.01] or roads
         w, d = nearest_road(near, c['lon'], c['lat'])
-        if w is None:
+        if w is None or d is None:
             raise SystemExit('camera %s has no speed and the build has no roads' % c['id'])
         c['speed_limit_kmh'] = rd_encode.speed_of(w['hw'], w.get('maxspeed'), unit)
         posted = fa_encode.parse_speed(w.get('maxspeed'), unit) is not None

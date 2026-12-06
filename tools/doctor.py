@@ -284,7 +284,7 @@ def check_base(path, profile_format, units, unit=None, info=None, writable=None)
     out.append(Result(OK, 'base card', '%s: %s%s%s' % (name, desc, ', for unit %s' % unit if unit else '', note)))
     if not info.stock_size:
         out.append(Result(WARN, 'card size', 'the image is %.1f GiB; a stock %s card is %s' % (
-            info.gib, info.series, '%d to %d GiB' % cardinfo.STOCK_GIB[info.series]),
+            info.gib, info.series, '%d to %d GiB' % cardinfo.STOCK_GIB.get(info.series or '', (14.0, 16.0))),
             'Make sure the file is a copy of the whole card, not of one partition.'))
     if info.free_bytes is not None and info.free_bytes < 256 << 20:
         out.append(Result(WARN, 'card space', 'the base card has %d MiB free; the new map has to fit' % (

@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import time
+from typing import Any, TypedDict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OSM = HERE                            # sibling format tools (rd_build.py, bg_tiles.py, ...)
@@ -128,15 +129,16 @@ def road_steps(B, also, to=None, by=None, area=None, coarse_graph=False, signpos
     turns_all = osm_paths(B)['turns']
     roads, turns = B + '/roads/roads.json', B + '/roads/turns.json'
     if area:
-        relations, sec4, _ = area_values(area)
+        relations, road_sec4, _ = area_values(area)
         sel = [sys.executable, t + '/osm_roads.py', PBF, roads,
                '--public', '--relations', ','.join(map(str, relations)), '--turns', turns_all, turns, '--ramp-names']
         seltool = t + '/osm_roads.py'
     else:
+        road_sec4 = SEC4_CELLS
         sel = [sys.executable, HERE + '/gen_roads_path.py', PBF, turns_all, roads, turns]
         seltool = HERE + '/gen_roads_path.py'
     # section 4 carries only signposts, so a tile gets one only when they are on
-    sec4 = (sec4 if area else SEC4_CELLS) if signposts else ()
+    sec4 = road_sec4 if signposts else ()
     cmds = []
     for c in CELLS:
         dest = R + '/%s.DAT' % c if c not in sec4 else R + '/%s.nosec4.DAT' % c
@@ -478,7 +480,47 @@ def copy_map(img, src):
     return sorted(files)
 
 
-def manifest(img, S, B, exp):
+class Hashed(TypedDict):
+    path: str
+    sha256: str
+
+
+class FileRow(TypedDict, total=False):
+    path: str
+    size: int
+    sha256: str
+    status: str
+    step: str
+    command: str
+    inputs: list[Hashed]
+    tools: list[Hashed]
+    inputs_from: list[str]
+    note: str
+
+
+class StepRow(TypedDict):
+    name: str
+    command: str
+    ran: Any
+    stamp: Any
+
+
+class Manifest(TypedDict, total=False):
+    card: str
+    built: str
+    tools: dict[str, str]
+    osm2clarion: dict[str, Any]
+    steps: list[StepRow]
+    files: list[FileRow]
+    missing_on_card: list[str]
+    index_problems: Any
+    unit: str
+    base: Any
+    number: int
+    slug: str
+
+
+def manifest(img, S, B, exp) -> Manifest:
     files = card_files(img)
     recipe = os.path.abspath(__file__)
     tools_rev = dict(osm2clarion=git_rev(OSM_ROOT))
@@ -487,15 +529,15 @@ def manifest(img, S, B, exp):
     osm2clarion = dict(head=buildstamp.git_head(OSM_ROOT), dirty=o2c_dirty, diff_sha256=o2c_diff_sha,
                         diff_file=os.path.basename(diff_dest) if o2c_dirty else None)
     index_bad = drstr_check(files['DRSTR001.DAT'], files)
-    rows = []
+    rows: list[FileRow] = []
     for path in sorted(files):
         data = files[path]
-        row = dict(path=path, size=len(data), sha256=sha(data))
+        row = FileRow(path=path, size=len(data), sha256=sha(data))
         if path in exp and exp[path][0] == data:
             s = exp[path][1]
             row.update(status='generated', step=s['name'], command=command(s),
-                       inputs=[dict(path=p, sha256=sha_file(p)) for p in s['inputs']],
-                       tools=[dict(path=p, sha256=sha_file(p)) for p in s['tools']])
+                       inputs=[Hashed(path=p, sha256=sha_file(p)) for p in s['inputs']],
+                       tools=[Hashed(path=p, sha256=sha_file(p)) for p in s['tools']])
             if s.get('extract'):
                 row['inputs_from'] = ['%s off %s' % (pp, i) for i, pp, _ in s['extract']]
             if s.get('note'):
@@ -518,9 +560,9 @@ def manifest(img, S, B, exp):
                        note='differs from its step output' if path in exp else 'no step produces this file')
         rows.append(row)
     missing = sorted(set(exp) - set(files))
-    steps_out = [dict(name=s['name'], command=command(s), ran=s.get('ran'),
+    steps_out = [StepRow(name=s['name'], command=command(s), ran=s.get('ran'),
                        stamp=buildstamp.load_stamp(buildstamp.stamp_path(B, s['name']))) for s in S]
-    return dict(card=final_name(img), built=time.strftime('%Y-%m-%d %H:%M:%S'), tools=tools_rev,
+    return Manifest(card=final_name(img), built=time.strftime('%Y-%m-%d %H:%M:%S'), tools=tools_rev,
                 osm2clarion=osm2clarion,
                 steps=steps_out, files=rows, missing_on_card=missing, index_problems=index_bad)
 
@@ -695,7 +737,7 @@ def main(argv):
     def opt(name, default=None):
         return argv[argv.index(name) + 1] if name in argv else default
     unit, slug = opt('--unit'), opt('--slug')
-    if unit not in UNITS or not slug:
+    if unit is None or unit not in UNITS or not slug:
         raise SystemExit(__doc__)
     global PARTIAL
     PARTIAL = '--partial' in argv
