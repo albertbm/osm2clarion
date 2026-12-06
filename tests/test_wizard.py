@@ -275,6 +275,13 @@ class TestConsent(unittest.TestCase):
         self.assertEqual(seen[0]['unit'], 'ME0')
 
 
+class TestCwsWording(unittest.TestCase):
+    def test_server_is_gone_line_only_without_a_url(self):
+        given = Run(self, ALLOW + ['--yes', '--country', 'FI', '--cws-url', 'https://cws.example/x'])
+        self.assertNotIn('CARWINGS server is gone', given.text)
+        none = Run(self, ALLOW + ['--yes', '--country', 'FI'])
+        self.assertIn('CARWINGS server is gone', none.text)
+
 class TestRerun(unittest.TestCase):
     def test_answers_come_back_as_defaults(self):
         first = Run(self, ALLOW + ['--yes', '--country', 'FI', '--cws-url', 'https://cws.example/x'])

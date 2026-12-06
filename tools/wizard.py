@@ -323,7 +323,8 @@ def address_step(s, pbf, iso2):
 
 
 def cws_step(s):
-    s.say('The factory CARWINGS server is gone, so the card\'s update points nowhere unless you run one.')
+    if s.a.cws_url is None:
+        s.say('The factory CARWINGS server is gone, so the card\'s update points nowhere unless you run one.')
     if s.a.yes and s.a.cws_url is None:
         return s.earlier.get('cws_url')
     v = s.ask('cws_url', 'CARWINGS server URL (Enter to skip)', s.earlier.get('cws_url'))
