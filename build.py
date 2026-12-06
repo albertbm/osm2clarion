@@ -401,7 +401,11 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
                 for d in iter(lambda: f.read(1 << 22), b''):
                     st.feed(d)
             versions |= st.found
-        run(tool('card_verify.py'), '--card', part, '--version', versions.pop(), '--skip', 'cmp_lst')
+        # a stock card can carry a second stamp in files this build never writes (a QY8 REFER002 at .02)
+        _, info = card_verify.verify(base, min(versions), skip=('index', 'cmp_lst', 'mmain'))
+        also = sorted(set().union(*(i['stamps'] for i in info.values())) - versions)
+        run(tool('card_verify.py'), '--card', part, '--version', min(versions), '--skip', 'cmp_lst',
+            *(['--also', *also] if also else []))
         os.replace(part, out)
         print('checked; card renamed to', out)
 

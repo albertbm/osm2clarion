@@ -26,6 +26,11 @@ class TestVersion(unittest.TestCase):
         self.assertFalse(r['passed'])
         self.assertIn('REFER001/ADDRE001.DAT.cmp carries 14/11/17/01', r['notes'])
 
+    def test_a_listed_extra_stamp_passes(self):
+        plain = {'MAPAL001/B1.DAT': stamped('17/09/01/01'), 'REFER002/POINT002.DAT': stamped('17/09/01/02')}
+        self.assertFalse(card_verify.check_version(plain, '17/09/01/01')['passed'])
+        self.assertTrue(card_verify.check_version(plain, '17/09/01/01', ['17/09/01/02'])['passed'])
+
     def test_unstamped_tile_fails(self):
         plain = {'MAPAL001/B1.DAT': b'no stamp', 'REFER001/ADDRE001.DAT.cmp': stamped('17/09/01/01')}
         self.assertFalse(card_verify.check_version(plain, '17/09/01/01')['passed'])

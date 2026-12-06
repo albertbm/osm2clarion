@@ -121,13 +121,13 @@ def read_card(img):
     return files, info, plain
 
 
-def check_version(stamps, version):
+def check_version(stamps, version, also=()):
     """stamps: {path: the stamps found in it, or its plain bytes}."""
     st, notes = collections.Counter(), []
     for p, b in sorted(stamps.items()):
         found = b if isinstance(b, set) else stamps_in(b)
         st['stamped' if found else 'no stamp'] += 1
-        if found - {version}:
+        if found - {version, *also}:
             notes.append('%s carries %s' % (p, ', '.join(sorted(found))))
         if not found and p.startswith(('MAPAL001/', 'HOUSE001/')) and p.endswith('.DAT'):
             notes.append('%s carries no DATA VERSION' % p)
@@ -240,10 +240,10 @@ def check_inventory(files, manifest, allow):
     return result('inventory', not notes, dict(files=len(files), gone=len(gone), new=len(new)), notes[:20])
 
 
-def verify(img, version, towns=False, manifest=None, allow=(), skip=()):
+def verify(img, version, towns=False, manifest=None, allow=(), skip=(), also=()):
     files, info, plain = read_card(img)
     stamps = {p: i['stamps'] for p, i in info.items() if '/' in p and not p.endswith('.ind')}
-    checks = [c() for name, c in (('version', lambda: check_version(stamps, version)),
+    checks = [c() for name, c in (('version', lambda: check_version(stamps, version, also)),
                                   ('index', lambda: check_index(files)),
                                   ('cmp_lst', lambda: check_cmp_lst(img, files)),
                                   ('mmain', lambda: check_mmain(files, info))) if name not in skip]
@@ -258,6 +258,7 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--card', required=True)
     ap.add_argument('--version', required=True)
+    ap.add_argument('--also', nargs='*', default=[], help='other stamps the card may carry, as a stock card does')
     ap.add_argument('--towns', action='store_true')
     ap.add_argument('--manifest')
     ap.add_argument('--allow-new', nargs='*', default=[])
@@ -267,7 +268,7 @@ def main(argv):
     if a.manifest:
         with open(a.manifest) as f:
             m = json.load(f)
-    checks, info = verify(a.card, a.version, a.towns, m, a.allow_new, a.skip)
+    checks, info = verify(a.card, a.version, a.towns, m, a.allow_new, a.skip, a.also)
     print('== %s ==' % os.path.basename(a.card))
     for c in checks:
         print('[%s] %s  %s' % ('PASS' if c['passed'] else 'FAIL', c['name'],
