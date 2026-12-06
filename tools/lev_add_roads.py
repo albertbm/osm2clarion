@@ -39,7 +39,7 @@ def add(src, out, P, ways, l2_tiles=()):
         import lev_graph
         dirs, gstats = lev_graph.build(ways, P, list(l2_tiles))
         # the route line is drawn from the shape of each graph link, so both come from one graph
-        stats.update({k: v[:4] for k, v in lev_roads.graph_build(levels, gstats['shapes'], P.country, keep=True).items()})
+        stats.update({k: v[:4] for k, v in lev_roads.graph_build(levels, gstats.shapes, P.country, keep=True).items()})
         for L in lev_file.section(lev, 1)['levels']:
             if L['level'] in dirs: L['dirs'] = [dirs[L['level']]]
         cells = lev_build.arcmin(*lev_build.cells_box(P.cells))
@@ -47,7 +47,7 @@ def add(src, out, P, ways, l2_tiles=()):
         fields['box_rows'] = [(sid, r) for sid, r in fields['box_rows'] if sid != 2] + [
             (2, [(5, 0, tuple(P.bounds)), (4, 0, cells)])]
         lev['fields'] = fields
-        stats.update({'graph %d' % k: gstats[k] for k in (4, 5)})
+        stats.update({'graph %d' % k: gstats.counts[k] for k in (4, 5)})
     b = lev_file.write(lev)
     with open(out, 'wb') as f:
         f.write(b)

@@ -15,9 +15,38 @@ ids are 1..n, and a link's two section-2 entries sit at its drawn first and last
 0x2000 on the id word at the last.
 """
 import collections, os, struct, sys
+from dataclasses import dataclass
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_rd, fa_encode
 from tile_scan import TileScan
+
+
+@dataclass
+class Counts:
+    oneway: int = 0
+    no_entry: int = 0
+    beside: int = 0
+    barred: int = 0
+
+    def clear(self):
+        self.oneway = self.no_entry = self.beside = self.barred = 0
+
+
+@dataclass
+class Piece:
+    links: set[tuple[int, ...]]
+    nodes: int = 0
+
+
+@dataclass
+class Pairing:
+    flag_off: int = 0
+
+
+# counts of the last oneway_links, the last check and the last link_pairing call
+oneway_counts = Counts()
+check_counts = Counts()
+pairing_counts = Pairing()
 
 
 def slot(cls):
@@ -27,11 +56,11 @@ def slot(cls):
 SLOTS = 11
 
 
-def real_entries(node):
+def real_entries(node: clarion_rd.Node) -> list[clarion_rd.Entry]:
     return [e for e in node['entries'] if not e['cls'] & 0x8000]
 
 
-def expected(rec):
+def expected(rec: clarion_rd.RdRecord) -> tuple[int, int, list[tuple[int, int]]]:
     """(nodes, link ends, [(nodes, link ends)] * 11) as the body of a parsed record implies."""
     pairs = [[0, 0] for _ in range(SLOTS)]
     for nd in rec['nodes']:
@@ -39,17 +68,17 @@ def expected(rec):
         if not ents: continue
         g = slot(nd['ncls'])
         pairs[g][0] += 1; pairs[g][1] += len(ents)
-    return sum(p[0] for p in pairs), sum(p[1] for p in pairs), [tuple(p) for p in pairs]
+    return sum(p[0] for p in pairs), sum(p[1] for p in pairs), [(p[0], p[1]) for p in pairs]
 
 
 NO_ENTRY = 0xf0ff      # regulation word: prohibited from every entry at the node
 
 
-def oneway_links(rec):
+def oneway_links(rec: clarion_rd.RdRecord) -> tuple[list[tuple[int, int, int]], list[str]]:
     """([(from node, to node, link id)] for one-way links, [problems]) of a parsed record.
-    Sets oneway_links.no_entry/beside/barred counts for the regulation records around them."""
-    ends, out, bad = {}, [], []
-    oneway_links.no_entry = oneway_links.beside = oneway_links.barred = 0
+    Sets oneway_counts.no_entry/beside/barred for the regulation records around them."""
+    ends: dict[tuple[int, int, int, int], list[tuple[int, int]]] = {}; out: list[tuple[int, int, int]] = []; bad: list[str] = []
+    oneway_counts.clear()
     for i, nd in enumerate(rec['nodes']):
         ents = nd['entries']
         leaving = [k << 12 | 0xff for k, e in enumerate(ents) if not e['cls'] & 0x8000 and e['w5'] & 0xc000 == 0x4000]
@@ -60,10 +89,10 @@ def oneway_links(rec):
             if e['other'] & 0x4000: continue
             regs = [x & 0xf0ff for x in e['extra'][:clarion_rd.reg_count(e['w5'])]]   # X08-02 sets bits 8-11
             if e['w5'] & 0xc000 == 0x8000:
-                if NO_ENTRY in regs: oneway_links.no_entry += 1
+                if NO_ENTRY in regs: oneway_counts.no_entry += 1
             elif leaving:
-                oneway_links.beside += 1
-                if set(leaving) <= set(regs): oneway_links.barred += 1
+                oneway_counts.beside += 1
+                if set(leaving) <= set(regs): oneway_counts.barred += 1
             ends.setdefault((e['cls'] & 0xf, e['id'] & 0x1fff, min(i, e['other']), max(i, e['other'])), []).append((i, e['w5'] & 0xc000))
     for (_, lid, _, _), l in ends.items():
         if len(l) != 2: continue
@@ -77,11 +106,11 @@ def oneway_links(rec):
 END_FLAG = 0x2000
 
 
-def link_pairing(shapes, rec, strict_flag=True):
+def link_pairing(shapes, rec: clarion_rd.RdRecord, strict_flag=True):
     """(links paired, [problems]) between a parcel's shapes and its section-2 record: per
     class the shape link ids must be 1..n, and each link's two entries must sit at its drawn
     first and last point with END_FLAG on the last only (counted, not failed, when not strict_flag)."""
-    bad = []; per = collections.defaultdict(list); link_pairing.flag_off = 0
+    bad = []; per = collections.defaultdict(list); pairing_counts.flag_off = 0
     for sh in shapes:
         per[sh['cls']] += sh['links']
     for cls, ids in sorted(per.items()):
@@ -102,7 +131,7 @@ def link_pairing(shapes, rec, strict_flag=True):
             if set(at) != {first, last}:
                 bad.append('link %d/%d: drawn %s..%s, entries at %s' % (key + (first, last, sorted(at)))); continue
             if at[last] is not True or at[first] is not False:
-                link_pairing.flag_off += 1
+                pairing_counts.flag_off += 1
                 if strict_flag:
                     bad.append('link %d/%d: end flag at %s, drawn last point is %s' % (key + ([p for p, f in en if f], last)))
             n += 1
@@ -116,9 +145,9 @@ def part_a(plain, level):
     return plain[:2 * max(o + n for o, n in units if o != 0xffffffff)]
 
 
-def check(plain, level=1, country=None):
+def check(plain: bytes, level=1, country=None):
     """(header problems, body problems) for one inflated record, both empty when it passes."""
-    check.oneway = check.no_entry = check.beside = check.barred = 0
+    check_counts.clear()
     pa = part_a(plain, level)
     w = struct.unpack('>%dH' % (len(pa) // 2), pa[:len(pa) // 2 * 2])
     hp, bp = [], []
@@ -151,8 +180,8 @@ def check(plain, level=1, country=None):
             if (e['cls'] >> 8) & 0xf != far:
                 bp.append('node %d entry class %04x, far node class %d' % (i, e['cls'], far))
     ow, bad = oneway_links(rec)
-    check.oneway = len(ow)
-    check.no_entry, check.beside, check.barred = oneway_links.no_entry, oneway_links.beside, oneway_links.barred
+    check_counts.oneway = len(ow)
+    check_counts.no_entry, check_counts.beside, check_counts.barred = oneway_counts.no_entry, oneway_counts.beside, oneway_counts.barred
     return hp, bp + bad
 
 
@@ -200,11 +229,11 @@ def pieces(plains, level=1):
                 else:
                     links.setdefault(rc + (e['cls'] & 0xf, e['id'] & 0x1fff), me)
                     if not e['other'] & 0x4000: union(me, rc + (e['other'],))
-    groups = collections.defaultdict(lambda: [set(), 0])
+    groups = collections.defaultdict(lambda: Piece(set()))
     for n in list(parent):
-        groups[find(n)][1] += 1
-    for lk, n in links.items(): groups[find(n)][0].add(lk)
-    return sorted(((g, n) for g, n in groups.values()), key=lambda c: -c[1])
+        groups[find(n)].nodes += 1
+    for lk, n in links.items(): groups[find(n)].links.add(lk)
+    return sorted(((g.links, g.nodes) for g in groups.values()), key=lambda c: -c[1])
 
 OPPOSITE = {0x8000: 0xc000, 0xc000: 0x8000, 0xa000: 0xe000, 0xe000: 0xa000}
 
@@ -264,10 +293,10 @@ def check_tile(tile, country=None):
             countries[(r.level, struct.unpack_from('>%dH' % (off - 26), plain, 52))] += 1
             tally[(r.level, 'header', not hp)] += 1
             tally[(r.level, 'body', not bp)] += 1
-            tally[(r.level, 'one-way links', True)] += check.oneway
-            tally[(r.level, 'one-way no-entry records', True)] += check.no_entry
-            tally[(r.level, 'entries beside a leaving one-way', True)] += check.beside
-            tally[(r.level, 'of them barred from it', True)] += check.barred
+            tally[(r.level, 'one-way links', True)] += check_counts.oneway
+            tally[(r.level, 'one-way no-entry records', True)] += check_counts.no_entry
+            tally[(r.level, 'entries beside a leaving one-way', True)] += check_counts.beside
+            tally[(r.level, 'of them barred from it', True)] += check_counts.barred
             if not bp: tally[(r.level, 'header where the body is sound', not hp)] += 1
             pp = []
             sr = shapes.get(r.level, {}).get(struct.unpack_from('>HH', plain, 0)) if not bp else None
@@ -277,7 +306,7 @@ def check_tile(tile, country=None):
                     n, pp = link_pairing(sh, clarion_rd.parse_record(part_a(plain, r.level)), r.level == 1)
                     tally[(r.level, 'pairing', not pp)] += 1
                     tally[(r.level, 'links paired', True)] += n
-                    tally[(r.level, 'end flag off', True)] += link_pairing.flag_off
+                    tally[(r.level, 'end flag off', True)] += pairing_counts.flag_off
                 else:
                     tally[(r.level, 'pairing skipped, a shape does not parse', True)] += 1
             if (hp or bp or pp) and len(bad) < 20: bad.append((r.level, r.slot, r.k, hp[:3], bp[:3] + pp[:3]))

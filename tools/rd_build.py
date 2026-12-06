@@ -1425,9 +1425,9 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
                                                dirs=[l[10] for l in P['links']], ids=ids, link_w4=link_w4,
                                                oneway_regs=oneway_regs, l2_twin=l2_flags, l1_pair=l1_pair,
                                                l1_next=l1_next)
-        encode_parcels.regs_written += rd_encode.build_record_edges.regs_written
-        encode_parcels.regs_dropped += rd_encode.build_record_edges.regs_dropped
-        encode_parcels.regs_covered += rd_encode.build_record_edges.regs_covered
+        encode_parcels.regs_written += rd_encode.edge_regs.written
+        encode_parcels.regs_dropped += rd_encode.edge_regs.dropped
+        encode_parcels.regs_covered += rd_encode.edge_regs.covered
         groups = link_groups(P['links'], chain, up, upper_was.get(pc) if upper_was else None)
         chains = chains_of(P['links'], idx, chain, ids, groups)
         L = P['links']

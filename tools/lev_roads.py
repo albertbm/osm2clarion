@@ -47,8 +47,11 @@ check() runs it over a stock coarse file.
 import collections, json, math, os, sys, struct, zlib
 from typing import Any
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import lev_coarse, clarion_bg, clarion_profile, rd_build
+import lev_coarse, clarion_bg, clarion_profile, lev_file, rd_build
 from clarion_tile import addr_of, enc_addr, pad256
+
+# (class, route number, points, link id, level-5 link id, direction, ring): one coarse graph link
+LinkShape = tuple[int, str | None, list[tuple[int, int]], int, int | None, int, bool]
 
 L4_TAIL = 0x0318         # per-parcel token seen in a shipped level-4 pair; any value, same in both
 L3_TAIL = 0x02d4
@@ -616,7 +619,7 @@ def put(D, level, row, col, items, country, keep):
     return len(shapes), sum(len(it[2]) for it in items), len(labels)
 
 
-def build(levels, ways, origin, country, keep=False, only=(3, 4, 5)):
+def build(levels: dict[int, list[lev_file.LevDir]], ways, origin, country, keep=False, only=(3, 4, 5)):
     """Put road shapes into a coarse file's section-1 directories, as lev_build lays them
     out: levels {level: [directory]}, rows of records {'plain': bytes}, background in the
     last pair of each column. Returns {level: (records, shapes, points, labels)}.
@@ -652,7 +655,8 @@ def build(levels, ways, origin, country, keep=False, only=(3, 4, 5)):
     return stats
 
 
-def graph_build(levels, links, country, keep=False):
+def graph_build(levels: dict[int, list[lev_file.LevDir]], links: dict[int, dict[tuple[int, int], list[LinkShape]]],
+                country: int, keep: bool = False) -> dict[int, tuple[int, int, int, int, int]]:
     """Levels 4 and 5 from the coarse graph: links is {level: {(row, col): [(class, ref,
     points, link id, level-5 link id, direction, ring)]}} from lev_graph.link_shapes, one item for
     each graph link, between its two nodes and under its class and id. Returns {level:

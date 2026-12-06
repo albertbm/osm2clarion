@@ -10,6 +10,7 @@ L2-over-L1 sums on B30R070R, B48R060R and LEV3456R). Code 3 is 20 m and 4 s: its
 values are 820 and 410, and a ferry's fixed metres per time step holds across all four codes.
 """
 import math, os, struct, sys
+from dataclasses import dataclass
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_bg, clarion_format, clarion_tile, fa_encode
 
@@ -185,6 +186,17 @@ def mirror_cell(cell, side):
     """The twin's L2 cell across a parcel border: own cell with the border row or column flipped."""
     return MIRROR_SIDE[side](cell >> 14, (cell >> 6) & 3)
 
+@dataclass
+class EdgeRegs:
+    written: int = 0
+    dropped: int = 0
+    covered: int = 0
+
+
+# turn regulations of the last build_record_edges call
+edge_regs = EdgeRegs()
+
+
 def build_record_edges(level, y0, x0, row, col, nodes, links, edges, compress=True, classes=None,
                        speeds=None, regs=None, country=None, dirs=None, ids=None, oneway_regs=True,
                        l2_twin=None, class_codes=None, node_flags=None, link_w4=None, l1_pair=None, l1_next=None,
@@ -237,33 +249,33 @@ def build_record_edges(level, y0, x0, row, col, nodes, links, edges, compress=Tr
         adj[i].append((twin, 0, side | ncls[i] << 8 | (adj[i][0][2] & 0xff), adj[i][0][3] & 0x8000,
                        adj[i][0][4] & 0xc000, 0, 0, None))
     extras = {}
-    build_record_edges.regs_written = 0
-    build_record_edges.regs_dropped = 0
-    build_record_edges.regs_covered = 0
+    edge_regs.written = edge_regs.dropped = edge_regs.covered = 0
     if oneway_regs and dirs:
         for (nd, k), words in oneway_regulations(adj, real).items():
             extras[(nd, k)] = words
     for nd, fl, tl in regs or []:
         fi, ti = slot.get((nd, fl)), slot.get((nd, tl))
         if fi is None or ti is None or fi > 14 or ti > 14:
-            build_record_edges.regs_dropped += 1; continue
+            edge_regs.dropped += 1; continue
         if not FMT.oneway_end_words and (adj[nd][ti][5] == 0x8000 or fi == ti and adj[nd][fi][5] == 0x4000):
-            build_record_edges.regs_covered += 1; continue   # no traffic makes that turn: X08-02 writes no word for it
+            edge_regs.covered += 1; continue   # no traffic makes that turn: X08-02 writes no word for it
         w = regulation_word(fi)
         lst = extras.setdefault((nd, ti), [])
         if w in lst or regulation_word(ALL_ENTRIES) in lst:
-            build_record_edges.regs_covered += 1; continue   # already prohibited
+            edge_regs.covered += 1; continue   # already prohibited
         if len(lst) >= 14:          # w5 bits 6-13 hold the count; 14 is as far as this was tested
-            build_record_edges.regs_dropped += 1; continue
-        lst.append(w); build_record_edges.regs_written += 1
+            edge_regs.dropped += 1; continue
+        lst.append(w); edge_regs.written += 1
     body = []
     for old in order:
         x, y = nodes[old]; ents = adj[old]
         if not ents: continue
+        oc = ncls[old]
+        assert oc is not None    # an entry means a link ends here, and node_classes gave that node its class
         # the entry count shares its word with x, so 15 is the ceiling; above it x is corrupted
         assert len(ents) <= 15, 'node %r has %d entries, too many for the count nibble' % (nodes[old], len(ents))
         flag = node_flags[old] if node_flags else END_FLAG if l2_twin and l2_twin[old] else 0
-        body += [(len(ents) << 12) | x, ncls[old] << 12 | y, flag]
+        body += [(len(ents) << 12) | x, oc << 12 | y, flag]
         for k, (other, lid, cls, a, length, ow, w4, _) in enumerate(ents):
             ex = regulation_order(extras.get((old, k), ()), k)
             body += [other, w4, ow | len(ex) << 6, lid, cls, a, length] + ex

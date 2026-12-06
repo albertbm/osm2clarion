@@ -1067,7 +1067,7 @@ class TestRoadGraph(unittest.TestCase):
         plain, _ = rd_encode.build_record_edges(1, 96, 898, 7, 9, self.NODES, self.LINKS, {2: (0xc000, 17)},
                                                 country=352, dirs=[1, -1, 0])
         self.assertEqual(rd_check.check(plain, 1, 352), ([], []))
-        self.assertEqual(rd_check.check.oneway, 2)
+        self.assertEqual(rd_check.check_counts.oneway, 2)
         ow, bad = rd_check.oneway_links(clarion_rd.parse_record(plain))
         self.assertEqual((sorted((i, j) for i, j, _ in ow), bad), ([(0, 2), (3, 2)], []))
         self.assertEqual(rd_encode.oneway_bits(-1), (0x8000, 0x4000))
@@ -1076,7 +1076,7 @@ class TestRoadGraph(unittest.TestCase):
         plain, _ = rd_encode.build_record_edges(1, 96, 898, 7, 9, self.NODES, self.LINKS, {},
                                                 country=352, dirs=[1, -1, 0])
         self.assertEqual(rd_check.check(plain, 1, 352), ([], []))
-        self.assertEqual((rd_check.check.oneway, rd_check.check.no_entry, rd_check.check.beside, rd_check.check.barred),
+        self.assertEqual((rd_check.check_counts.oneway, rd_check.check_counts.no_entry, rd_check.check_counts.beside, rd_check.check_counts.barred),
                          (2, 2, 3, 3))
         rec = clarion_rd.parse_record(plain)
         for nd in rec['nodes']:
@@ -1088,15 +1088,15 @@ class TestRoadGraph(unittest.TestCase):
         plain, _ = rd_encode.build_record_edges(1, 96, 898, 7, 9, self.NODES, self.LINKS, {},
                                                 country=352, dirs=[1, -1, 0], oneway_regs=False)
         rd_check.check(plain, 1, 352)
-        self.assertEqual((rd_check.check.oneway, rd_check.check.no_entry, rd_check.check.beside, rd_check.check.barred),
+        self.assertEqual((rd_check.check_counts.oneway, rd_check.check_counts.no_entry, rd_check.check_counts.beside, rd_check.check_counts.barred),
                          (2, 0, 3, 0))
 
     def test_oneway_regulations_with_turns(self):
         self.assertEqual(rd_encode.regulation_order([0x00ff, 0x20ff, 0x10ff], 1), [0x20ff, 0x00ff, 0x10ff])
         plain, _ = rd_encode.build_record_edges(1, 96, 898, 7, 9, self.NODES, self.LINKS, {},
                                                 country=352, dirs=[1, 0, 0], regs=[(0, 2, 0), (0, 2, 0), (1, 1, 0)])
-        self.assertEqual(rd_encode.build_record_edges.regs_written, 1)
-        self.assertEqual((rd_encode.build_record_edges.regs_covered, rd_encode.build_record_edges.regs_dropped), (2, 0),
+        self.assertEqual(rd_encode.edge_regs.written, 1)
+        self.assertEqual((rd_encode.edge_regs.covered, rd_encode.edge_regs.dropped), (2, 0),
                          'every restriction not written is counted')
         self.assertEqual(rd_check.check(plain, 1, 352), ([], []))
         rec = clarion_rd.parse_record(plain)
@@ -1844,7 +1844,7 @@ class TestLinkNumbering(unittest.TestCase):
         self.assertEqual(len(bad), len(P['links']))
         self.assertTrue(all('end flag' in b for b in bad))
         n, bad = rd_check.link_pairing(shapes, g, strict_flag=False)
-        self.assertEqual((bad, rd_check.link_pairing.flag_off), ([], len(P['links'])))
+        self.assertEqual((bad, rd_check.pairing_counts.flag_off), ([], len(P['links'])))
         shapes[0]['links'][0] += 100
         n, bad = rd_check.link_pairing(shapes, clarion_rd.parse_record(rec[0]))
         self.assertTrue(any('want 1..' in b for b in bad), bad)

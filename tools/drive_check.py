@@ -248,7 +248,7 @@ class Graph:
         for pc in sorted(L1):
             for k in range(len(L1[pc]['nodes'])):
                 index[pc, k] = len(index)
-        self.place = [None] * len(index)
+        self.place = [(0.0, 0.0)] * len(index)    # every slot is set below
         self.out = [[] for _ in index]
         self.bars = [None] * len(index)
         self.st = collections.Counter()
@@ -287,7 +287,8 @@ class Graph:
         """Quickest paths from one node over (node, entry arrived by) states, a state packed
         as node << 4 | entry + 1: ({state: time}, {state: (state before, link key)})."""
         s0 = start << 4
-        best, before, heap = {s0: 0}, {s0: (None, None)}, [(0, s0)]
+        best, heap = {s0: 0}, [(0, s0)]
+        before: dict[int, tuple[int | None, tuple | None]] = {s0: (None, None)}
         while heap:
             t, s = heapq.heappop(heap)
             if t > best[s]:
@@ -318,16 +319,22 @@ class Graph:
     def tree(self, start):
         """Quickest-path tree from one node: {node: (node before, link key)}."""
         best, before = self.states(start)
-        return {i: ((before[s][0] >> 4 if before[s][0] is not None else None), before[s][1])
-                for i, s in self.ends(best).items()}
+        out = {}
+        for i, s in self.ends(best).items():
+            prev, link = before[s]
+            out[i] = (prev >> 4 if prev is not None else None, link)
+        return out
 
     def path(self, before, s):
         """[(node the link is left from, link key)] up to state s."""
         out = []
-        while before[s][0] is not None:
-            if before[s][1] is not None:
-                out.append((before[s][0] >> 4, before[s][1]))
-            s = before[s][0]
+        while True:
+            prev, link = before[s]
+            if prev is None:
+                break
+            if link is not None:
+                out.append((prev >> 4, link))
+            s = prev
         return out[::-1]
 
     def routes(self, count, seed=1, per=12):

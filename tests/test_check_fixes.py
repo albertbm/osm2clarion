@@ -56,10 +56,10 @@ class TestDrstrRefresh(unittest.TestCase):
 
 class TestRdCheck(unittest.TestCase):
     def test_tallies_are_zero_after_an_early_return(self):
-        check = rd_check.check
+        check = rd_check.check_counts
         check.no_entry = check.beside = check.barred = 7       # left over from an earlier record
         with mock.patch.object(rd_check.clarion_rd, 'parse_record', return_value={}):
-            check(b'\0' * 64)
+            rd_check.check(b'\0' * 64)
         self.assertEqual((check.oneway, check.no_entry, check.beside, check.barred), (0, 0, 0, 0))
 
 
