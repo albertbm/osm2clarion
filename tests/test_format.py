@@ -397,9 +397,10 @@ class TestQY7Roads(unittest.TestCase):
 
     def test_coarse_graph_directory_and_selector(self):
         import lev_graph
-        old = rd_build.FMT
+        old, old_origin = rd_build.FMT, rd_build.ORIGIN
         try:
             rec = {(3, 5): dict(a=b'AAAA', b=b'BB')}
+            rd_build.ORIGIN = (32, 904)
             rd_build.FMT = QY7
             self.assertEqual(lev_graph.marker(4, 5, 1), 0x2100)   # (5 - 1 + 1) % 5 == 0
             self.assertEqual(lev_graph.marker(5, 2, 2), 0x4100)
@@ -407,12 +408,19 @@ class TestQY7Roads(unittest.TestCase):
             self.assertEqual((D['typ'], D['pairs'], D['cols']), (0x91, 88, 44))
             self.assertEqual(D['rows'][3][10:12], [dict(plain=b'AAAA'), dict(plain=b'BB')])
             rd_build.FMT = QY8
+            rd_build.ORIGIN = (32, 896)
             self.assertEqual(lev_graph.marker(4, 5, 1), 0x2100 + 0x2000 * 4)
+            self.assertEqual(lev_graph.marker(5, 2, 2), 0x2100)
+            # stock 2017 grid: one step on from the same indices at the Iceland origin
+            rd_build.ORIGIN = (32, 904)
+            self.assertEqual(lev_graph.marker(4, 5, 1), 0x2100)
+            self.assertEqual(lev_graph.marker(5, 2, 2), 0x4100)
+            self.assertEqual(lev_graph.marker(4, 29, 20), 0x2100)   # stock 2017 L4 parcel (29, 20)
             D = lev_graph.directory(4, rec, (32, 904), (120, 32, 904, 992), QY8)
             self.assertEqual((D['typ'], D['pairs']), (0x81, 44))
             self.assertEqual(D['rows'][3][5], dict(raw=(b'AAAA', b'BB')))
         finally:
-            rd_build.FMT = old
+            rd_build.FMT, rd_build.ORIGIN = old, old_origin
         self.assertTrue(lev_graph.two_records(QY7))
         self.assertFalse(lev_graph.two_records(QY8))
 

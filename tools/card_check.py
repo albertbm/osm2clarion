@@ -7,6 +7,11 @@ measured off factory tiles, and diff a card against the previous one field by fi
                   [--factory TILE ... [--factory-lev LEV3456R.DAT]] [--json]
     card_check.py --tiles TILE ... [--lev LEV3456R.DAT] [--roads roads.json]
                   [--factory TILE ... [--factory-lev LEV3456R.DAT]] [--json]
+    card_check.py --card A.img --base BASE.img --cells C,C...
+
+With --base (an area-mode card and the card it was made from) only two rules run: the
+coarse graph's child-grid selectors equal the base card's for the parcels both have, and
+nothing outside the cells differs from the base, tile by tile and parcel by parcel.
 
 With --card, MAPAL001/*.DAT and LEV3456R.DAT are read straight off the FAT image (no
 mount, no full-image load). With --tiles, the files are given directly - useful for a
@@ -1590,6 +1595,90 @@ def check_road_continuity(drawn, L1, L2, lev4, lev5):
     return result('road_continuity', ok, st, notes)
 
 
+# Rules against the card an area-mode build started from, which the builder's own formulas
+# do not touch.
+
+def rec_bytes(r):
+    return None if r is None else r.get('plain') or b''.join(r['raw'])
+
+
+def check_marker_vs_base(lev_card, lev_base):
+    """Every level-4 and level-5 part B of the card carries the selector the base card has
+    for the same parcel. A parcel the base lacks is not held against anything."""
+    st = collections.Counter()
+    notes = []
+    if lev_card.get('origin') != lev_base.get('origin'):
+        notes.append('the card grid starts at %s, the base at %s' % (lev_card.get('origin'), lev_base.get('origin')))
+    for level in (4, 5):
+        for pc, (a, b) in sorted(lev_card.get(level, {}).items()):
+            other = lev_base.get(level, {}).get(pc)
+            if other is None:
+                st['L%d without a base record' % level] += 1
+                continue
+            st['L%d compared' % level] += 1
+            if b['marker'] != other[1]['marker']:
+                st['L%d differing' % level] += 1
+                if len(notes) < 10:
+                    notes.append('L%d parcel %s: selector %#06x, the base has %#06x' % (level, pc, b['marker'], other[1]['marker']))
+    if not st['L4 compared'] and not st['L5 compared']:
+        notes.append('no parcel is on both cards, nothing is held against the base')
+    return result('marker_vs_base', not notes, st, notes)
+
+
+def lev_outside_cells(card, base, squares):
+    """Slots of LEV3456R.DAT outside the cells that differ between two read files: [(section, level, row, slot)]."""
+    import road_strip
+    diff = []
+    for sa, sb in zip(card['sections'], base['sections']):
+        for la, lb in zip(sa['levels'], sb['levels']):
+            if len(la['dirs']) != len(lb['dirs']):
+                diff.append((sa['id'], la['level'], 'dirs', len(la['dirs'])))
+                continue
+            for da, db in zip(la['dirs'], lb['dirs']):
+                two = da['pairs'] == 2 * da['cols']
+                for i, (ra, rb) in enumerate(zip(da['rows'], db['rows'])):
+                    ra, rb = ra or [None] * da['pairs'], rb or [None] * da['pairs']
+                    for k, (x, y) in enumerate(zip(ra, rb)):
+                        if road_strip.parcel_in_cells(la['level'], da, i, k // 2 if two else k, squares):
+                            continue
+                        if rec_bytes(x) != rec_bytes(y):
+                            diff.append((sa['id'], la['level'], i, k))
+    return diff
+
+
+def check_area_untouched(card_img, base_img, cells):
+    """In area mode only the cells' tiles, and the coarse parcels over them, may differ from the base card."""
+    import fatread
+    import road_strip
+
+    def take(img):
+        fs = fatread.Fat32(img)
+        out = {path.upper(): (size, fs.md5(clus, size)) for path, size, clus, mt in fs.walk()
+               if size is not None and path.upper().startswith('/MAPAL001/') and path.upper().endswith('.DAT')}
+        lev = fs.read(next(p for p in out if p.endswith('/LEV3456R.DAT')))
+        fs.close()
+        return out, lev
+    (a, lev_a), (b, lev_b) = take(card_img), take(base_img)
+    ours = {'/MAPAL001/%s.DAT' % c.upper() for c in cells}
+    st = collections.Counter(tiles=len(b))
+    notes = []
+    for path in sorted(set(b) - {'/MAPAL001/LEV3456R.DAT'}):
+        if path in ours:
+            st['rebuilt'] += 1
+        elif path not in a:
+            notes.append('%s: gone from the card' % path)
+        elif a[path] != b[path]:
+            st['tiles outside the cells that differ'] += 1
+            notes.append('%s: differs from the base card' % path)
+    notes += ['%s: not on the base card' % p for p in sorted(set(a) - set(b))]
+    la, lb = lev_file.read(lev_a), lev_file.read(lev_b)
+    bad = lev_outside_cells(la, lb, road_strip.cell_squares(cells))
+    st['LEV3456R slots outside the cells that differ'] = len(bad)
+    st['LEV3456R bytes'], st['base LEV3456R bytes'] = len(lev_a), len(lev_b)
+    notes += ['LEV3456R section %d level %d row %s slot %s differs from the base card' % d for d in bad[:10]]
+    return result('area_untouched', not notes, st, notes)
+
+
 def run_all(L1, L2, SH1, lev4, lev5, origin=None, coarse=None, fmt=None, drawn=None, SH2=None):
     out = []
     out.append(check_expansion(L1, L2))
@@ -1768,11 +1857,27 @@ def main(argv):
     ap.add_argument('--factory', nargs='*', default=[])
     ap.add_argument('--factory-lev')
     ap.add_argument('--json', action='store_true')
+    ap.add_argument('--base', help='the card an area-mode build started from: run the rules against it, and no others')
     ap.add_argument('--cells', default='', help='road cells the card must carry, comma-separated')
     args = ap.parse_args(argv)
 
     report = {}
     tiles = {}
+
+    if args.base:
+        if not args.card:
+            ap.error('--base needs --card')
+        cells = [c for c in args.cells.split(',') if c]
+        cards = {}
+        for tag, img in (('card', args.card), ('base', args.base)):
+            import fatread
+            fs = fatread.Fat32(img)
+            cards[tag] = load_lev(fs.read(next(p for p, size, clus, mt in fs.walk()
+                                               if size is not None and p.upper().endswith('/LEV3456R.DAT'))))
+            fs.close()
+        checks = [check_marker_vs_base(cards['card'], cards['base']), check_area_untouched(args.card, args.base, cells)]
+        print_report(os.path.basename(args.card), checks)
+        return 0 if all(c['passed'] for c in checks) else 1
 
     if args.card:
         files = extract_card(args.card)

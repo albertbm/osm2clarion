@@ -33,6 +33,36 @@ class TestEmptyInputs(unittest.TestCase):
             self.assertTrue(c['passed'], c['name'])
 
 
+class TestBaseRules(unittest.TestCase):
+    def lev(self, marker, level=4):
+        return {level: {(29, 20): (None, dict(marker=marker))}, 'origin': (32, 904)}
+
+    def test_the_selector_must_equal_the_base_cards(self):
+        ok = card_check.check_marker_vs_base(self.lev(0x2100), self.lev(0x2100))
+        self.assertTrue(ok['passed'])
+        self.assertEqual(ok['counts']['L4 compared'], 1)
+        old = card_check.check_marker_vs_base(self.lev(0xa100), self.lev(0x2100))   # the finland-ze1.img values
+        self.assertFalse(old['passed'])
+        self.assertIn('0xa100', old['notes'][0])
+
+    def test_a_card_that_shares_no_parcel_holds_nothing(self):
+        r = card_check.check_marker_vs_base(self.lev(0x2100), {4: {}, 5: {}, 'origin': (32, 904)})
+        self.assertFalse(r['passed'])
+
+    def test_a_coarse_parcel_outside_the_cells_must_equal_the_base(self):
+        def lev(slot_in, slot_out):
+            rows = [None] * 44
+            rows[28] = [None] * 44
+            rows[28][24], rows[28][28] = slot_in, slot_out     # B58R048R covers cols 24..27
+            D = dict(box=(0, 0, 0, 0), cols=44, y=32, x=65416, typ=0x81, pairs=44, rows=rows)
+            return dict(sections=[dict(id=2, levels=[dict(level=4, typ=0x81, dirs=[D])])])
+        import road_strip
+        sq = road_strip.cell_squares(['B58R048R'])
+        base = lev({'plain': b'old'}, {'plain': b'keep'})
+        self.assertEqual(card_check.lev_outside_cells(lev({'plain': b'ours'}, {'plain': b'keep'}), base, sq), [])
+        self.assertEqual(card_check.lev_outside_cells(lev({'plain': b'ours'}, None), base, sq), [(2, 4, 28, 28)])
+
+
 class TestL2TripleW4(unittest.TestCase):
     def cards(self, w2, w4):
         # a level-2 node whose child is level-1 node 0 of parcel (0, 0), an edge node on its east line

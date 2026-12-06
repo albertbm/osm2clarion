@@ -226,9 +226,14 @@ def geo_of(child: Layer, gid: Gid) -> Geo:
 
 
 def marker(level, row, col):
-    """The five rotating child-grid selectors used by factory level-4 and level-5 part B."""
-    k = (row - col) if level == 4 else (col - row)
-    return 0x2100 + 0x2000 * ((k + rd_build.FMT.marker_shift) % 5)
+    """The five rotating child-grid selectors used by factory level-4 and level-5 part B. They
+    follow absolute position: calibrated at origin (32, 896), a shift of the origin moves k."""
+    oy, ox = rd_build.ORIGIN
+    if level == 4:
+        k = row - col + ((oy - ox) - (32 - 896)) // 2
+    else:
+        k = col - row + ((ox - oy) - (896 - 32)) // 8
+    return 0x2100 + 0x2000 * (k % 5)
 
 
 def encodable(length_m, kmh):
