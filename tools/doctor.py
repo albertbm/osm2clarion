@@ -481,8 +481,9 @@ def area_boxes(P, raw, names):
     return boxes
 
 
-def run_checks(args, build):
-    """Every check for these flags, as a list of Result. `build` is the build.py module."""
+def run_checks(args, build, quick=False):
+    """Every check for these flags, as a list of Result. `build` is the build.py module. `quick` keeps
+    the ones a build start needs: tools, base card, consent tool and an extract that is named."""
     import clarion_profile
     P = clarion_profile.load(args['profile']) if 'profile' in args else clarion_profile.default()
     mode = P.build.get('mode', 'generate')
@@ -518,6 +519,12 @@ def run_checks(args, build):
         if u and units:
             results += check_consent_cmd(u, units.get(u, {}).get('consent_cmd'),
                                          units.get(u, {}).get('consent') == 'required')
+    pbf = args.get('osm') or (raw.get('data', {}).get('pbf') and data_path(raw['data']['pbf'], root)) or P.osm
+    if quick:
+        # a restamp or a map copy reads no extract; a build with none named fails in its own step
+        if pbf and not args.get('no-extract'):
+            results += check_osm(os.path.abspath(os.path.expanduser(pbf)), {}, float(args.get('max-age', DEFAULT_MAX_AGE)))
+        return results
     card_bytes = os.path.getsize(base) if base and os.path.isfile(base) else (
         info0.size if info0 else GUESS_CARD)
     work = os.path.abspath(os.path.expanduser(args['work'])) if args.get('work') else os.path.abspath('build')
@@ -530,7 +537,6 @@ def run_checks(args, build):
     work_gib = float(P.build.get('work_gb', WORK_GIB.get(mode, 1.0)))
     results += check_disk(mode, card_bytes, work, out_dir, shares, work_gib, cards=max(1, len(unit_names)))
     names = [n for n in args.get('area', '').split(',') if n]
-    pbf = args.get('osm') or (raw.get('data', {}).get('pbf') and data_path(raw['data']['pbf'], root)) or P.osm
     if pbf:
         pbf = os.path.abspath(os.path.expanduser(pbf))
     results += check_osm(pbf, area_boxes(P, raw, names), float(args.get('max-age', DEFAULT_MAX_AGE)))
@@ -539,6 +545,13 @@ def run_checks(args, build):
     cws = raw.get('cws_url') or any(units.get(u, {}).get('cws_url') for u in unit_names)
     results += check_cws(cws)
     return results
+
+
+def quick(args, build):
+    """(text, failed) for the checks a build runs before it starts: only what is not OK is listed."""
+    results = run_checks(args, build, quick=True)
+    bad = [r for r in results if r.level != OK]
+    return (render(bad).rsplit('\n\n', 1)[0] if bad else ''), any(r.level == FAIL for r in bad)
 
 
 def render(results):

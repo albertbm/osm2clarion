@@ -224,6 +224,29 @@ class TestRerun(unittest.TestCase):
         self.assertNotIn('cws_url', again.local_file('finland.toml'))
 
 
+class TestDoctor(unittest.TestCase):
+    def test_a_failure_gives_exit_one_and_still_prints_the_command(self):
+        bad = lambda args: [doctor.Result(doctor.FAIL, 'base card', 'not there', 'Pass the right image.')]
+        r = Run(self, ALLOW + FI + ['--yes'], checks=bad)
+        self.assertEqual(r.code, 1)
+        self.assertIn('Fix: Pass the right image.', r.text)
+        self.assertIn('Fix the failures above, then build with:', r.text)
+        self.assertTrue(os.path.exists(os.path.join(r.d, 'local', 'finland.profile.toml')))
+
+    def test_it_checks_the_generated_files(self):
+        seen = []
+        Run(self, ALLOW + FI + ['--yes'], checks=lambda a: seen.append(a) or [])
+        self.assertTrue(seen[0]['profile'].endswith('finland.profile.toml'))
+        self.assertTrue(seen[0]['local'].endswith('finland.toml'))
+
+    def test_no_doctor_skips_it(self):
+        def boom(args):
+            raise AssertionError('doctor ran')
+        r = Run(self, ALLOW + FI + ['--yes', '--no-doctor'], checks=boom)
+        self.assertEqual(r.code, 0, r.text)
+        self.assertNotIn('Checking the setup', r.text)
+
+
 class TestPieces(unittest.TestCase):
     def test_numeric_table_is_unique_and_right_for_known_codes(self):
         t = wizard.ISO_NUMERIC

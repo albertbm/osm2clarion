@@ -4,7 +4,7 @@
 
     ./build.py --profile NAME --base CARD --out OUT.img [--work DIR] [--osm PBF] [--area NAME,...]
                [--addr-area NAME] [--addresses CSV] [--local FILE] [--what TEXT] [--prev IMG] [--stage DIR]
-               [--write GROUPS] [--map-from CARD | --restamp-from CARD] [--only STEP | --from STEP] [--list]
+               [--write GROUPS] [--map-from CARD | --restamp-from CARD] [--only STEP | --from STEP] [--list] [--no-doctor]
     ./build.py init [--card IMAGE] [--country CODE] [--yes] [--no-doctor] [...]
     ./build.py doctor [--profile NAME] [--base CARD] [--out OUT.img] [--work DIR] [--osm PBF] [--area NAME,...]
               [--local FILE] [--unit NAME[,NAME]] [--max-age DAYS]
@@ -14,7 +14,8 @@
 file under local/ for a country update (see tools/wizard.py, or `build.py init --help`).
 
 `doctor` checks the setup before a build and runs nothing: tools, disk space, the base card, the OSM
-extract and the optional inputs, one OK, WARN or FAIL line each (see tools/doctor.py).
+extract and the optional inputs, one OK, WARN or FAIL line each (see tools/doctor.py). A build runs its
+quick checks (tools, base card, a named extract) first and stops on a FAIL; --no-doctor skips them.
 
 Everything specific to a region, a unit or a data source is in profiles/NAME.toml. [build] mode
 picks the chain:
@@ -673,6 +674,18 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
             ('consent', consent), ('cws', cws), ('check', check)], clear_stale
 
 
+def start_checks(profile, args):
+    """The quick doctor checks; a failure stops the build before any work is done."""
+    import doctor
+    given = dict(args, **({'profile': profile} if profile else {}))
+    given['no-extract'] = bool(args.get('map-from') or args.get('restamp-from'))
+    text, failed = doctor.quick(given, sys.modules[__name__])
+    if text:
+        print(text)
+    if failed:
+        raise SystemExit('stopped by the checks above; fix them, or pass --no-doctor to build anyway')
+
+
 def untested_note(P):
     """Say so when the profile is marked untested, as a generated QY8 country update is."""
     if P.build.get('untested'):
@@ -747,7 +760,7 @@ def unit_plan(P, args, units):
     return plan
 
 
-def build_units(profile, argv, args):
+def build_units(profile, argv, args, skip_doctor=False):
     """One build.py per unit: the first in full, the rest restamped from it."""
     P = clarion_profile.load(profile) if profile else clarion_profile.default()
     clash = [k for k in PER_CARD if k in args]
@@ -763,6 +776,8 @@ def build_units(profile, argv, args):
                '--base', base, '--out', card, '--work', work]
         for f, v in keep:
             cmd += [f, v]
+        if skip_doctor:
+            cmd.append('--no-doctor')
         if card != first:
             cmd += ['--restamp-from', first]
         print('\n######## %s' % u, flush=True)
@@ -782,6 +797,8 @@ def main():
         import wizard
         sys.exit(wizard.run(argv[1:], sys.modules[__name__]))
     import cli_help; cli_help.help_exit(__doc__)
+    skip_doctor = '--no-doctor' in argv
+    argv = [a for a in argv if a != '--no-doctor']
     profile = argv[argv.index('--profile') + 1] if '--profile' in argv else None
     if '--units' in argv:
         rest = list(argv)
@@ -793,7 +810,7 @@ def main():
                 i = rest.index(flag)
                 args[flag[2:]] = rest[i + 1]
                 del rest[i:i + 2]
-        return build_units(profile, rest, args)
+        return build_units(profile, rest, args, skip_doctor)
     P = clarion_profile.take_arg(argv)
     args = {}
     for flag in FLAGS[:-1]:
@@ -812,6 +829,8 @@ def main():
     if argv or 'base' not in args or 'out' not in args:
         raise SystemExit(__doc__)
     need_deps()
+    if not skip_doctor:
+        start_checks(profile, args)
     untested_note(P)
     base, out = os.path.abspath(expand(args['base'])), os.path.abspath(expand(args['out']))
     work = os.path.abspath(expand(args.get('work') or os.path.join('build', os.path.basename(out)[:-4])))

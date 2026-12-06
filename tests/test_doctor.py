@@ -383,6 +383,75 @@ bbox = [-22.0, 64.0, -21.5, 64.3]
             for word in ('claude', 'anthropic', 'assistant', ' ai '):
                 self.assertNotIn(word, text)
 
+class TestQuick(TestCommand):
+    def args(self, **kw):
+        a = {'profile': self.profile, 'local': self.local, 'work': self.d + '/w', 'osm': self.pbf,
+             'out': self.d + '/cards/builds/XX-001-ZE1-a.img'}
+        a.update(kw)
+        return a
+
+    def test_quick_skips_disk_inputs_and_cws(self):
+        base = self.card()
+        names = {r.name for r in doctor.run_checks(self.args(base=base), build, quick=True)}
+        full = {r.name for r in doctor.run_checks(self.args(base=base), build)}
+        self.assertTrue(names < full)
+        self.assertTrue({'cws_url'} <= full - names)
+        self.assertIn('OSM extract', names)
+
+    def test_a_good_setup_lists_no_ok_lines(self):
+        text, failed = doctor.quick(self.args(base=self.card()), build)
+        self.assertFalse(failed)
+        self.assertNotIn('OK', text)      # only the lines that are not OK; the test card's size draws warnings
+        self.assertNotIn('failures', text)
+
+    def test_a_missing_extract_fails_and_says_what_to_do(self):
+        text, failed = doctor.quick(self.args(base=self.card(), osm=self.d + '/none.osm.pbf'), build)
+        self.assertTrue(failed)
+        self.assertIn('is not there', text)
+        self.assertIn('Fix:', text)
+        self.assertNotIn('failures', text)
+
+    def test_a_base_of_the_wrong_unit_fails(self):
+        text, failed = doctor.quick(self.args(base=self.card(), out=self.d + '/cards/builds/XX-001-ZE0-a.img'), build)
+        self.assertTrue(failed)
+        self.assertIn('unit ZE0 is G214', text)
+
+    def test_a_restamp_needs_no_extract(self):
+        text, failed = doctor.quick(self.args(base=self.card(), osm=self.d + '/none.osm.pbf', **{'no-extract': True}),
+                                    build)
+        self.assertFalse(failed)
+
+
+class TestBuildStart(TestCommand):
+    """build.start_checks: the quick checks as a build runs them."""
+
+    def go(self, args, profile=None):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            try:
+                build.start_checks(profile or self.profile, args)
+                return None, out.getvalue()
+            except SystemExit as e:
+                return str(e), out.getvalue()
+
+    def test_a_failure_stops_the_build_and_names_the_way_out(self):
+        err, text = self.go({'base': self.d + '/none.img', 'osm': self.pbf, 'local': self.local})
+        self.assertIn('--no-doctor', err)
+        self.assertIn('FAIL  base card', text)
+
+    def test_a_good_setup_goes_on(self):
+        err, text = self.go({'base': self.card(), 'osm': self.pbf, 'local': self.local,
+                             'out': self.d + '/cards/builds/XX-001-ZE1-a.img'})
+        self.assertIsNone(err)
+        self.assertNotIn('FAIL', text)
+
+    def test_no_doctor_is_taken_out_of_the_arguments(self):
+        # build.main strips the flag before it checks for stray arguments
+        with open(os.path.join(os.path.dirname(build.__file__), 'build.py'), encoding='utf-8') as f:
+            src = f.read()
+        self.assertIn("skip_doctor = '--no-doctor' in argv", src)
+
+
 
 if __name__ == '__main__':
     unittest.main()
