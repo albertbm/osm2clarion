@@ -85,7 +85,7 @@ class TestFindLanes(unittest.TestCase):
         self.assertEqual(rd_build.find_lanes(L, nodes, idx, rd_build.link_groups(L, True), geo, lanes_of(ways)), [])
 
     def test_fewer_than_two_links_to_leave_by_is_counted(self):
-        d = rd_build.find_lanes.dropped; before = d.copy()
+        d = rd_build.STATE.find_dropped; before = d.copy()
         ways = lanes_of({10: ({'turn:lanes': 'left|through'}, [W, J])})
         geo = {n: dict(geo=lonlat(n)) for n in (W, J, E, N)}
         for L, why in (([link(W, J, 10, 1), link(J, E, 11, chain=1)], 'the way ends with one link on'),
@@ -95,15 +95,15 @@ class TestFindLanes(unittest.TestCase):
             self.assertEqual(d[why], before[why] + 1)
 
     def test_a_lane_with_no_exit_drops_the_entry(self):
-        before = rd_build.find_lanes.dropped['a lane with no exit']
+        before = rd_build.STATE.find_dropped['a lane with no exit']
         self.assertEqual(self.find(link(W, J, 10, 1), {10: ({'turn:lanes': 'reverse|through'}, [W, J])}), [])
-        self.assertEqual(rd_build.find_lanes.dropped['a lane with no exit'], before + 1)
+        self.assertEqual(rd_build.STATE.find_dropped['a lane with no exit'], before + 1)
 
     def test_one_exit_for_every_lane_is_no_entry_unless_the_format_has_them(self):
         ways = {10: ({'turn:lanes': 'through|through'}, [W, J])}
-        before = rd_build.find_lanes.dropped['one exit takes every lane']
+        before = rd_build.STATE.find_dropped['one exit takes every lane']
         self.assertEqual(self.find(link(W, J, 10, 1), ways), [])
-        self.assertEqual(rd_build.find_lanes.dropped['one exit takes every lane'], before + 1)
+        self.assertEqual(rd_build.STATE.find_dropped['one exit takes every lane'], before + 1)
         self.addCleanup(setattr, rd_build, 'FMT', rd_build.FMT)
         rd_build.FMT = clarion_format.X08_02
         self.assertEqual([x['mask'] for x in self.find(link(W, J, 10, 1), ways)[0]['exits']], [0xc000])
@@ -136,9 +136,9 @@ class TestTurnOneNodeOn(unittest.TestCase):
                          [((2, 0), 1, 0xc000), ((1, 1), 1, 0x2000)])
 
     def test_a_far_carriageway_out_of_reach_drops_the_entry(self):
-        before = rd_build.find_lanes.dropped['a lane with no exit']
+        before = rd_build.STATE.find_dropped['a lane with no exit']
         self.assertEqual(self.find('left|through|right', far=(1000 + rd_build.LANE_ON_MAX + 1, 1000)), [])
-        self.assertEqual(rd_build.find_lanes.dropped['a lane with no exit'], before + 1)
+        self.assertEqual(rd_build.STATE.find_dropped['a lane with no exit'], before + 1)
 
     def test_no_left_turn_there_either_drops_the_entry(self):
         # the far carriageway runs south too, so nothing leaves F to the left
@@ -203,9 +203,9 @@ class TestFork(unittest.TestCase):
             rd_build.SLIP_WAYS = frozenset()
 
     def test_a_motorway_fork_lists_every_arm(self):
-        before = rd_build.find_lanes.dropped['a motorway fork arm with no lane']
+        before = rd_build.STATE.find_dropped['a motorway fork arm with no lane']
         self.assertEqual(self.find('slight_left|slight_right', (20, 0, -20)), [])
-        self.assertEqual(rd_build.find_lanes.dropped['a motorway fork arm with no lane'], before + 1)
+        self.assertEqual(rd_build.STATE.find_dropped['a motorway fork arm with no lane'], before + 1)
         self.assertEqual(self.find('slight_left|slight_right', (20, 0, -20), hw='trunk'), [[0x8000, 0x4000]])
         self.assertEqual(self.find('slight_left|through|slight_right', (20, 0, -20)), [[0x8000, 0x4000, 0x2000]])
 

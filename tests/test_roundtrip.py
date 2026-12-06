@@ -1851,7 +1851,7 @@ class TestLinkNumbering(unittest.TestCase):
 
     def test_shape_index_names_links_by_class_and_id(self):
         P, rec = self.parcel()
-        R = rd_build.encode_parcels.index[next(iter(rd_build.encode_parcels.index))]
+        R = rd_build.ENC.index[next(iter(rd_build.ENC.index))]
         seen = [(S['cls'], l['id']) for S in R['shapes'] for l in S['links']]
         self.assertEqual(len(seen), len(set(seen)), '(class, id) is unique in the record')
         self.assertTrue(any(l['id'] == 1 for S in R['shapes'] for l in S['links'] if S['cls'] == 8))
@@ -1936,7 +1936,7 @@ class TestBoundaryJunctionIsNotMistakenForACrossing(unittest.TestCase):
         was, rd_build.COUNTRY = rd_build.COUNTRY, 352
         try: recs = rd_build.encode_parcels(parcels, 1)
         finally: rd_build.COUNTRY = was
-        self.assertEqual(rd_build.encode_parcels.no_twin, 0, 'no edge lookup is attempted for it')
+        self.assertEqual(rd_build.ENC.no_twin, 0, 'no edge lookup is attempted for it')
         plain, _, _, _, _ = next(iter(recs.values()))
         rec = clarion_rd.parse_record(plain)
         onb = [(n['x'], n['y']) for n in rec['nodes'] if n['x'] in (0, 2047) or n['y'] in (0, 2047)]
@@ -1974,7 +1974,7 @@ class TestDeadEndOnTheLineIsNotMistakenForACrossing(unittest.TestCase):
         was, rd_build.COUNTRY = rd_build.COUNTRY, 352
         try: recs = rd_build.encode_parcels(parcels, 1)
         finally: rd_build.COUNTRY = was
-        self.assertEqual(rd_build.encode_parcels.no_twin, 0, 'no edge lookup is attempted for it')
+        self.assertEqual(rd_build.ENC.no_twin, 0, 'no edge lookup is attempted for it')
         plain, _, _, _, _ = recs[pc]
         rec = clarion_rd.parse_record(plain)
         onb = [(n['x'], n['y']) for n in rec['nodes'] if n['x'] in (0, 2047) or n['y'] in (0, 2047)]
@@ -2032,7 +2032,7 @@ class TestLevelTwoDirectoryBoundary(unittest.TestCase):
         north_edges = {e['cls'] & 0xe000 for nd in north['nodes'] for e in nd['entries'] if e['cls'] & 0x8000}
         self.assertIn(0x8000, south_edges, 'the south parcel gets a top edge entry into the next directory')
         self.assertIn(0xc000, north_edges, 'the north parcel gets a bottom edge entry back')
-        self.assertEqual(rd_build.encode_parcels.no_twin, 0, 'both sides of the boundary found their twin')
+        self.assertEqual(rd_build.ENC.no_twin, 0, 'both sides of the boundary found their twin')
 
     def test_no_twin_is_counted_when_the_neighbour_parcel_was_never_built(self):
         pc = (32, 904, 31, 4)
@@ -2041,7 +2041,7 @@ class TestLevelTwoDirectoryBoundary(unittest.TestCase):
         was, rd_build.COUNTRY = rd_build.COUNTRY, 352
         try: rd_build.encode_parcels(parcels, level=2)
         finally: rd_build.COUNTRY = was
-        self.assertEqual(rd_build.encode_parcels.no_twin, 1,
+        self.assertEqual(rd_build.ENC.no_twin, 1,
                          'the miss is counted even though the neighbour parcel key does not exist at all')
 
 
@@ -2053,11 +2053,11 @@ class TestMergeNames(unittest.TestCase):
         old_section, _ = fa_encode.names_section(['Gamlavegur'], [[0] * 9])
         plain, _ = background_record(1, 96, 898, 7, 9, sections={'names': old_section})
         new_section, _ = fa_encode.names_section(['Nyjavegur'], [[0] * 9])
-        was = rd_build.merge_names.stale_replaced
+        was = rd_build.STATE.stale_replaced
         out = rd_build.merge_names(plain, new_section)
         r = clarion_bg.parse_record(out)
         self.assertEqual(r['sections']['names'], new_section, 'the old pass is dropped, not merged in')
-        self.assertEqual(rd_build.merge_names.stale_replaced, was + 1, 'the drop is counted for the build log')
+        self.assertEqual(rd_build.STATE.stale_replaced, was + 1, 'the drop is counted for the build log')
 
     def test_sea_lake_and_place_labels_survive(self):
         lake = struct.pack('>HHHHH', 0x8088, 0x2800, 300, 400, 10) + b'LANGAVATN\0'
@@ -2066,7 +2066,7 @@ class TestMergeNames(unittest.TestCase):
         plain, _ = background_record(1, 96, 898, 7, 9, sections={'names': bg_names})
         for items in ([[0] * 9], None):                  # with a sub-table and without
             roads, offs = fa_encode.names_section(['Nyjavegur', 'Gata'], items)
-            was = rd_build.merge_names.stale_replaced
+            was = rd_build.STATE.stale_replaced
             once = rd_build.merge_names(plain, roads)
             sec = clarion_bg.parse_record(once)['sections']['names']
             sub_off = struct.unpack_from('>H', sec, 8)[0]
@@ -2077,17 +2077,17 @@ class TestMergeNames(unittest.TestCase):
             self.assertEqual(struct.unpack_from('>H', sec, 2)[0], 4)
             if items:
                 self.assertEqual(sec[end:], roads[4 * struct.unpack_from('>H', roads, 8)[0]:], 'the sub-table follows whole')
-            self.assertEqual(rd_build.merge_names.stale_replaced, was, 'nothing stale on a fresh tile')
+            self.assertEqual(rd_build.STATE.stale_replaced, was, 'nothing stale on a fresh tile')
             again = rd_build.merge_names(once, roads)
             self.assertEqual(again, once, 'a second pass gives the same record')
-            self.assertEqual(rd_build.merge_names.stale_replaced, was + 2, 'only the old road labels count as stale')
+            self.assertEqual(rd_build.STATE.stale_replaced, was + 2, 'only the old road labels count as stale')
 
     def test_a_fresh_tile_has_nothing_to_replace(self):
         plain, _ = background_record(1, 96, 898, 7, 9)
         new_section, _ = fa_encode.names_section(['Nyjavegur'], [[0] * 9])
-        was = rd_build.merge_names.stale_replaced
+        was = rd_build.STATE.stale_replaced
         rd_build.merge_names(plain, new_section)
-        self.assertEqual(rd_build.merge_names.stale_replaced, was)
+        self.assertEqual(rd_build.STATE.stale_replaced, was)
 
 
 class TestShapeIndex(unittest.TestCase):

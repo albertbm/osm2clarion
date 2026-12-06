@@ -494,11 +494,11 @@ class TestParcelInvariants(unittest.TestCase):
     def test_a_second_sign_for_one_in_link_is_dropped(self):
         nodes, idx, L, groups, chains = self.parcel()
         found = rd_build.find_signposts(L, nodes, idx, groups, {20: {'destination': 'Akranes'}}, upper=True)
-        rd_build.signpost_subs.dropped.clear()
+        rd_build.STATE.signpost_dropped.clear()
         subs = rd_build.signpost_subs(found[:1] + [dict(found[0], text='0=BORGARNES')], {i: list(range(0, 400, 20)) for i in range(3)},
                                       lambda a, b: 1)
         self.assertEqual(len(subs[0]['groups'][0]['entries']), 1)
-        self.assertEqual(rd_build.signpost_subs.dropped['second sign for one in link'], 1)
+        self.assertEqual(rd_build.STATE.signpost_dropped['second sign for one in link'], 1)
 
     def test_rings_survive_the_g_words(self):
         _, _, fa, _ = self.build({20: {'destination': 'Akranes'}})
