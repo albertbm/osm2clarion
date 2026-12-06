@@ -43,7 +43,7 @@ def add(src, out, P, ways, l2_tiles=()):
         for L in lev_file.section(lev, 1)['levels']:
             if L['level'] in dirs: L['dirs'] = [dirs[L['level']]]
         cells = lev_build.arcmin(*lev_build.cells_box(P.cells))
-        fields = dict(lev['fields'])
+        fields = lev['fields'].copy()
         fields['box_rows'] = [(sid, r) for sid, r in fields['box_rows'] if sid != 2] + [
             (2, [(5, 0, tuple(P.bounds)), (4, 0, cells)])]
         lev['fields'] = fields

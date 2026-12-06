@@ -33,6 +33,7 @@ import math
 import os
 import struct
 import sys
+from typing import Any, TypedDict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_bg
@@ -153,12 +154,12 @@ def load_lev(path):
                     for col in range(len(rr) // 2):
                         ra, rb = rr[2 * col], rr[2 * col + 1]
                         if ra and rb:
-                            recs[row, col] = (clarion_rd.parse_record(ra['plain']),
-                                              clarion_rd.parse_part_b(rb['plain']))
+                            recs[row, col] = (clarion_rd.parse_record(lev_file.plain_of(ra)),
+                                              clarion_rd.parse_part_b(lev_file.plain_of(rb)))
                     continue
                 for col, rec in enumerate(rr):
                     if rec:
-                        a, b = rec['raw']
+                        a, b = lev_file.raw_of(rec)
                         recs[row, col] = (clarion_rd.parse_record(a), clarion_rd.parse_part_b(b))
         out[layer['level']] = recs
         if layer['level'] == 4 and layer['dirs']:
@@ -189,8 +190,10 @@ def load_lev_shapes(path):
         for d in layer['dirs']:
             per = d['pairs'] // d['cols']
             x0 = (d['x'] + (lev['fmt'].x_base if level == 3 else 1024)) & 0xffff   # levels 4 and 5 store x less 1024
-            for row, rr in enumerate(d['rows'] or []):
-                for col in range(d['cols'] if rr else 0):
+            for row, rr in enumerate(d['rows']):
+                if not rr:
+                    continue
+                for col in range(d['cols']):
                     r = rr[col * per]
                     if r is None or 'plain' not in r or len(r['plain']) < 44:
                         continue
@@ -1334,6 +1337,14 @@ def far_edge(v):
     return v + (v == 2047)
 
 
+class RoadLevel(TypedDict):
+    scale: tuple[float, float] | None
+    roads: list[Road]
+    parcels: set[tuple[int, int]]
+    base: tuple[int, int]
+    long: int
+
+
 def load_drawn_roads(tile_paths, lev_path, osm=None):
     """{level: dict(scale, roads, parcels, base, long)} of the road shapes drawn at levels 1, 2, 4 and 5.
 
@@ -1342,10 +1353,10 @@ def load_drawn_roads(tile_paths, lev_path, osm=None):
     links. A link of more than LINK_POINTS points is counted in long, not drawn, since the unit
     left all four such links on our Iceland card undrawn. osm is a roads.json to hold level 1
     against."""
-    out = {'osm': load_osm_roads(osm, tiles_format(tile_paths))} if osm else {}
+    out: dict[int | str, Any] = {'osm': load_osm_roads(osm, tiles_format(tile_paths))} if osm else {}
     for level in (1, 2):
         per_lon, per_lat = clarion_bg.PARCELS_PER_DEG[level]
-        D = out[level] = dict(scale=(1 / (2048 * per_lon), 1 / (2048 * per_lat)), roads=[], parcels=set(), base=(0, 0), long=0)
+        D = out[level] = RoadLevel(scale=(1 / (2048 * per_lon), 1 / (2048 * per_lat)), roads=[], parcels=set(), base=(0, 0), long=0)
         for path in tile_paths:
             with TileScan(path) as t:
                 cols = collections.defaultdict(dict)
@@ -1378,13 +1389,15 @@ def load_drawn_roads(tile_paths, lev_path, osm=None):
     for layer in lev_file.section(lev, 0)['levels']:
         if layer['level'] not in (4, 5):
             continue
-        D = out[layer['level']] = dict(scale=None, roads=[], parcels=set(), base=(0, 0), long=0)
+        D = out[layer['level']] = RoadLevel(scale=None, roads=[], parcels=set(), base=(0, 0), long=0)
         for d in layer['dirs']:
             per = d['pairs'] // d['cols']
             lon0, lat0, pw, ph = clarion_bg.parcel_geo(layer['level'], d['y'], (d['x'] + 1024) & 0xffff, 0, 0)
             D['scale'], D['base'] = (pw / 2048, ph / 2048), (round(lat0 / ph), round((lon0 + 924) / pw))
-            for row, rr in enumerate(d['rows'] or []):
-                for col in range(d['cols'] if rr else 0):
+            for row, rr in enumerate(d['rows']):
+                if not rr:
+                    continue
+                for col in range(d['cols']):
                     r, bg = rr[col * per], rr[col * per + per - 1]
                     if r is None or 'plain' not in r or len(r['plain']) < 44:
                         continue

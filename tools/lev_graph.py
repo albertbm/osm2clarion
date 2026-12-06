@@ -386,7 +386,7 @@ def build_level(child, level, origin, country):
     return records, dict(nodes=nodes, links=links, level=level, geo=geo), occurrences
 
 
-def directory(level, records, origin, box, fmt=clarion_format.DEFAULT):
+def directory(level, records, origin, box, fmt=clarion_format.DEFAULT) -> lev_file.LevDir:
     n = {4: 44, 5: 11}[level]
     two = two_records(fmt, level)
     rows = []
@@ -398,8 +398,8 @@ def directory(level, records, origin, box, fmt=clarion_format.DEFAULT):
                 if two: recs[2 * col], recs[2 * col + 1] = lev_file.zrec(R['a']), lev_file.zrec(R['b'])
                 else: recs[col] = lev_file.rawrec(R['a'], R['b'])
         rows.append(recs if any(recs) else None)
-    return dict(box=box, cols=n, y=origin[0], x=(origin[1] - 1024) & 0xffff,
-                typ=dict(fmt.levels[2])[level], pairs=len(recs), rows=rows)
+    return lev_file.LevDir(box=box, cols=n, y=origin[0], x=(origin[1] - 1024) & 0xffff,
+                           typ=dict(fmt.levels[2])[level], pairs=len(recs), rows=rows)
 
 
 def patch_l2_flags(paths, flags):
@@ -512,7 +512,7 @@ def fill_coarse_words(paths, upper):
     return st
 
 
-def build(ways, profile, l2_tiles, bbox=None):
+def build(ways, profile, l2_tiles, bbox=None) -> tuple[dict[int, lev_file.LevDir], dict[int | str, Any]]:
     """({4: directory, 5: directory}, statistics) for lev_build.
 
     bbox=(lon0, lat0, lon1, lat1) keeps only the emitted L2 links with both ends inside
@@ -552,7 +552,7 @@ def build(ways, profile, l2_tiles, bbox=None):
     fmt = profile.fmt
     box = (origin[0] + 88, origin[0], (origin[1] - fmt.x_base) & 0xffff, (origin[1] + 88 - fmt.x_base) & 0xffff)
     dirs = {4: directory(4, r4, origin, box, fmt), 5: directory(5, r5, origin, box, fmt)}
-    stats = {4: (len(r4), sum(len(r['nodes']) for r in r4.values()), sum(len(r['links']) for r in r4.values())),
+    stats: dict[int | str, Any] = {4: (len(r4), sum(len(r['nodes']) for r in r4.values()), sum(len(r['links']) for r in r4.values())),
              5: (len(r5), sum(len(r['nodes']) for r in r5.values()), sum(len(r['links']) for r in r5.values()))}
     stats['l2_patched'] = bbox is None
     stats['shapes'] = {4: link_shapes(4, r4, origin, upper), 5: link_shapes(5, r5, origin)}

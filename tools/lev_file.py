@@ -32,6 +32,7 @@ tile's. Records use the format's zlib header; X08-02 streams rebuild with its ti
 import struct
 import sys
 import zlib
+from typing import NotRequired, TypedDict, Unpack
 
 import clarion_format
 import tile_header
@@ -43,7 +44,46 @@ ABSENT = 0xffffffff
 ZLIB = b'\x58\x85'
 
 
-def header(fmt=clarion_format.DEFAULT, **fields):
+class ZRec(TypedDict):
+    plain: bytes
+    z: NotRequired[bytes]       # the stored stream, kept unless read with decode
+
+
+class RawRec(TypedDict):
+    raw: tuple[bytes, bytes]
+
+
+LevRec = ZRec | RawRec
+
+
+class LevDir(TypedDict):
+    box: tuple[int, int, int, int]
+    cols: int
+    y: int
+    x: int
+    typ: int
+    pairs: int
+    rows: list[list[LevRec | None] | None]
+
+
+class LevLevel(TypedDict):
+    level: int
+    typ: int
+    dirs: list[LevDir]
+
+
+class LevSection(TypedDict):
+    id: int
+    levels: list[LevLevel]
+
+
+class Lev(TypedDict):
+    fields: tile_header.Fields
+    sections: list[LevSection]
+    fmt: clarion_format.Format
+
+
+def header(fmt: clarion_format.Format = clarion_format.DEFAULT, **fields: Unpack[tile_header.Fields]) -> bytearray:
     """A coarse header from the fields tile_header.author takes."""
     h = tile_header.author(**fields, fmt=fmt)
     if fmt is clarion_format.X08_03:
@@ -61,19 +101,33 @@ def compress(plain, fmt=clarion_format.DEFAULT):
     return out + bytes(-len(out) % 4)
 
 
-def zrec(plain):
+def zrec(plain: bytes) -> ZRec:
     """A zlib record from its inflated bytes."""
     assert len(plain) % 2 == 0
-    return dict(plain=plain)
+    return ZRec(plain=plain)
 
 
-def rawrec(a, b=b''):
+def rawrec(a: bytes, b: bytes = b'') -> RawRec:
     """A raw record of one or two parts."""
     assert len(a) % 2 == 0 and len(b) % 2 == 0
-    return dict(raw=(a, b))
+    return RawRec(raw=(a, b))
 
 
-def rec_bytes(r, fmt=clarion_format.DEFAULT):
+def plain_of(r: LevRec) -> bytes:
+    """r['plain'], with the KeyError a raw record gives."""
+    if 'plain' not in r:
+        raise KeyError('plain')
+    return r['plain']
+
+
+def raw_of(r: LevRec) -> tuple[bytes, bytes]:
+    """r['raw'], with the KeyError a zlib record gives."""
+    if 'raw' not in r:
+        raise KeyError('raw')
+    return r['raw']
+
+
+def rec_bytes(r: LevRec, fmt=clarion_format.DEFAULT):
     """(bytes, pair) for a record."""
     if 'plain' in r:
         z = r.get('z') or compress(r['plain'], fmt)
@@ -82,7 +136,7 @@ def rec_bytes(r, fmt=clarion_format.DEFAULT):
     return a + b, (len(a) // 2, len(b) // 2)
 
 
-def read(d, decode=False):
+def read(d, decode=False) -> Lev:
     """The file as {'fields', 'sections'}; a section is {'id', 'levels'}, a level
     {'level', 'typ', 'dirs'}, a directory {'box', 'cols', 'y', 'x', 'typ', 'pairs', 'rows'}
     and a row None or a list of records (None where absent). A zlib record keeps its stored
@@ -90,14 +144,14 @@ def read(d, decode=False):
     fields, sect = tile_header.fields(bytes(d[:0x1000]))
     fmt = clarion_format.of_header(d[:0x1000])
     levels, _ = walk(d, tile_header.LEVEL_OFF, 4)
-    out = dict(fields=fields, sections=[], fmt=fmt)
+    out = Lev(fields=fields, sections=[], fmt=fmt)
     for (sid, lv), (ta, count) in zip(levels, sect):
         ta = addr_of(ta)
         nw = struct.unpack_from('>H', d, ta)[0]
         w = struct.unpack_from('>%dH' % nw, d, ta)
-        sec = dict(id=sid, levels=[])
+        sec = LevSection(id=sid, levels=[])
         for li, e in enumerate(lv):
-            L = dict(level=e[0], typ=e[1], dirs=[])
+            L = LevLevel(level=e[0], typ=e[1], dirs=[])
             o = w[1 + li]
             if o != 0xffff:
                 assert w[o] == 2 + 6 * w[o + 1]
@@ -110,18 +164,18 @@ def read(d, decode=False):
     return out
 
 
-def section(lev, i):
+def section(lev: Lev, i: int) -> LevSection:
     """Section i of a read file, or a ValueError naming the file's own count when it has fewer."""
     if i >= len(lev['sections']):
         raise ValueError('LEV file has %d sections, section %d is needed' % (len(lev['sections']), i))
     return lev['sections'][i]
 
 
-def read_dir(d, da, box, decode, zmagic=ZLIB):
+def read_dir(d, da, box: tuple[int, int, int, int], decode, zmagic=ZLIB) -> LevDir:
     size, nrows, cols, y, x, typ = struct.unpack_from('>6H', d, da)
     pairs = 1 if nrows == cols == 1 else ((2 * size - 12) // nrows - 4) // 8
     assert head_size(nrows, cols, pairs) == size, (hex(da), size)
-    D = dict(box=box, cols=cols, y=y, x=x, typ=typ, pairs=pairs, rows=[])
+    D = LevDir(box=box, cols=cols, y=y, x=x, typ=typ, pairs=pairs, rows=[])
     q = da + 12
     for _ in range(nrows):
         tag = struct.unpack_from('>I', d, q)[0]
@@ -129,7 +183,8 @@ def read_dir(d, da, box, decode, zmagic=ZLIB):
         if tag == ABSENT:
             D['rows'].append(None)          # stock rows are all ff; edited files leave pairs behind
         else:
-            b, recs = addr_of(tag), []
+            b = addr_of(tag)
+            recs: list[LevRec | None] = []
             for ln, X in pr:
                 if ln == ABSENT:
                     recs.append(None)
@@ -137,7 +192,7 @@ def read_dir(d, da, box, decode, zmagic=ZLIB):
                     z = bytes(d[b:b + 2 * ln])
                     plain = zlib.decompress(z)
                     assert len(plain) == 2 * X
-                    recs.append(dict(plain=plain) if decode else dict(plain=plain, z=z))
+                    recs.append(ZRec(plain=plain) if decode else ZRec(plain=plain, z=z))
                     b += 2 * ln
                 else:
                     recs.append(rawrec(bytes(d[b:b + 2 * ln]), bytes(d[b + 2 * ln:b + 2 * (ln + X)])))
@@ -171,9 +226,9 @@ def head_size(nrows, cols, pairs):
     return 10 if nrows == cols == 1 else (12 + nrows * (4 + 8 * pairs)) // 2
 
 
-def write(lev):
-    """The file's bytes, laid out by the stock rules, in lev['fmt'] (X08-03 when absent)."""
-    fmt = lev.get('fmt', clarion_format.DEFAULT)
+def write(lev: Lev) -> bytes:
+    """The file's bytes, laid out by the stock rules, in lev['fmt']."""
+    fmt = lev['fmt']
     out = bytearray(TABLE1)
 
     def put(b):
@@ -210,7 +265,7 @@ def write(lev):
                     put(block)
                 out[da:da + len(head)] = head
         out[ta:ta + 2 * nw] = struct.pack('>%dH' % nw, *table_words(sec, addrs))
-    f = dict(lev['fields'])
+    f = lev['fields'].copy()
     f['level_groups'] = [(sec['id'], [(L['level'], L['typ'], len(L['dirs'])) for L in sec['levels']])
                          for sec in lev['sections']]
     h = header(fmt, **f)

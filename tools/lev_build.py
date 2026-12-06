@@ -28,12 +28,13 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from shapely.geometry import box  # noqa: E402
+from shapely.geometry import Polygon, box  # noqa: E402
 
 import bg_encode  # noqa: E402
 import lev_roads  # noqa: E402
 import bg_tiles  # noqa: E402
 import clarion_bg  # noqa: E402
+import clarion_format  # noqa: E402
 import clarion_profile  # noqa: E402
 import lev_file  # noqa: E402
 import lev_graph  # noqa: E402
@@ -72,8 +73,8 @@ def no_holes(poly):
     out = []
     for half in (box(x0 - 1, y0 - 1, x, y1 + 1), box(x, y0 - 1, x1 + 1, y1 + 1)):
         g = poly.intersection(half)
-        for p in (g.geoms if hasattr(g, 'geoms') else [g]):
-            if p.geom_type == 'Polygon' and p.area > 0:
+        for p in bg_encode.parts(g):
+            if isinstance(p, Polygon) and p.area > 0:
                 out += no_holes(p)
     return out
 
@@ -85,7 +86,7 @@ def level6(dbm, land):
     w, h = float(x1 - x0), (y1 - y0) / 1.5
     land6, coast6, _ = bg_tiles.clean_land(land, 6)
     sea = mesh_box(*dbm).difference(land6)
-    polys = [s for g in (sea.geoms if hasattr(sea, 'geoms') else [sea]) if g.geom_type == 'Polygon'
+    polys = [s for g in bg_encode.parts(sea) if isinstance(g, Polygon)
              for p in no_holes(g) for s in [bg_encode.ring_shape(p.exterior, lon0, lat0, w, h, SEA6)] if s]
     coast = [s for ln in coast6 for s in bg_encode.line_shapes(ln, lon0, lat0, w, h, COAST6)]
     assert len(polys) <= 255 and len(coast) <= 255, (len(polys), len(coast))
@@ -100,15 +101,15 @@ def level6(dbm, land):
     return rec + bytes(len(rec) % 2), len(polys), len(coast)
 
 
-def directory(level, y0, x0, recs):
-    """recs {row: {col: (plain, comp)}} as a lev_file directory."""
+def directory(level, y0, x0, recs, box=(0, 0, 0, 0)) -> lev_file.LevDir:
+    """recs {row: {col: (plain, comp)}} as a lev_file directory over box."""
     L = LEVELS.get(level, dict(rows=1, cols=1, dir_meshes=None))
     typ, ppc, xoff = DIRS[level]
     rows, cols = L['rows'], L['cols']
-    D = dict(box=None, cols=cols, y=y0, x=(x0 - 1024) & 0xffff if xoff else x0, typ=typ,
-             pairs=cols * ppc, rows=[None] * rows)
+    D = lev_file.LevDir(box=box, cols=cols, y=y0, x=(x0 - 1024) & 0xffff if xoff else x0, typ=typ,
+                        pairs=cols * ppc, rows=[None] * rows)
     for row, byc in recs.items():
-        pairs = [None] * (cols * ppc)
+        pairs: list[lev_file.LevRec | None] = [None] * (cols * ppc)
         for col, (plain, _) in byc.items():
             pairs[col * ppc + ppc - 1] = lev_file.zrec(plain)
         D['rows'][row] = pairs
@@ -126,15 +127,14 @@ def build(P, coast_path, data_version, ways=None, l2_tiles=None, graph_bbox=None
     levels = {}
 
     plain6, npoly, ncoast = level6(dbm, land)
-    D6 = dict(box=dbbox, cols=1, y=dby0, x=dbx0, typ=0x80, pairs=1, rows=[[lev_file.rawrec(plain6)]])
+    D6 = lev_file.LevDir(box=dbbox, cols=1, y=dby0, x=dbx0, typ=0x80, pairs=1, rows=[[lev_file.rawrec(plain6)]])
     levels[6] = [D6]
     print('level 6: %d sea polygons, %d coast lines, %d B' % (npoly, ncoast, len(plain6)))
 
     for level in (5, 4):
         land_l, coast_l, tree_l = bg_tiles.clean_land(land, level)
         recs = bg_tiles.encode_level_fast(level, dby0, dbx0, land_l, coast_l, tree_l, cover)
-        D = directory(level, dby0, dbx0, recs)
-        D['box'] = dbbox
+        D = directory(level, dby0, dbx0, recs, dbbox)
         levels[level] = [D]
         print('level %d: %d parcels' % (level, sum(len(c) for c in recs.values())))
 
@@ -144,8 +144,7 @@ def build(P, coast_path, data_version, ways=None, l2_tiles=None, graph_bbox=None
         for x0 in range(cx0, cx1, 8):
             recs = bg_tiles.encode_level_fast(3, y0, x0, land3, coast3, tree3, cover)
             if recs:
-                D = directory(3, y0, x0, recs)
-                D['box'] = (y0 + 8, y0, x0, x0 + 8)
+                D = directory(3, y0, x0, recs, (y0 + 8, y0, x0, x0 + 8))
                 levels[3].append(D)
     print('level 3: %d directories, %d parcels' % (
         len(levels[3]), sum(r is not None for D in levels[3] for row in D['rows'] if row for r in row)))
@@ -170,15 +169,17 @@ def build(P, coast_path, data_version, ways=None, l2_tiles=None, graph_bbox=None
             print('level %d roads: %d records, %d shapes, %d points, %d route labels, %d links without a shape' % ((level,) + st))
 
     cells = arcmin(cy0, cy1, cx0, cx1)
-    sec1 = dict(id=1, levels=[dict(level=l, typ=t, dirs=levels.get(l, [])) for l, t in tile_header.LEVELS[1]])
-    sec2 = dict(id=2, levels=[dict(level=l, typ=t, dirs=([graph_dirs[l]] if l in graph_dirs else []))
-                             for l, t in tile_header.LEVELS[2]])
+    sec1 = lev_file.LevSection(id=1, levels=[lev_file.LevLevel(level=l, typ=t, dirs=levels.get(l, []))
+                                             for l, t in tile_header.LEVELS[1]])
+    sec2 = lev_file.LevSection(id=2, levels=[lev_file.LevLevel(level=l, typ=t, dirs=([graph_dirs[l]] if l in graph_dirs else []))
+                                             for l, t in tile_header.LEVELS[2]])
     # box rows: the database box at levels 6 and 5, as stock files have; the data at 4 and 3
     boxes = [(6, 0, tuple(P.bounds)), (5, 0, tuple(P.bounds)), (4, 0, cells), (3, 0, cells)]
     boxes2 = [(5, 0, tuple(P.bounds)), (4, 0, cells)] if graph_dirs else []
-    fields = dict(box_rows=[(1, boxes), (2, boxes2)], db_bounds=tuple(P.bounds),
-                  data_version=data_version, source=None)
-    return lev_file.write(dict(fields=fields, sections=[sec1, sec2]))
+    # write() fills in level_groups
+    fields = tile_header.Fields(level_groups=[], box_rows=[(1, boxes), (2, boxes2)], db_bounds=tuple(P.bounds),
+                                data_version=data_version, source=None)
+    return lev_file.write(lev_file.Lev(fields=fields, sections=[sec1, sec2], fmt=clarion_format.DEFAULT))
 
 
 def main(argv):

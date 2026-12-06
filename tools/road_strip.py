@@ -68,28 +68,31 @@ def boxes(t):
     return out
 
 
-def background_dirs(t):
+def background_dirs(t) -> tuple[dict[int, list[clarion_tile.Dir]], int]:
     """Section 1 as {level: [directory]} in clarion_tile's form, background records only."""
     box = boxes(t)
     bg = {}
     for r in t.records(section=1):
         if not r.is_road_pair:
             bg.setdefault((r.dir_off, r.slot), []).append(r)
-    dirs, nkept = {}, 0
-    cur = None
+    dirs: dict[int, list[clarion_tile.Dir]] = {}
+    nkept = 0
+    cur: clarion_tile.Dir | None = None
+    empty: dict[int, bytes] = {}
     for sid, lev, doff, slot, p, tag, ext, b in t.slots(section=1):
         assert lev in (1, 2), 'section 1 level %d in a tile' % lev
-        if cur is None or cur['off'] != doff:
+        if cur is None or cur.get('off') != doff:
             _, a, bb, y, x, typ = struct.unpack_from('>6H', t.m, doff)
             body = b - (512 if ext else 0)
-            cur = dict(off=doff, kind=(12 + 32 * (4 + body)) // 2, ab=(a, bb), y=y, x=x, typ=typ, box=box[doff],
-                       body=body, nslots=32, slots={}, empty_bodies={})
+            empty = {}
+            cur = clarion_tile.Dir(off=doff, kind=(12 + 32 * (4 + body)) // 2, ab=(a, bb), y=y, x=x, typ=typ, box=box[doff],
+                                   body=body, nslots=32, slots={}, empty_bodies=empty)
             dirs.setdefault(lev, []).append(cur)
         recs = bg.get((doff, slot), [])
         if not recs:
             # an empty row keeps its stored fill unless it was an extended one
             raw = bytes(t.m[p + 4:p + 4 + cur['body']]) if tag == 0xffffffff and not ext else None
-            cur['empty_bodies'][slot] = raw or (ROAD_ABSENT[lev] + BG_ABSENT) * (cur['body'] // 16)
+            empty[slot] = raw or (ROAD_ABSENT[lev] + BG_ABSENT) * (cur['body'] // 16)
             continue
         if ext:
             body = bytearray((ROAD_ABSENT[lev] + BG_ABSENT) * (cur['body'] // 16))
@@ -97,18 +100,18 @@ def background_dirs(t):
             body = bytearray(t.m[p + 4:p + 4 + cur['body']])
             for k in range(0, cur['body'] // 8, 2):
                 body[8 * k:8 * k + 8] = ROAD_ABSENT[lev]
-        out = []
+        out: list[clarion_tile.Rec] = []
         for r in recs:
             assert r.sub == 0
             k = 2 * r.col + 1
             body[8 * k:8 * k + 8] = struct.pack('>II', r.n // 2 if r.is_zlib else (r.n // 2 - r.words), r.words)
-            out.append(dict(k=k, raw=r.raw(), words=r.words))
-        cur['slots'][slot] = dict(tag=tag, body=bytes(body), recs=out)
+            out.append(clarion_tile.Rec(k=k, raw=r.raw(), words=r.words))
+        cur['slots'][slot] = clarion_tile.Slot(tag=tag, body=bytes(body), recs=out)
         nkept += len(out)
     return dirs, nkept
 
 
-def country_dirs(t, fmt):
+def country_dirs(t, fmt) -> tuple[list[clarion_tile.Dir], int]:
     """Section 4 as [directory] in clarion_tile's form, one country-only record per parcel
     that had any, and the number of records written."""
     box = boxes(t)
@@ -116,27 +119,32 @@ def country_dirs(t, fmt):
     for r in t.records(section=4):
         if r.n:   # a divided parcel's own pair is flagged with length 0
             had.setdefault((r.dir_off, r.slot), {}).setdefault(r.col, r)
-    dirs, cur, n = [], None, 0
+    dirs: list[clarion_tile.Dir] = []
+    cur: clarion_tile.Dir | None = None
+    empty: dict[int, bytes] = {}
+    n = 0
     for sid, lev, doff, slot, p, tag, ext, b in t.slots(section=4):
-        if cur is None or cur['off'] != doff:
+        if cur is None or cur.get('off') != doff:
             _, a, bb, y, x, typ = struct.unpack_from('>6H', t.m, doff)
             cur = sec4_write.make_dir(y, x, 0, {}, fmt=fmt)
             cur.update(off=doff, ab=(a, bb), typ=typ, box=box[doff])
+            empty = cur.setdefault('empty_bodies', {})
             dirs.append(cur)
         cols = had.get((doff, slot))
         if not cols:
             if tag == 0xffffffff and not ext:
-                cur['empty_bodies'][slot] = bytes(t.m[p + 4:p + 4 + b])
+                empty[slot] = bytes(t.m[p + 4:p + 4 + b])
             continue
-        body, recs = bytearray(sec4_write.ABSENT * sec4_write.PAIRS), []
+        body = bytearray(sec4_write.ABSENT * sec4_write.PAIRS)
+        recs: list[clarion_tile.Rec] = []
         xabs = (cur['x'] + fmt.x_base) & 0xffff
         for col in sorted(cols):
             country = struct.unpack_from('>H', cols[col].plain(), 16)[0]
             plain, comp = sec4_write.record(cur['y'] * 32 + slot, xabs * 32 + col, country, fmt=fmt)
             struct.pack_into('>II', body, 8 * col, len(comp) // 2, len(plain) // 2)
-            recs.append(dict(k=col, raw=comp, words=len(plain) // 2))
-        cur['slots'][slot] = dict(tag=0, body=bytes(body), recs=recs)
-        del cur['empty_bodies'][slot]
+            recs.append(clarion_tile.Rec(k=col, raw=comp, words=len(plain) // 2))
+        cur['slots'][slot] = clarion_tile.Slot(tag=0, body=bytes(body), recs=recs)
+        del empty[slot]
         n += len(recs)
     return dirs, n
 
@@ -160,11 +168,11 @@ def cut_road_block(plain):
     return struct.pack('>22H', *w) + rest
 
 
-def cut_record(r):
+def cut_record(r: lev_file.LevRec | None) -> lev_file.LevRec | None:
     if r is None or 'plain' not in r:
         return r
     plain = cut_road_block(r['plain'])
-    return r if plain is r['plain'] else dict(plain=plain)
+    return r if plain is r['plain'] else lev_file.ZRec(plain=plain)
 
 
 def strip_lev(src, out, fmt):
@@ -190,7 +198,7 @@ def strip_lev(src, out, fmt):
                     nkept += sum(r is not None for r in row)
             if sec['id'] == 2:
                 L['dirs'] = []
-    fields = dict(lev['fields'])
+    fields = lev['fields'].copy()
     fields['box_rows'] = [(sid, r) for sid, r in fields['box_rows'] if sid == 1] + [(2, [])]
     lev['fields'] = fields
     b = lev_file.write(lev)
@@ -212,13 +220,15 @@ def strip(src, out, fmt):
         n_in = sum(1 for _ in t.records())
         dirs, nkept = background_dirs(t)
         sec4_dirs, ncountry = country_dirs(t, fmt) if 4 in dict(t.sections()) else (None, 0)
-    sec1 = dict(id=1, levels=[dict(level=lv, typ=ty, dirs=dirs.get(lv, [])) for lv, ty in fmt.levels[1]])
+    sec1 = clarion_tile.Section(id=1, count=0, levels=[clarion_tile.Level(level=lv, typ=ty, dirs=dirs.get(lv, []))
+                                                      for lv, ty in fmt.levels[1]])
     y0, x0 = tile_cell(cell)
-    sec2 = dict(id=2, levels=[dict(level=lv, typ=ty, dirs=[rd_encode.make_dir(lv, y0, x0, {}, fmt)] if lv in (1, 2) else [])
-                              for lv, ty in fmt.levels[2]])
-    t = dict(sections=[sec1, sec2])
+    sec2 = clarion_tile.Section(id=2, count=0, levels=[
+        clarion_tile.Level(level=lv, typ=ty, dirs=[rd_encode.make_dir(lv, y0, x0, {}, fmt)] if lv in (1, 2) else [])
+        for lv, ty in fmt.levels[2]])
+    t = clarion_tile.Tile(header=b'', sections=[sec1, sec2])     # header is set once the sections are counted
     if sec4_dirs is not None:
-        t['sections'].append(dict(id=4, levels=[dict(level=lv, typ=ty, dirs=sec4_dirs) for lv, ty in fmt.levels[4]]))
+        t['sections'].append(clarion_tile.Section(id=4, count=0, levels=[clarion_tile.Level(level=lv, typ=ty, dirs=sec4_dirs) for lv, ty in fmt.levels[4]]))
     for sec in t['sections']:
         nw, _, _ = clarion_tile.table_words(sec)
         sec['count'] = -(-2 * nw // 256)

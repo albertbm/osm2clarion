@@ -11,7 +11,7 @@ values are 820 and 410, and a ferry's fixed metres per time step holds across al
 """
 import math, os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import clarion_bg, clarion_format, fa_encode
+import clarion_bg, clarion_format, clarion_tile, fa_encode
 
 FMT = clarion_format.DEFAULT   # set by rd_build from the profile
 
@@ -312,30 +312,30 @@ def build_record_edges(level, y0, x0, row, col, nodes, links, edges, compress=Tr
     partb += struct.pack('>%dH' % len(pb), *pb)
     return out, partb
 
-def make_dir(level, y0, x0, recs, fmt=clarion_format.DEFAULT):
+def make_dir(level, y0, x0, recs, fmt=clarion_format.DEFAULT) -> clarion_tile.Dir:
     """Section-2 directory: one pair per column, 32 slots of parcel rows. X08-03 writes kind
     0x1046 at both levels; X08-02 level 2 has 512-byte slots, two pairs to a column."""
     typ = dict(fmt.levels[2])[level]
     body = clarion_format.slot_body(2, typ); npairs = body // 8
     x0 -= fmt.x_base
-    slots = {}
+    slots: dict[int, clarion_tile.Slot] = {}
     for row, cols in sorted(recs.items()):
-        pairs = [b'\xff' * 8] * npairs; rlist = []
+        pairs = [b'\xff' * 8] * npairs; rlist: list[clarion_tile.Rec] = []
         for col, (plain, comp) in sorted(cols.items()):
             if level == 1:
                 pairs[col] = struct.pack('>II', len(comp) // 2, len(plain) // 2)
-                rlist.append(dict(k=col, raw=comp, words=len(plain) // 2))
+                rlist.append(clarion_tile.Rec(k=col, raw=comp, words=len(plain) // 2))
             elif fmt is not clarion_format.X08_03:
                 # X08-02: the two parts are zlib records of their own, in pairs 2c and 2c+1
                 for k, part in ((2 * col, plain), (2 * col + 1, comp)):
                     z = fmt.deflate(part)
                     pairs[k] = struct.pack('>II', len(z) // 2, len(part) // 2)
-                    rlist.append(dict(k=k, raw=z, words=len(part) // 2))
+                    rlist.append(clarion_tile.Rec(k=k, raw=z, words=len(part) // 2))
             else:
                 pairs[col] = struct.pack('>II', len(plain) // 2, len(comp) // 2)
-                rlist.append(dict(k=col, raw=plain + comp, words=len(comp) // 2))
-        slots[row] = dict(body=b''.join(pairs), recs=rlist)
+                rlist.append(clarion_tile.Rec(k=col, raw=plain + comp, words=len(comp) // 2))
+        slots[row] = clarion_tile.Slot(body=b''.join(pairs), recs=rlist)
     n = {1: 1, 2: 4}[level]
-    return dict(kind=(12 + 32 * (4 + body)) // 2, ab=(32, 32), y=y0, x=x0 & 0xffff, typ=typ, body=body, nslots=32,
-                slots=slots, empty_bodies={i: b'\xff' * body for i in range(32) if i not in slots},
-                box=(y0 + n, y0, x0 & 0xffff, (x0 + n) & 0xffff))
+    return clarion_tile.Dir(kind=(12 + 32 * (4 + body)) // 2, ab=(32, 32), y=y0, x=x0 & 0xffff, typ=typ, body=body, nslots=32,
+                            slots=slots, empty_bodies={i: b'\xff' * body for i in range(32) if i not in slots},
+                            box=(y0 + n, y0, x0 & 0xffff, (x0 + n) & 0xffff))
