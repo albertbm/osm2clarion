@@ -112,14 +112,17 @@ def _osm_row(tags, lat, lon, box) -> AddrRow | None:
 
 def osm_addresses(pbf, box) -> Iterator[AddrRow]:
     import osmium
+    import osmium.filter
+    import osmium.osm
+
     key = osmium.filter.KeyFilter('addr:housenumber')
     fp = osmium.FileProcessor(pbf).with_areas(key).with_filter(key)
     for o in fp:
-        if o.is_node():
+        if isinstance(o, osmium.osm.Node):
             if not o.location.valid():
                 continue
             lat, lon = o.location.lat, o.location.lon
-        elif o.is_area():
+        elif isinstance(o, osmium.osm.Area):
             ring = next(iter(o.outer_rings()), None)
             pts = [(n.lat, n.lon) for n in ring] if ring is not None else []
             if not pts:
@@ -127,6 +130,9 @@ def osm_addresses(pbf, box) -> Iterator[AddrRow]:
             lat = sum(p[0] for p in pts) / len(pts)
             lon = sum(p[1] for p in pts) / len(pts)
         else:
+            if isinstance(o, osmium.osm.Changeset):
+                # Keep the original AttributeError for changeset input.
+                getattr(o, 'is_node')()
             continue
         row = _osm_row(o.tags, lat, lon, box)
         if row:
@@ -137,6 +143,9 @@ def osm_municipalities(pbf, admin_level='8'):
     """{ref: [name, name:fi, name:sv]} of the administrative boundary relations at one level
     that carry a ref; in Finland the ref is the municipality number."""
     import osmium
+    import osmium.filter
+    import osmium.osm
+
     out = {}
     fp = osmium.FileProcessor(pbf, osmium.osm.RELATION).with_filter(osmium.filter.KeyFilter('admin_level'))
     for o in fp:

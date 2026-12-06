@@ -237,6 +237,7 @@ def region(pbf, relations=None, box=None, buffer_m=0.0):
         g = shapely.box(*box)
     else:
         import osmium, shapely.wkb
+        import osmium.geom
         fab = osmium.geom.WKBFactory(); found = {}
         class H(osmium.SimpleHandler):
             def area(self, a):

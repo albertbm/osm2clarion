@@ -135,6 +135,7 @@ def dedupe(pois):
 
 def main(argv):
     import osmium
+    import osmium.geom
     from shapely import wkb
     verbose = '-v' in argv
     if verbose:

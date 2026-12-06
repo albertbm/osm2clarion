@@ -93,6 +93,9 @@ class Env:
 def find_relation(pbf, iso2):
     """The id of the admin_level 2 relation tagged with this ISO code, or None."""
     import osmium
+    import osmium.filter
+    import osmium.osm
+
     flt = osmium.filter.KeyFilter('admin_level')
     for r in osmium.FileProcessor(pbf, osmium.osm.RELATION).with_filter(flt):
         t = r.tags

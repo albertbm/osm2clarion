@@ -33,17 +33,24 @@ def register_for(iso2):
 def count(pbf):
     """Cover for an extract. Reads tags only, so it stays fast on a whole country."""
     import osmium
+    import osmium.filter
+    import osmium.osm
+
     flt = osmium.filter.KeyFilter('building', 'addr:housenumber')
     buildings = addressed = 0
     for o in osmium.FileProcessor(pbf).with_filter(flt):
-        if o.is_node():
+        is_node = isinstance(o, osmium.osm.Node)
+        if is_node:
             built = False
-        elif o.is_way() or o.is_relation():
+        elif isinstance(o, (osmium.osm.Way, osmium.osm.Relation)):
             built = o.tags.get('building', 'no') != 'no'
         else:
+            if isinstance(o, osmium.osm.Changeset):
+                # Keep the original AttributeError for changeset input.
+                getattr(o, 'is_node')()
             continue
         buildings += built
-        if o.tags.get('addr:housenumber') and o.tags.get('addr:street') and (built or o.is_node()):
+        if o.tags.get('addr:housenumber') and o.tags.get('addr:street') and (built or is_node):
             addressed += 1
     return Cover(buildings, addressed)
 

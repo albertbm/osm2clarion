@@ -53,6 +53,7 @@ def classify(tags, buildings=False, populated=False):
 
 def main(argv):
     import osmium
+    import osmium.geom
     from shapely import wkb
     from shapely.geometry import box, mapping, Point
     clip = None
