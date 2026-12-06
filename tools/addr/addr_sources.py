@@ -12,6 +12,8 @@ Address data: Syke, Ryhti, CC BY 4.0, https://www.syke.fi/fi/ymparistotieto/kayt
 import csv
 import re
 import sys
+from collections.abc import Iterator
+from typing import NotRequired, TypedDict
 
 _NUM = re.compile(r'^\s*(\d+)\s*([^\W\d_])?\s*(?:[-–/].*)?$')
 
@@ -54,10 +56,26 @@ def split_housenumber(text):
     return m.group(1), (m.group(2) or '').upper()
 
 
-def _row(street, num, letter, post, lat, lon, svf='', town='', **more):
-    return dict(street=street, dative='', svf=svf, num=num, letter=letter,
-                post=int(post) if str(post or '').strip().isdigit() else 0,
-                lat=lat, lon=lon, town=town, **more)
+class AddrRow(TypedDict):
+    street: str
+    dative: str
+    svf: str
+    num: str
+    letter: str
+    post: int
+    lat: float
+    lon: float
+    town: NotRequired[str]
+    street_swe: NotRequired[str]
+
+
+def _row(street, num, letter, post, lat, lon, svf='', town='', street_swe=None) -> AddrRow:
+    row = AddrRow(street=street, dative='', svf=svf, num=num, letter=letter,
+                  post=int(post) if str(post or '').strip().isdigit() else 0,
+                  lat=lat, lon=lon, town=town)
+    if street_swe is not None:
+        row['street_swe'] = street_swe
+    return row
 
 
 def _inside(lat, lon, box):
@@ -65,7 +83,7 @@ def _inside(lat, lon, box):
     return lo_lat <= lat <= hi_lat and lo_lon <= lon <= hi_lon
 
 
-def ryhti_addresses(path, box=None, municipalities=None):
+def ryhti_addresses(path, box=None, municipalities=None) -> Iterator[AddrRow]:
     with open(path, encoding='utf-8', newline='') as f:
         for r in csv.DictReader(f):
             street = (r['street'] or '').strip()
@@ -83,7 +101,7 @@ def ryhti_addresses(path, box=None, municipalities=None):
                        sys.intern((r['town'] or '').strip()), street_swe=sys.intern((r['street_swe'] or '').strip()))
 
 
-def _osm_row(tags, lat, lon, box):
+def _osm_row(tags, lat, lon, box) -> AddrRow | None:
     street = (tags.get('addr:street') or '').strip()
     hn = split_housenumber(tags.get('addr:housenumber'))
     if not street or hn is None or not _inside(lat, lon, box):
@@ -92,7 +110,7 @@ def _osm_row(tags, lat, lon, box):
                 '', (tags.get('addr:city') or '').strip())
 
 
-def osm_addresses(pbf, box):
+def osm_addresses(pbf, box) -> Iterator[AddrRow]:
     import osmium
     key = osmium.filter.KeyFilter('addr:housenumber')
     fp = osmium.FileProcessor(pbf).with_areas(key).with_filter(key)

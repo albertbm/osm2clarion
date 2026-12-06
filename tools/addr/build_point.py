@@ -22,6 +22,7 @@ import collections
 import json
 import math
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent.parent
@@ -42,8 +43,29 @@ from build_inter import card_file  # noqa: E402
 SQUEEZE = math.cos(math.radians(62))
 
 
+@dataclass
+class PointContent:
+    """What point_v5.assemble reads: a point_v5.Point's content fields."""
+    prefix: bytes
+    df: bytes
+    keys: list[tuple[bytes, int, int]]
+    rows: list[bytes]
+    names: list[bytes]
+    infos: list[bytes]
+    cats: list[tuple[tuple[int, ...], list[tuple[bytes, int, int]], list[bytes]]]
+    subs: list[tuple[tuple[int, ...], list[tuple[bytes, int, int]], list[bytes]]]
+    near: list[tuple[tuple[int, ...], list[tuple[int, int, int, int, int, int, int, int, bytes]], bool]]
+    adm_head: bytes
+    adm_df: bytes
+    adm_keys: list[tuple[bytes, int, int]]
+    adm_rows: list[bytes]
+    adm_names: list[bytes]
+
+
 def point_ll(la, lo, x, y):
-    row, col = code_rc(la, lo)
+    rc = code_rc(la, lo)
+    assert rc is not None, (la, lo)
+    row, col = rc
     return (row + y / 2048) / 48, (col + x / 2048) / 32 - 924
 
 
@@ -66,6 +88,7 @@ def link_refs(tile_recs, la, lo, x, y, lat, around=False):
     """(refs, foot x, foot y, parcel code) of the nearest link to a point, in its own parcel
     or, with around, the nearest of its own and the eight around it; None when none has a road."""
     rc = code_rc(la, lo)
+    assert rc is not None, (la, lo)
     best = None
     for dr, dc in [(0, 0)] + ([(a, b) for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b] if around else []):
         code = clarion_bg.parcel_code(1, rc[0] + dr, rc[1] + dc)
@@ -88,7 +111,7 @@ def build(old, pois, tile_recs, fmt):
     fields = [point_v5.parse_name_record(r) for r in old.names]
     lang_of = {point_v5.parse_row(r)['name_idx']: point_v5.parse_row(r)['lang'] for r in old.rows}
     ladder = Ladders(fields)
-    recs = []           # (record fields, language, phone)
+    recs: list[tuple[point_v5.NameRecord, int, str | None]] = []    # (record fields, language, phone)
     st = collections.Counter()
     skipped = []
     for i, f in enumerate(fields):
@@ -101,7 +124,7 @@ def build(old, pois, tile_recs, fmt):
             st['settlements without a road'] += 1
             continue
         refs, _fx, _fy, (gla, glo) = got
-        recs.append((dict(f, refs=refs, glat=gla, glon=glo), lang_of[i], None))
+        recs.append((point_v5.NameRecord(**{**f, 'refs': refs, 'glat': gla, 'glon': glo}), lang_of[i], None))
         st['settlements'] += 1
     for p in pois:
         la, lo, y, x = addre_io.parcel_point(p['lat'], p['lon'])
@@ -120,7 +143,7 @@ def build(old, pois, tile_recs, fmt):
             skipped.append(dict(name=p['name'], id=p['id'], why='no key the keyboard can type'))
             continue
         x, y = max(0, min(2047, round(fx))), max(0, min(2047, round(fy)))
-        recs.append((dict(name=name, levels=ladder(p['lat'], p['lon']), category=p['cat'], subcategory=p['sub'],
+        recs.append((point_v5.NameRecord(name=name, levels=ladder(p['lat'], p['lon']), category=p['cat'], subcategory=p['sub'],
                           lat=la, lon=lo, xw=0x800 | x, y=y, glat=la, glon=lo, refs=refs, items=b'', address=b'',
                           tel=(0xffff, 0xffff), flags=0x0c, tail=None), point_v5.LANG_LOCAL, p.get('phone')))
         st['facilities'] += 1
@@ -128,7 +151,7 @@ def build(old, pois, tile_recs, fmt):
     names, infos, langs = [], [], []
     for f, lang, phone in recs:
         if phone:
-            f = dict(f, tel=(0, len(infos)))
+            f = point_v5.NameRecord(**{**f, 'tel': (0, len(infos))})
             infos.append(point_v5.info_record(phone.encode('ascii')))
         names.append(point_v5.name_record(**f))
         langs.append(lang)
@@ -151,16 +174,15 @@ def build(old, pois, tile_recs, fmt):
                      for i in hits]
         return [(u, s, n) for u, (_, s, n) in zip(addr_links.shortest_keys([k[0] for k in keys]), keys)], rows
 
-    out = type('Content', (), {})()
-    out.prefix, out.df = old.prefix, old.df
-    out.keys, out.rows = full_keys(lambda f: True)
-    out.names, out.infos = names, infos
+    keys, rows = full_keys(lambda f: True)
     cats = sorted({f['category'] for f in fields})
-    out.cats = [((old.area, c),) + tuple(full_keys(lambda f, c=c: f['category'] == c)) for c in cats]
     subs = sorted({(f['category'], f['subcategory']) for f in fields if f['subcategory'] != 0xffff})
-    out.subs = [((old.area,) + cs,) + tuple(full_keys(lambda f, cs=cs: (f['category'], f['subcategory']) == cs))
-                for cs in subs]
-    out.near = []
+    out = PointContent(
+        prefix=old.prefix, df=old.df, keys=keys, rows=rows, names=names, infos=infos,
+        cats=[((old.area, c), *full_keys(lambda f, c=c: f['category'] == c)) for c in cats],
+        subs=[((old.area, *cs), *full_keys(lambda f, cs=cs: (f['category'], f['subcategory']) == cs)) for cs in subs],
+        near=[], adm_head=old.adm_head, adm_df=old.adm_df,
+        adm_keys=old.adm_keys, adm_rows=old.adm_rows, adm_names=old.adm_names)
     for c in cats:
         seen, items = set(), []
         for i, f in enumerate(fields):
@@ -171,8 +193,6 @@ def build(old, pois, tile_recs, fmt):
             items.append((i, c, f['subcategory'], f['lat'], f['lon'], f['xw'], f['y'], langs[i], point_v5.text(f['name'])))
         w = (0,) * 11 + (c,)
         out.near.append((w, items, any(it[2] != 0xffff for it in items)))
-    out.adm_head, out.adm_df = old.adm_head, old.adm_df
-    out.adm_keys, out.adm_rows, out.adm_names = old.adm_keys, old.adm_rows, old.adm_names
     st['phones'] = len(infos)
     return out, st, skipped
 

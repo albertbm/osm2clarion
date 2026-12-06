@@ -30,6 +30,7 @@ import re
 import struct
 import sys
 import zlib
+from typing import TypedDict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -45,8 +46,15 @@ STAMP_LEN = len(stamp_text('')) + 22
 WHOLE = ('REFER001/ADDRE001.DAT.cmp', 'REFER001/ADDRE001.DAT', 'REFER001/ICODE001.DAT')
 
 
-def result(name, ok, counts, notes=()):
-    return dict(name=name, passed=bool(ok), counts=dict(counts), notes=list(notes))
+class CheckResult(TypedDict):
+    name: str
+    passed: bool
+    counts: dict[str, int]
+    notes: list[str]
+
+
+def result(name, ok, counts, notes=()) -> CheckResult:
+    return CheckResult(name=name, passed=bool(ok), counts=dict(counts), notes=list(notes))
 
 
 class Stamps:
@@ -83,10 +91,12 @@ def read_card(img):
             ind = files.get(p[:-4] + '.ind') if p.endswith('.cmp') else None
             if p.endswith('.cmp') and ind is None:
                 raise SystemExit('%s has no .ind on the card' % p)
+            n = blocks = pos = k = 0
+            offs: list[int] = []
+            buf = b''
             if ind is not None:
                 n, _, blocks, _ = struct.unpack_from('<IIII', ind)
                 offs = list(struct.unpack_from('<%dI' % blocks, ind, 16)) + [sz]
-                buf, pos, k = b'', 0, 0
             for d in fs.chunks(c, sz):
                 h.update(d)
                 if len(head) < 0x400:

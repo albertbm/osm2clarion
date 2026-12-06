@@ -112,7 +112,7 @@ class Centres:
         self.counts = [by[k] for k in self.keys]
         if self.keys:
             x, y = xy([k[0] for k in self.keys], [k[1] for k in self.keys])
-            self.tree = shapely.STRtree(shapely.points(x, y))
+            self.tree = shapely.STRtree(np.asarray(shapely.points(x, y)))
 
     def __bool__(self):
         return bool(self.keys)
@@ -170,7 +170,7 @@ class Settler:
         if not known.any():
             return {}
         lat, lon, num = lat[known], lon[known], num[known]
-        tree = shapely.STRtree(shapely.points(*xy(lat, lon)))
+        tree = shapely.STRtree(np.asarray(shapely.points(*xy(lat, lon))))
         out = {}
         for k in self.merged:
             pts = sorted({(la, lo) for la, lo, _ in self.located.get(k, ())})

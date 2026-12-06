@@ -42,6 +42,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 TOOLS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(TOOLS))
@@ -217,7 +218,7 @@ def under_settlements(streets, places):
         if 'ranges' not in e:
             parts = dict.fromkeys(of(e['addresses'], e['ladder']))
         for at, ranges in parts.items():
-            new = dict(street=e['name'], name=e['name'], key=e['key'], town=at[0], ladder=at[1], posts=e['posts'],
+            new: dict[str, Any] = dict(street=e['name'], name=e['name'], key=e['key'], town=at[0], ladder=at[1], posts=e['posts'],
                        n=sum(at in places(a) for a in e['addresses']))
             new.update(dict(link=e['link'], nums=[]) if ranges is None else dict(ranges=ranges))
             out.append(new)
@@ -280,16 +281,19 @@ def by_settlement(P, a, ic, factory, labels, found, fmt):
     recs = settle.factory_records(factory, fmt, tree)
     S = settle.Settler(tree, recs, addr_sources.osm_municipalities(a.pbf), fold)
     names = {k: {i: n for n, i in s.items()} for k, (_, s) in tree.items()}
-    kept = []
 
-    def places(rows):
-        out, home = S.assign(rows)
-        kept[:] = [out, home]
-        return [tuple((names[k].get(t, k), tree[k][0] + (t,)) for t in (s,) + more)
-                for (k, s, _, _), more in zip(out, S.extra)]
-    first = places(found)
-    out, home = kept
-    places.found = first
+    class Places:
+        found: list[Any]
+        out: list[Any]
+        home: dict[Any, Any]
+
+        def __call__(self, rows):
+            self.out, self.home = S.assign(rows)
+            return [tuple((names[k].get(t, k), tree[k][0] + (t,)) for t in (s,) + more)
+                    for (k, s, _, _), more in zip(self.out, S.extra)]
+    places = Places()
+    places.found = places(found)
+    out, home = places.out, places.home
     lines = ['factory: %d kunta rows, %d name records (%d with no parcel position); %d municipality numbers matched'
              % (len(tree), len(recs), sum(r[3] is None for r in recs), len(S.kunta_of)),
              'merged away since the card: %s' % (', '.join('%s (now %d)' % kv for kv in sorted(home.items())) or 'none in these rows')]
@@ -329,6 +333,7 @@ def main():
         s = fmt.text(s).decode(fmt.codec)
         return s if fmt.colon_names else shape_index.label_text(s)
     found, outline = rows(P, a.pbf, area, addresses)
+    settled = None
     if municipality:
         _, path, settlements, _ = ladder(ic, P.country, municipality, fmt.codec)
         home = municipality if municipality in settlements else None
@@ -345,6 +350,7 @@ def main():
         places, names, lines = by_settlement(P, a, ic, old, labels, found, fmt)
         print('\n'.join(lines))
         at = {id(r): pl for r, pl in zip(found, places.found)}
+        settled = (at, places)
         # a street is placed whole in its kunta, then listed under its settlements
         ents, odd = group(found, lambda r: (None, at[id(r)][0][1][:-1]), text, names)
         reach, links = addr_links.NAME_REACH, addr_links.Links([], named_only=True)
@@ -357,7 +363,8 @@ def main():
     skipped, other = other_language(skipped, ents, text, settle.folder(fmt))
     far = sum(len(e['unmatched']) for e in ents if 'ranges' in e)
     bare, unkeyed = [], []
-    if not municipality:
+    if settled is not None:
+        at, places = settled
         ents = under_settlements(ents, lambda r: at[id(r)])
         bare, unkeyed = bare_roads(links, ents, found, places, text, outline)
         ents = sorted(ents + bare, key=lambda e: (e['key'], e['ladder'], e['town'] or ''))
