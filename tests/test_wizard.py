@@ -203,6 +203,43 @@ class TestQY8(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(r.d, 'local')))
 
 
+ME0 = dict(generation=214, db_year=2017, data_version='17/09/01/01')
+
+
+class TestConsent(unittest.TestCase):
+    def test_me0_is_asked_and_the_command_is_written(self):
+        r = Run(self, ALLOW + FI, ['y', 'y', '/opt/nnt', ''], info=card('QY8', **ME0))
+        self.assertEqual(r.code, 0, r.text)
+        self.assertIn('consent tool', r.text)
+        u = r.local_file('finland.toml')['units']['ME0']
+        self.assertEqual(u['consent_cmd'], '/opt/nnt consent -in {img} -in-place')
+        self.assertEqual(r.local_file('finland.toml')['init']['consent_tool'], '/opt/nnt')
+        self.assertIn('consent -in out/finland-qy8.img -in-place', r.text)
+
+    def test_flag_answers_it(self):
+        r = Run(self, ALLOW + FI + ['--yes', '--consent-tool', '/opt/nnt'], info=card('QY8', **ME0))
+        self.assertEqual(r.local_file('finland.toml')['units']['ME0']['consent_cmd'],
+                         '/opt/nnt consent -in {img} -in-place')
+
+    def test_skipping_leaves_no_key_and_says_what_follows(self):
+        r = Run(self, ALLOW + FI + ['--yes'], info=card('QY8', **ME0))
+        self.assertNotIn('consent_cmd', r.local_file('finland.toml')['units']['ME0'])
+        self.assertIn('setup check will fail', r.text)
+
+    def test_other_units_are_not_asked(self):
+        for info in (card(), card('QY8')):
+            r = Run(self, ALLOW + FI, ['y', 'y', ''] if info.series == 'QY8' else ['y', ''], info=info)
+            self.assertEqual(r.code, 0, r.text)
+            self.assertNotIn('consent', r.text)
+            self.assertNotIn('consent_cmd', str(r.local_file('finland.toml')))
+
+    def test_doctor_is_told_the_unit(self):
+        seen = []
+        Run(self, ALLOW + FI + ['--yes'], info=card('QY8', **ME0),
+            checks=lambda args: seen.append(args) or [])
+        self.assertEqual(seen[0]['unit'], 'ME0')
+
+
 class TestRerun(unittest.TestCase):
     def test_answers_come_back_as_defaults(self):
         first = Run(self, ALLOW + ['--yes', '--country', 'FI', '--cws-url', 'https://cws.example/x'])

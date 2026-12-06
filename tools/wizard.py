@@ -5,6 +5,7 @@
     build.py init [--card IMAGE] [--country CODE|NAME] [--osm PBF] [--yes] [--no-doctor]
                   [--allow-neighbour CODE[,CODE]] [--cws-url URL] [--out IMAGE] [--local FILE]
                   [--data-dir DIR] [--local-dir DIR] [--index FILE] [--relation ID] [--iso NUMBER]
+                  [--consent-tool PATH]
 
 It reads the card, finds the country's Geofabrik extract (asking before it downloads), works out
 the cells to rebuild and refuses when they overlap another country's, counts the addresses in
@@ -26,6 +27,7 @@ asks nothing. --no-doctor skips the check at the end.
     --relation     OSM id of the country's boundary relation, when the extract has none
     --iso          ISO 3166 numeric code, for a country the built-in table lacks
     --index        a saved Geofabrik index-v1.json, instead of fetching one
+    --consent-tool the consent tool (nissan-nav-tools), asked for on an e-NV200 (ME0) card only
 """
 import argparse
 import glob
@@ -97,7 +99,7 @@ def find_relation(pbf, iso2):
 def parse(argv):
     ap = argparse.ArgumentParser(prog='build.py init', usage=__doc__.strip().splitlines()[0], add_help=False)
     for f in ('card', 'country', 'osm', 'data-dir', 'local-dir', 'out', 'cws-url', 'local', 'relation', 'iso',
-              'index'):
+              'index', 'consent-tool'):
         ap.add_argument('--' + f)
     ap.add_argument('--allow-neighbour', action='append', default=[])
     ap.add_argument('--yes', action='store_true')
@@ -121,12 +123,14 @@ class Session:
     def say(self, *t):
         self.env.say(*t)
 
-    def ask(self, flag, text, default=None):
+    def ask(self, flag, text, default=None, optional=False):
         """A flag's value, else the default under --yes, else the user's answer (Enter takes the default)."""
         v = getattr(self.a, flag)
         if v is not None:
             return v
         if self.a.yes:
+            if default in (None, '') and optional:
+                return ''
             if default in (None, ''):
                 raise Refuse('--%s is needed: --yes asks nothing and there is no earlier answer.' % flag.replace('_', '-'))
             return default
@@ -307,6 +311,25 @@ def cws_step(s):
     return v.strip() or None
 
 
+def is_me0(info):
+    return info.series == 'QY8' and gen_profile.unit_for(info) == 'ME0'
+
+
+def consent_step(s, info):
+    """The consent tool's path for an ME0 card, or None. Other units need none and are not asked."""
+    if not is_me0(info):
+        return None
+    s.say('An e-NV200 (ME0) unit asks for telematics consent at every start until the card carries a patch. '
+          'The consent tool of nissan-nav-tools (github.com/albertbm/nissan-nav-tools) writes it into the '
+          'finished image.')
+    v = os.path.expanduser(s.ask('consent_tool', 'Path to the consent tool (Enter to skip)',
+                                 s.earlier.get('consent_tool'), optional=True).strip())
+    if not v:
+        s.say('No consent tool: the ME0 setup check will fail until you set consent_cmd in the local file.')
+        return None
+    return shutil.which(v) or os.path.abspath(v)
+
+
 def relpath(p):
     r = os.path.relpath(p, ROOT)
     return p if r.startswith('..') else r
@@ -347,6 +370,7 @@ def wizard(s, local_dir):
               'there.' % ', '.join(near))
     rel = relation_step(s, pbf, iso2, name)
     address_step(s, pbf, iso2)
+    tool = consent_step(s, info)
     cws = cws_step(s)
     key = gen_profile.slug(name)
     out = a.out or s.earlier.get('out') or os.path.join('out', '%s-%s.img' % (key, info.series.lower()))
@@ -356,10 +380,12 @@ def wizard(s, local_dir):
                                         local=relpath(local))
     except gen_profile.ProfileError as x:
         raise Refuse(str(x))
-    ldata = gen_profile.local_data(info, card)
+    ldata = gen_profile.local_data(info, card, tool)
     if cws:
         ldata = dict({'cws_url': cws}, **ldata)
     ldata['init'] = {'card': card, 'country': iso2, 'osm': pbf, 'out': out, 'relation': rel}
+    if tool:
+        ldata['init']['consent_tool'] = tool
     if os.path.exists(local) and not a.yes and not s.yes('Replace %s from an earlier run?' % relpath(local)):
         raise Refuse('Nothing written.')
     paths = gen_profile.write(prof, ldata, local_dir)
@@ -368,12 +394,17 @@ def wizard(s, local_dir):
     code = 0
     if not a.no_doctor:
         s.say('\nChecking the setup:')
-        results = e.checks({'profile': paths[0], 'base': card, 'out': os.path.abspath(out), 'osm': pbf,
-                            'local': paths[1]})
+        chk = {'profile': paths[0], 'base': card, 'out': os.path.abspath(out), 'osm': pbf, 'local': paths[1]}
+        if info.series == 'QY8':
+            chk['unit'] = gen_profile.unit_for(info)
+        results = e.checks(chk)
         s.say(doctor.render(results))
         code = 1 if any(r.level == doctor.FAIL for r in results) else 0
     s.say('\n%s' % ('Fix the failures above, then build with:' if code else 'To build the card, run:'))
     s.say('  ' + ' '.join(shlex.quote(c) for c in cmd))
+    if tool:
+        s.say('The country build does not run the consent step. When it has finished, run:\n  %s'
+              % gen_profile.consent_cmd(tool).replace('{img}', shlex.quote(out)))
     s.say('A country the size of Finland takes hours and about %.1f GiB of work space.'
           % doctor.WORK_GIB['area'])
     return code

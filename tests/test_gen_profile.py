@@ -111,7 +111,12 @@ class TestSeries(unittest.TestCase):
     def test_me0_needs_a_consent_command(self):
         info = card('QY8', generation=214, db_year=2017)
         self.assertEqual(finland(info)['units']['ME0']['consent'], 'required')
-        self.assertEqual(gen_profile.local_data(info, '/x/card.img')['units']['ME0']['consent_cmd'], '')
+        self.assertNotIn('consent_cmd', gen_profile.local_data(info, '/x/card.img')['units']['ME0'])
+        self.assertEqual(gen_profile.local_data(info, '/x/card.img', '/t/nnt')['units']['ME0']['consent_cmd'],
+                         '/t/nnt consent -in {img} -in-place')
+
+    def test_consent_command_quotes_a_path_with_spaces(self):
+        self.assertEqual(gen_profile.consent_cmd('/a b/nnt'), "'/a b/nnt' consent -in {img} -in-place")
 
     def test_local_file_holds_the_base_for_qy8_only(self):
         self.assertEqual(gen_profile.local_data(card('QY8'), '/x/c.img'), {'units': {'ZE1': {'base': '/x/c.img'}}})

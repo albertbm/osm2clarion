@@ -16,6 +16,7 @@ do. The exit code is 1 when any check fails.
 """
 import os
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -110,7 +111,10 @@ def check_consent_cmd(unit, cmd, required, which=shutil.which):
             return [Result(FAIL, 'consent', 'unit %s needs a consent tool and the local file names none' % unit,
                            'Set consent_cmd under [units.%s] in your local file; the build stops without it.' % unit)]
         return []
-    exe = os.path.expanduser(cmd.split()[0])
+    try:
+        exe = os.path.expanduser(shlex.split(cmd)[0])
+    except ValueError:
+        exe = os.path.expanduser(cmd.split()[0])
     found = os.access(exe, os.X_OK) if os.sep in exe else bool(which(exe))
     if found:
         return [Result(OK, 'consent', 'unit %s runs %s' % (unit, os.path.basename(exe)))]

@@ -10,6 +10,7 @@ was built with; a QY8 profile carries `untested = true` and the build says so.
 """
 import os
 import re
+import shlex
 import sys
 import unicodedata
 
@@ -115,14 +116,20 @@ def profile_data(info, name, iso, relation, cells, bbox, osm, boxes=None, local=
     return d
 
 
-def local_data(info, base):
-    """The per-machine file: where this card image is. A QY7 build takes it with --base."""
+def consent_cmd(tool):
+    """The command a unit's local file holds for the consent tool at `tool`."""
+    return '%s consent -in {img} -in-place' % shlex.quote(tool)
+
+
+def local_data(info, base, consent_tool=None):
+    """The per-machine file: where this card image is. A QY7 build takes it with --base.
+    consent_cmd is written only for an ME0 and only when a tool is named; no empty key."""
     d = {}
     if info.series == 'QY8':
         unit = unit_for(info)
         d['units'] = {unit: {'base': base}}
-        if unit == 'ME0':
-            d['units'][unit]['consent_cmd'] = ''
+        if unit == 'ME0' and consent_tool:
+            d['units'][unit]['consent_cmd'] = consent_cmd(consent_tool)
     return d
 
 

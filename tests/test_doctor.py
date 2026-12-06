@@ -113,6 +113,15 @@ class TestTools(unittest.TestCase):
         self.assertEqual(doctor.check_consent_cmd('ME0', 'nnt consent {img}', True, self.which())[0].level, FAIL)
         self.assertEqual(doctor.check_consent_cmd('ZE1', '/no/such/tool {img}', False)[0].level, WARN)
 
+    def test_consent_tool_path_with_spaces(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, 'my tools', 'nnt')
+            os.makedirs(os.path.dirname(exe))
+            open(exe, 'w').close()
+            os.chmod(exe, 0o755)
+            r = doctor.check_consent_cmd('ME0', "'%s' consent -in {img} -in-place" % exe, True)
+            self.assertEqual(r[0].level, OK)
+
 
 Usage = namedtuple('Usage', 'total used free')
 
