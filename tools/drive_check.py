@@ -434,9 +434,10 @@ def judge(graph, shapes, drawn, walked, nodes, count=300, seed=1):
             if what:
                 misses[level, key] = (what, place)
 
+    driven = 0.0
     for start, end, path in graph.routes(count, seed):
         st['routes'] += 1
-        st['km'] += km(graph.place[start], graph.place[end])
+        driven += km(graph.place[start], graph.place[end])
         on = {}             # level: (the last link of the level, the level-1 links since that named none)
         used = set()
         for i, link in path:
@@ -478,7 +479,7 @@ def judge(graph, shapes, drawn, walked, nodes, count=300, seed=1):
                 use(level, key, graph.place[i])
         for level in (2, 4, 5):
             st['L%d routes with no link' % level] += bool(nodes[level]) and level not in used
-    st['km'] = round(st['km'])
+    st['km'] = round(driven)
     st.update(graph.st)
     notes = ['level %d link class %d id %d in parcel %s at %.4f,%.4f: %s' % (level, key[-2], key[-1], key[:-2] if level > 1 else key[0], *place, what)
              for (level, key), (what, place) in sorted(misses.items(), key=lambda kv: (kv[0][0], kv[1][1]))]

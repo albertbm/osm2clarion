@@ -376,7 +376,7 @@ def outside(box, cover, tol=TOLERANCE):
             or box[3] > cover[3] + tol)
 
 
-def check_osm(path, boxes, max_age=DEFAULT_MAX_AGE, now=None):
+def check_osm(path, boxes, max_age: float = DEFAULT_MAX_AGE, now=None):
     """boxes: {area name: box}. The extract exists, is a PBF, is not old and covers the boxes."""
     if not path:
         return [Result(FAIL, 'OSM extract', 'no OSM extract named',

@@ -102,7 +102,7 @@ def find_relation(pbf, iso2):
 
 
 def parse(argv):
-    ap = argparse.ArgumentParser(prog='build.py init', usage=__doc__.strip().splitlines()[0], add_help=False)
+    ap = argparse.ArgumentParser(prog='build.py init', usage=(__doc__ or '').strip().splitlines()[0], add_help=False)
     for f in ('card', 'country', 'osm', 'data-dir', 'local-dir', 'out', 'cws-url', 'local', 'relation', 'iso',
               'index', 'consent-tool'):
         ap.add_argument('--' + f)
@@ -111,7 +111,7 @@ def parse(argv):
     ap.add_argument('--no-doctor', action='store_true')
     a, rest = ap.parse_known_args(argv)
     if rest:
-        raise SystemExit('init: unknown argument %s\n\n%s' % (rest[0], __doc__.strip()))
+        raise SystemExit('init: unknown argument %s\n\n%s' % (rest[0], (__doc__ or '').strip()))
     return a
 
 

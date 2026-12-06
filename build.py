@@ -772,7 +772,7 @@ def build_units(profile, argv, args, skip_doctor=False):
     P = clarion_profile.load(profile) if profile else clarion_profile.default()
     clash = [k for k in PER_CARD if k in args]
     if clash or '--list' in argv or argv or 'out' not in args:
-        raise SystemExit(('--units cannot take --%s\n\n' % ', --'.join(clash) if clash else '') + __doc__)
+        raise SystemExit(('--units cannot take --%s\n\n' % ', --'.join(clash) if clash else '') + (__doc__ or ''))
     units = [u for u in args['units'].split(',') if u]
     plan = unit_plan(P, args, units)
     keep = [(f, args[f[2:]]) for f in ('--osm', '--addresses', '--addr-area', '--area', '--local', '--what', '--write')
@@ -834,7 +834,7 @@ def main():
         print('\n'.join(names))
         return
     if argv or 'base' not in args or 'out' not in args:
-        raise SystemExit(__doc__)
+        raise SystemExit(__doc__ or '')
     need_deps()
     if not skip_doctor:
         start_checks(profile, args)

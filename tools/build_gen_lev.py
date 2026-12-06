@@ -167,7 +167,7 @@ def road_steps(B, also, to=None, by=None, area=None, coarse_graph=False, signpos
 HOUSE_CITY_BUFFER, HOUSE_LANDUSE_BUFFER = 400, 100   # metres
 
 
-def house_step(B, landuse, coast, city_buffer=HOUSE_CITY_BUFFER, landuse_buffer=HOUSE_LANDUSE_BUFFER):
+def house_step(B, landuse, coast, city_buffer: float = HOUSE_CITY_BUFFER, landuse_buffer: float = HOUSE_LANDUSE_BUFFER):
     """Building-scale (HOUSE001) only where OSM says someone lives: a place node (city,
     town, village, hamlet) buffered city_buffer metres, or a residential/commercial/
     industrial/retail landuse polygon buffered landuse_buffer metres."""
@@ -209,7 +209,7 @@ def tmp_name(p):
     return root + '.tmp' + ext
 
 
-def osm_steps(B, landuse=None, house=False, city_buffer=HOUSE_CITY_BUFFER, landuse_buffer=HOUSE_LANDUSE_BUFFER):
+def osm_steps(B, landuse=None, house=False, city_buffer: float = HOUSE_CITY_BUFFER, landuse_buffer: float = HOUSE_LANDUSE_BUFFER):
     """What the later steps read off the OSM extract besides their own reads: turn
     restrictions, the coastline and, for --house, the populated cells. Each is a stamped step
     with the extract as input, so a new extract or box remakes it."""
@@ -269,8 +269,8 @@ def icode_step(B, icode_base):
 
 
 def steps(B, coast, icode_base, roads=False, also=None, to=None, by=None, area=None, landuse=None, kinds=None,
-          buildings=None, house=False, coarse_graph=False, signposts=False, city_buffer=HOUSE_CITY_BUFFER,
-          landuse_buffer=HOUSE_LANDUSE_BUFFER):
+          buildings=None, house=False, coarse_graph=False, signposts=False, city_buffer: float = HOUSE_CITY_BUFFER,
+          landuse_buffer: float = HOUSE_LANDUSE_BUFFER):
     t = OSM
     lu = B + '/landuse/landuse.json'
     lu_step = [dict(name='landuse', cwd=OSM_ROOT,

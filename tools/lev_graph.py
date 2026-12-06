@@ -4,6 +4,7 @@
 import collections
 import os
 import struct
+from typing import Any
 
 import clarion_bg
 import clarion_format
@@ -390,7 +391,7 @@ def directory(level, records, origin, box, fmt=clarion_format.DEFAULT):
     two = two_records(fmt, level)
     rows = []
     for row in range(n):
-        recs = [None] * (2 * n if two else n)
+        recs: list[Any] = [None] * (2 * n if two else n)
         for col in range(n):
             if (row, col) in records:
                 R = records[(row, col)]

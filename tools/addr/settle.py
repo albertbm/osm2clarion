@@ -30,6 +30,7 @@ holds at the factory position that placed it (Settler.extra).
 import collections
 import os
 import sys
+from typing import Any
 
 import numpy as np
 import shapely
@@ -190,7 +191,9 @@ class Settler:
         lon = np.array([r['lon'] for r in rows], float)
         num = np.array([int(r['svf']) if str(r['svf']).strip().isdigit() else -1 for r in rows])
         home = self.merged_home(lat, lon, num)
-        kunta, khow, how = [None] * n, [KUNTA_PATHS[0]] * n, [None] * n
+        kunta: list[Any] = [None] * n
+        khow: list[Any] = [KUNTA_PATHS[0]] * n
+        how: list[Any] = [None] * n
         everyone = None
         for c in sorted(set(num.tolist())):
             idx = np.nonzero(num == c)[0]
@@ -208,7 +211,7 @@ class Settler:
                 kunta[i] = k
                 if k != self.kunta_of.get(c):
                     khow[i] = tag
-        settle = [None] * n
+        settle: list[Any] = [None] * n
         self.extra = [()] * n       # per row, the other settlements that list its links
         groups = collections.defaultdict(list)
         for i, r in enumerate(rows):

@@ -230,7 +230,7 @@ def route_rank(route):
 
 def route_class(ways):
     """The class most of a route's km are in."""
-    km = collections.Counter()
+    km = collections.defaultdict(float)
     for w in ways: km[CLASSES.get(w['hw'], DEFAULT)[1]] += way_km(w['nodes'])
     return max(km, key=lambda c: (km[c], -c))
 

@@ -249,7 +249,7 @@ def report(changes):
 
 def main(argv):
     import argparse
-    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or '').split('\n')[0])
     ap.add_argument('image')
     ap.add_argument('--url')
     ap.add_argument('--apn')

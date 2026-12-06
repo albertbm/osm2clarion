@@ -145,7 +145,7 @@ def main(argv):
         index = argv[i + 1]
         del argv[i:i + 2]
     if len(argv) != 1:
-        raise SystemExit(__doc__.strip().splitlines()[2].strip())
+        raise SystemExit((__doc__ or '').strip().splitlines()[2].strip())
     if index is None:
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         index = fetch_index(os.path.join(root, 'build', 'geofabrik-index.json'))

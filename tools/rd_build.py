@@ -407,7 +407,7 @@ def slip_ways(ways):
         for p in map(tuple, w['nodes']):
             if p in first: top[find(w['id'])] = find(first[p])
             else: first[p] = w['id']
-    length = collections.Counter()
+    length = collections.defaultdict(float)
     for w in links: length[find(w['id'])] += sum(dist(a, b) for a, b in zip(w['nodes'], w['nodes'][1:]))
     return frozenset(w['id'] for w in links if w['hw'] == 'motorway_link'
                      or w['dir'] != 0 and length[find(w['id'])] >= SLIP_METRES)

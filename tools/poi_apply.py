@@ -131,7 +131,7 @@ def run(argv):
     ed.close()
 
     # 6: refresh DRSTR for every changed entry
-    refresh = {('MAPAL001', '%s.DAT' % name): None for name in final_tiles}
+    refresh: dict[tuple[str, str], int | None] = {('MAPAL001', '%s.DAT' % name): None for name in final_tiles}
     shown = list(final_tiles.values())
     if dealer:
         refresh[('HOUSE001', dealer['house_cell'] + '.DAT')] = None

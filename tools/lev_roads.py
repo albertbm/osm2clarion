@@ -45,6 +45,7 @@ check() runs it over a stock coarse file.
     ./lev_roads.py --check STOCK_LEV3456R.DAT
 """
 import collections, json, math, os, sys, struct, zlib
+from typing import Any
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lev_coarse, clarion_bg, clarion_profile, rd_build
 from clarion_tile import addr_of, enc_addr, pad256
@@ -84,7 +85,7 @@ def shift_section2(d, slot, ncol, meshes):
     slots = []; p = a + 12
     for r in range(rows):
         tag = struct.unpack_from('>I', d, p)[0]
-        pairs = list(struct.unpack_from('>%dI' % (body // 4), d, p + 4)); recs = [None] * cols
+        pairs = list(struct.unpack_from('>%dI' % (body // 4), d, p + 4)); recs: list[Any] = [None] * cols
         if tag != 0xffffffff:
             q = addr_of(tag)
             for k in range(cols):
@@ -217,7 +218,7 @@ def add_level3(d, parcels):
         hdr = d[a:a+12]; body = 256; slots = []; p = a + 12
         for r in range(16):
             tag = struct.unpack_from('>I', d, p)[0]
-            pairs = list(struct.unpack_from('>64I', d, p + 4)); recs = [None] * 32
+            pairs = list(struct.unpack_from('>64I', d, p + 4)); recs: list[Any] = [None] * 32
             if tag != 0xffffffff:
                 q = addr_of(tag)
                 for k in range(32):

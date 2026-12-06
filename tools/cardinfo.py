@@ -55,19 +55,19 @@ class CardError(Exception):
 class CardInfo:
     path: str
     size: int
-    series: str = None            # 'QY7' or 'QY8'
-    generation: int = None        # 214 or 218
-    app_version: str = None       # '062'
-    app_code: str = None          # 'ELNI' as it follows the generation in the skin name
-    market: str = None
+    series: str | None = None            # 'QY7' or 'QY8'
+    generation: int | None = None        # 214 or 218
+    app_version: str | None = None       # '062'
+    app_code: str | None = None          # 'ELNI' as it follows the generation in the skin name
+    market: str | None = None
     japanese: bool = False
-    db_code: str = None           # GEURX-30-105-100 (QY8) or QSD-302-100 (QY7)
-    db_year: int = None
-    db_release: int = None     # the number after the year, not a week
-    data_version: str = None      # 17/09/01/01
+    db_code: str | None = None           # GEURX-30-105-100 (QY8) or QSD-302-100 (QY7)
+    db_year: int | None = None
+    db_release: int | None = None     # the number after the year, not a week
+    data_version: str | None = None      # 17/09/01/01
     data_versions: list = field(default_factory=list)
     tiles: int = 0
-    free_bytes: int = None
+    free_bytes: int | None = None
     notes: list = field(default_factory=list)
 
     @property
