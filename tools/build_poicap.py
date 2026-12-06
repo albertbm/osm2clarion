@@ -384,11 +384,11 @@ def build_house_ranges(workdir, args):
     print('wrote', OUT_IMG)
 
 
-def main(workdir, args=None):
+def main(workdir, args):
     os.makedirs(workdir, exist_ok=True)
     run = lambda *a: subprocess.run(a, check=True)
 
-    if args is not None and args.house_ranges:
+    if args.house_ranges:
         return build_house_ranges(workdir, args)
 
     cardcopy.clone(BASE_IMG, OUT_IMG)

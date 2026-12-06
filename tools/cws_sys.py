@@ -101,6 +101,8 @@ class Volume:
 
     def chain(self, c, size=None, contiguous=False):
         if contiguous:
+            if size is None:
+                raise ValueError('a contiguous chain needs its size')
             return list(range(c, c + -(-size // self.csz)))
         out = []
         while c and len(out) < 1 << 22:

@@ -73,7 +73,7 @@ class Env:
         self.remote_size = geofab.remote_size
         self.download = geofab.download
         self.read_card = cardinfo.read
-        self.card_tiles = lambda path: self.build.card_tiles(path)
+        self.card_tiles = self._card_tiles
         self.bbox_of = cellmod.bbox_of
         self.count = osm_cover.count
         self.find_relation = find_relation
@@ -83,6 +83,11 @@ class Env:
             if not hasattr(self, k):
                 raise TypeError('no such hook: %s' % k)
             setattr(self, k, v)
+
+    def _card_tiles(self, path):
+        if self.build is None:
+            raise TypeError('Env needs a build object or a card_tiles hook')
+        return self.build.card_tiles(path)
 
 
 def find_relation(pbf, iso2):

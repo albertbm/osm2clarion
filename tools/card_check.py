@@ -179,7 +179,7 @@ def load_lev_shapes(path):
     data = path if isinstance(path, (bytes, bytearray)) else open(path, 'rb').read()
     out = {}
     lev = lev_file.read(data, decode=True)
-    for layer in lev['sections'][0]['levels']:
+    for layer in lev_file.section(lev, 0)['levels']:
         level = layer['level']
         if level not in (3, 4, 5):
             continue
@@ -1375,7 +1375,7 @@ def load_drawn_roads(tile_paths, lev_path, osm=None):
         return out
     data = lev_path if isinstance(lev_path, (bytes, bytearray)) else open(lev_path, 'rb').read()
     lev = lev_file.read(data, decode=True)
-    for layer in lev['sections'][0]['levels']:
+    for layer in lev_file.section(lev, 0)['levels']:
         if layer['level'] not in (4, 5):
             continue
         D = out[layer['level']] = dict(scale=None, roads=[], parcels=set(), base=(0, 0), long=0)

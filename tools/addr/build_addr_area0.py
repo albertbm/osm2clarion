@@ -324,7 +324,7 @@ def groups(address_path=None, postcode_path=None, municipalities=None):
     """(street, town) -> addresses, the town upper case as ICODE spells it."""
     tn = towns(postcode_path)
     g = collections.defaultdict(list)
-    for r in addresses(address_path, municipalities=set(municipalities)):
+    for r in addresses(address_path, municipalities=None if municipalities is None else set(municipalities)):
         g[(r['street'], tn[r['post']].upper())].append(r)
     return g
 

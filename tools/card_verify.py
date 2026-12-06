@@ -200,6 +200,9 @@ def check_towns(plain, pairs):
         p = addre_io.parse_name_record(r)
         if p['name'] is None:
             continue
+        if len(p['levels']) < 2:
+            bad['name row with a one-element ladder'] += 1
+            continue
         t, street = p['levels'][1], p['name']
         town = rows[t] if t < len(rows) else None
         st['named'] += 1

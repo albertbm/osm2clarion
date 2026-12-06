@@ -346,6 +346,8 @@ def pbf_header(path):
         bh = dict(_fields(f.read(n)))
         if bh.get(1) != b'OSMHeader':
             raise ValueError('first block is not an OSM header')
+        if not isinstance(bh.get(3), int):
+            raise ValueError('bad header size')
         blob = dict(_fields(f.read(bh[3])))
     data = blob[1] if 1 in blob else zlib.decompress(blob[3])
     out = {'bbox': None, 'timestamp': None}
@@ -355,6 +357,8 @@ def pbf_header(path):
             if len(b) == 4:
                 out['bbox'] = (b[1], b[4], b[2], b[3])
         elif num == 32:
+            if not isinstance(v, int):
+                raise ValueError('bad header timestamp')
             out['timestamp'] = v
     return out
 

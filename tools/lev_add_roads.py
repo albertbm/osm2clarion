@@ -31,7 +31,7 @@ def add(src, out, P, ways, l2_tiles=()):
     if lev['fmt'] is not P.fmt:
         raise SystemExit('%s is %s, the profile says %s' % (src, lev['fmt'].name, P.fmt.name))
     rd_build.use_profile(P)
-    levels = {L['level']: L['dirs'] for L in lev['sections'][0]['levels']}
+    levels = {L['level']: L['dirs'] for L in lev_file.section(lev, 0)['levels']}
     stats = lev_roads.build(levels, ways, P.mesh_origin, P.country, keep=True,
                             only=(3,) if l2_tiles else (3, 4, 5))
     if l2_tiles:
@@ -40,7 +40,7 @@ def add(src, out, P, ways, l2_tiles=()):
         dirs, gstats = lev_graph.build(ways, P, list(l2_tiles))
         # the route line is drawn from the shape of each graph link, so both come from one graph
         stats.update({k: v[:4] for k, v in lev_roads.graph_build(levels, gstats['shapes'], P.country, keep=True).items()})
-        for L in lev['sections'][1]['levels']:
+        for L in lev_file.section(lev, 1)['levels']:
             if L['level'] in dirs: L['dirs'] = [dirs[L['level']]]
         cells = lev_build.arcmin(*lev_build.cells_box(P.cells))
         fields = dict(lev['fields'])

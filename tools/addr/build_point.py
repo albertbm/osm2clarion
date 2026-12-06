@@ -52,6 +52,7 @@ class Ladders:
 
     def __init__(self, fields):
         from shapely import STRtree, points
+        fields = [f for f in fields if code_rc(f['lat'], f['lon']) is not None]    # sub-parcel records have no row and column
         self.lvs = [f['levels'] for f in fields]
         self.tree = STRtree(points([(lon * SQUEEZE, lat) for lat, lon in
                                     (point_ll(f['lat'], f['lon'], f['xw'] & 0x7ff, f['y']) for f in fields)]))

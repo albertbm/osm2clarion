@@ -1719,7 +1719,9 @@ def main():
         simplified(ways2, junctions | ends)
         l2_parcels = build_graphs(ways2, cell, 2, not no_chain, force=ends)
     d = open(src, 'rb').read(); t = clarion_tile.read_tile(d)
-    sec1 = [s for s in t['sections'] if s['id'] == 1][0]; sec2 = [s for s in t['sections'] if s['id'] == 2][0]
+    sec1, sec2 = (next((s for s in t['sections'] if s['id'] == i), None) for i in (1, 2))
+    if sec1 is None or sec2 is None:
+        raise SystemExit(f'{src} has no section {1 if sec1 is None else 2}; the road build needs both (was it made with --no-road-section?)')
     if FMT.area_items:
         global AREA_BASE
         AREA_BASE = factory_areas(sec1)

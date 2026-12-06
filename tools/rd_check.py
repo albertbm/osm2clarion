@@ -118,7 +118,7 @@ def part_a(plain, level):
 
 def check(plain, level=1, country=None):
     """(header problems, body problems) for one inflated record, both empty when it passes."""
-    check.oneway = 0
+    check.oneway = check.no_entry = check.beside = check.barred = 0
     pa = part_a(plain, level)
     w = struct.unpack('>%dH' % (len(pa) // 2), pa[:len(pa) // 2 * 2])
     hp, bp = [], []

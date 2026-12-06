@@ -231,6 +231,8 @@ def clip(pts, inside, cross, landing=()):
 def region(pbf, relations=None, box=None, buffer_m=0.0):
     import shapely
     from shapely.ops import unary_union
+    if not box and not relations:
+        raise ValueError('region needs a box or relation ids')
     if box:
         g = shapely.box(*box)
     else:

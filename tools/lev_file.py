@@ -110,6 +110,13 @@ def read(d, decode=False):
     return out
 
 
+def section(lev, i):
+    """Section i of a read file, or a ValueError naming the file's own count when it has fewer."""
+    if i >= len(lev['sections']):
+        raise ValueError('LEV file has %d sections, section %d is needed' % (len(lev['sections']), i))
+    return lev['sections'][i]
+
+
 def read_dir(d, da, box, decode, zmagic=ZLIB):
     size, nrows, cols, y, x, typ = struct.unpack_from('>6H', d, da)
     pairs = 1 if nrows == cols == 1 else ((2 * size - 12) // nrows - 4) // 8

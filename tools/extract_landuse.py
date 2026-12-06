@@ -58,7 +58,10 @@ def main(argv):
     clip = None
     if '--bbox' in argv:
         i = argv.index('--bbox')
-        clip = box(*(float(v) for v in argv[i + 1].split(',')))
+        coords = [float(v) for v in argv[i + 1].split(',')]
+        if len(coords) != 4:
+            sys.exit('--bbox wants four numbers: west,south,east,north')
+        clip = box(*coords)
         del argv[i:i + 2]
     kinds = None
     if '--kinds' in argv:
