@@ -136,6 +136,47 @@ uv run tools/card_verify.py --card IS-000-ZE1-base.img --version 17/09/01/01
 
 Only the `version` line matters for a base card; it passes when every stamp matches.
 
+## Quickstart: update a country
+
+You need a dump of your unit's card (see [The base card](#the-base-card) for `dd if=`, and
+keep the image read-only), a QY7 card ideally, and a country that has its own Geofabrik
+extract.
+
+1. Dump the card to an image: `sudo dd if=/dev/rdisk4 of=my-card.img bs=4m` (macOS) or
+   `sudo dd if=/dev/sdb of=my-card.img bs=4M` (Linux).
+2. `uv run build.py init`. It reads the image, asks for the country, offers to download
+   the extract, lists the cells it will rebuild and writes `local/COUNTRY.profile.toml` and
+   `local/COUNTRY.toml`. Every question has a flag; `--yes` takes the defaults.
+3. `uv run build.py doctor --profile local/COUNTRY.profile.toml --base my-card.img --out
+   out/COUNTRY.img --local local/COUNTRY.toml --osm EXTRACT`. `init` runs these checks once
+   at its end, and every build runs the quick ones at its start; `--no-doctor` skips both.
+4. Run the build command `init` prints. It takes hours for a country the size of Finland.
+5. Write the finished image to an SD card with a card tool such as the
+   LeafSDTools companion. osm2clarion does not
+   write cards.
+
+Everything `init` writes goes in `local/`, which git ignores. `profiles/` holds only profiles
+that were driven. To use an extract you have, pass `--osm FILE`; to see what `init` would do
+without a download, pass `--index` with a saved Geofabrik `index-v1.json`.
+
+Limits, as they stand:
+
+- A rebuilt cell loses every road in it, the neighbour's too. When a country shares cells
+  with another, `init` refuses and names the neighbours. `--allow-neighbour CODE` goes on
+  anyway, and the neighbour's land in those cells has no roads until extract merging exists.
+  The check compares areas, not roads, so a sea overlap counts too.
+- Only QY7 updates have been driven, and only Finland. A QY8 update is marked untested and the
+  build says so.
+- Addresses come from the extract's `addr:*` tags. `init` prints how many buildings have
+  one. Only Iceland and Finland have a register reader, and `init` does not use it yet.
+- An e-NV200 (ME0) card also needs the consent tool of
+  [nissan-nav-tools](https://github.com/albertbm/nissan-nav-tools). `init` asks for its path
+  on such a card and prints the command to run on the finished image.
+
+Iceland and Finland below are the two worked examples: Iceland adds a country to a card that
+lacked it, with hand-made profiles and registers; Finland replaces the roads of a country the
+card already has.
+
 ## Build a card
 
 One command builds every card. The profile in `profiles/NAME.toml` holds everything that
