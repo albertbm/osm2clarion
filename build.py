@@ -299,6 +299,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         if not B.get('point'):
             print('the profile sets no [build] point; the card keeps its POI files')
             return
+        if not P.fmt.refer_v5:
+            print('POINT is written for X08-02 cards only; on %s POI search keeps the card\'s old data' % P.fmt.name)
+            return
         same_base()
         os.makedirs(point_dir)
         pois = os.path.join(point_dir, 'pois.json')
@@ -310,7 +313,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         """What the addr, inter and point steps left for the card: {card path: file} and {DIR:NAME: plain size}."""
         files, index = {}, {}
         for d, wanted, step in ((addr_dir, has_addr, 'addr'), (inter_dir, B.get('inter'), 'inter'),
-                                (point_dir, B.get('point'), 'point')):
+                                (point_dir, B.get('point') and P.fmt.refer_v5, 'point')):
             try:
                 with open(os.path.join(d, 'card.json')) as f:
                     m = json.load(f)

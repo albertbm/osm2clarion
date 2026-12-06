@@ -106,6 +106,10 @@ class TestSeries(unittest.TestCase):
         self.assertEqual(d['units'], {'ZE1': {'version': '17/09/01/01'}})
         self.assertEqual(parsed(d)['targets']['default'], 'v2017')
 
+    def test_qy8_update_keeps_the_cards_poi_search(self):
+        self.assertIs(finland(card('QY8'))['build']['point'], False)
+        self.assertIs(finland()['build']['point'], True)
+
     def test_units_from_generation_and_year(self):
         self.assertEqual(gen_profile.unit_for(card('QY8', generation=214, db_year=2014)), 'ZE0')
         self.assertEqual(gen_profile.unit_for(card('QY8', generation=214, db_year=2017)), 'ME0')

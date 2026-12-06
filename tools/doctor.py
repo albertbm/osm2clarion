@@ -532,6 +532,10 @@ def run_checks(args, build, quick=False):
         if u and units:
             results += check_consent_cmd(u, units.get(u, {}).get('consent_cmd'),
                                          units.get(u, {}).get('consent') == 'required')
+    if P.build.get('point') and not P.fmt.refer_v5:
+        results.append(Result(WARN, 'POI search', 'POINT is written for X08-02 cards only; on %s the build keeps '
+                              'the card\'s POI search' % P.fmt.name,
+                              'Nothing to do; POI search keeps the old data, so a POI may lead to the wrong road.'))
     pbf = args.get('osm') or (raw.get('data', {}).get('pbf') and data_path(raw['data']['pbf'], root)) or P.osm
     if quick:
         # a restamp or a map copy reads no extract; a build with none named fails in its own step

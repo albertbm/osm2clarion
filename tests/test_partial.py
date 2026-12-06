@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tools'))
 import build
 import cardcopy
+import clarion_format
 import cards_log
 import clarion_profile
 
@@ -162,6 +163,20 @@ class TestCardsLog(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertIn('| ZE0, ZE1 |', rows[0])
             self.assertIn('Base `bases/b.img`', rows[0])
+
+
+class TestPointSkip(unittest.TestCase):
+    def test_a_qy8_profile_keeps_the_cards_poi_files(self):
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as d:
+            P = clarion_profile.load('finland')
+            P.fmt = clarion_format.get('x08-03')
+            plan = dict(build.area_steps(P, P.path, '/b.img', os.path.join(d, 'o.img'), d, 'finland', None))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                plan['point']()
+            self.assertIn('keeps the card', buf.getvalue())
 
 
 class TestCloneMakesFolder(unittest.TestCase):

@@ -194,6 +194,7 @@ def card_step(s):
         info.series, info.market or 'unknown market', info.db_year or '', info.data_version or 'unknown', info.tiles))
     if info.series == 'QY8':
         s.say('Country updates are untested on QY8. Check the finished card on the unit before you rely on it.')
+        s.say('POI search is not rebuilt on QY8; the card keeps its old POI data.')
         if not s.yes('Continue with a QY8 card?'):
             raise Refuse('Stopped. QY7 updates are the tested ones.')
     return os.path.abspath(path), info
