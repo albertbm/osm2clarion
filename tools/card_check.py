@@ -1937,7 +1937,10 @@ def main(argv):
             cards[tag] = load_lev(fs.read(next(p for p, size, clus, mt in fs.walk()
                                                if size is not None and p.upper().endswith('/LEV3456R.DAT'))))
             fs.close()
-        checks = [check_marker_vs_base(cards['card'], cards['base']), check_area_untouched(args.card, args.base, cells)]
+        base_bad = {lv: len(line_node_failures({k: v[0] for k, v in cards['base'].get(lv, {}).items()})) for lv in (4, 5)}
+        checks = [check_marker_vs_base(cards['card'], cards['base']), check_area_untouched(args.card, args.base, cells),
+                  check_line_nodes({}, {}, cards['card'].get(4, {}), cards['card'].get(5, {}), base_bad),
+                  check_hierarchy_blocks(cards['card'].get(4, {}), cards['card'].get(5, {}))]
         print_report(os.path.basename(args.card), checks)
         return 0 if all(c['passed'] for c in checks) else 1
 
