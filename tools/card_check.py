@@ -620,6 +620,24 @@ def check_line_nodes(L1, L2, lev4, lev5, base=None):
     return result('line_nodes', not notes, st, notes)
 
 
+def check_hierarchy_blocks(lev4, lev5):
+    """A level-4 node carries a hierarchy flag (0x2000) exactly when a level-5 block names it as its
+    child, as in the factory (0 of 82,982 flagged without one). Of two nodes either side of a line
+    inside one level-5 parcel only one has the block."""
+    st = collections.Counter()
+    notes = []
+    blocks = {(child_parcel(5, par, x['parcel'], (0, 0)), x['child']) for par, (a, b) in lev5.items() for x in b['nodes']}
+    for pc, (a, b) in sorted(lev4.items()):
+        for i, n in enumerate(a['nodes']):
+            flag = bool(n['nflags'] & 0xe000)
+            st['flagged'] += flag
+            if flag != ((pc, i) in blocks):
+                st['flag without a block' if flag else 'block without a flag'] += 1
+                if len(notes) < 5:
+                    notes.append('L4 %s node %d: flag %#x, %s' % (pc, i, n['nflags'] & 0xe000, 'no block' if flag else 'a block'))
+    return result('hierarchy_blocks', not (st['flag without a block'] or st['block without a flag']), st, notes)
+
+
 def check_no_junction_on_parcel_line(L1, L2):
     """No junction (a node with more than one real link) sits on a parcel boundary - it
     would need an edge entry there and the factory never gives a border node more than
@@ -1730,6 +1748,7 @@ def run_all(L1, L2, SH1, lev4, lev5, origin=None, coarse=None, fmt=None, drawn=N
     out.append(check_l2_block_order(L2))
     out.append(check_no_junction_on_parcel_line(L1, L2))
     out.append(check_line_nodes(L1, L2, lev4, lev5))
+    out.append(check_hierarchy_blocks(lev4, lev5))
     out.append(check_node_order(lev4, lev5, L1, L2))
     out.append(check_l1_link_direction(L1, L2))
     out.append(check_l2_nflags(L2, fmt))

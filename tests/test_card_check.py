@@ -28,7 +28,7 @@ class TestEmptyInputs(unittest.TestCase):
 
     def test_run_all_on_nothing(self):
         checks = card_check.run_all({}, {}, {}, {}, {})
-        self.assertEqual(len(checks), 25)
+        self.assertEqual(len(checks), 26)
         for c in checks:
             self.assertTrue(c['passed'], c['name'])
 
@@ -636,6 +636,19 @@ class TestLineNodes(unittest.TestCase):
         bad = node(x=0, y=84, entries=[entry(cls=0x0393), entry(cls=0x0494)])
         self.assertTrue(self.run_on(bad, base={4: 1})['passed'])
         self.assertFalse(self.run_on(bad, base={4: 0})['passed'])
+
+
+class TestHierarchyBlocks(unittest.TestCase):
+    def levs(self, flag, block):
+        a4 = dict(nodes=[node(nflags=0x2000 if flag else 0)])
+        b5 = dict(nodes=[dict(parcel=0, child=0)] if block else [])
+        return {(0, 0): (a4, None)}, {(0, 0): (None, b5)}
+
+    def test_a_flag_needs_a_block_and_a_block_a_flag(self):
+        self.assertTrue(card_check.check_hierarchy_blocks(*self.levs(True, True))['passed'])
+        self.assertTrue(card_check.check_hierarchy_blocks(*self.levs(False, False))['passed'])
+        self.assertFalse(card_check.check_hierarchy_blocks(*self.levs(True, False))['passed'])
+        self.assertFalse(card_check.check_hierarchy_blocks(*self.levs(False, True))['passed'])
 
 
 class TestResultShape(unittest.TestCase):

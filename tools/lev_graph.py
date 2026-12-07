@@ -374,7 +374,9 @@ def encode_level(child: Layer, records: dict[Parcel, LevelRec], level: int, orig
                 delta = far_parent[1] - parent[1], far_parent[0] - parent[0]
                 if delta in SIDE:
                     edges[i] = (SIDE[delta], far_i); edge_far[i] = (far_parent, far_i); break
-        flags = [0x2000 if gid in hierarchy else 0 for gid in R['gids']]
+        # one of two nodes either side of a line inside a level-5 parcel has the block, so the flag (factory: 618 of 618)
+        flags = [0x2000 if gid in hierarchy and (parent, i) == min(o for o in occurrences[gid] if parent_of(5, o[0]) == parent_of(5, parent))
+                 else 0 for i, gid in enumerate(R['gids'])]
         a, _ = rd_encode.build_record_edges(level, origin[0], origin[1], parent[0], parent[1],
                                             nodes, links, edges, compress=False, class_codes=classes,
                                             speeds=speeds, country=country, dirs=dirs, ids=ids,
