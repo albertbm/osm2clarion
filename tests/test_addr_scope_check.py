@@ -24,22 +24,46 @@ class Coverage(unittest.TestCase):
         marker = b + (7,)
         stock = scope.coverage([city, marker], 5)
         scopes = {a, b, city, missing, b + (2,)}
-        diff = scope.compare(stock, stock, scopes, scopes, 0.05)
+        diff = scope.compare(stock, stock, scopes, scopes, 0.01, 100)
         self.assertEqual(diff.base_empty, {missing, b + (2,)})
         self.assertEqual(diff.image_empty, diff.base_empty)
         self.assertTrue(diff.passes())
 
-    def test_tolerance_and_lost_prefix_are_independent(self):
-        a, b = (8, 4, 4, 1), (8, 4, 4, 3)
-        first, second, other = a + (0,), a + (1,), b + (0,)
-        base = scope.coverage([first, second, other], 5)
-        scopes = {a, b, first, second, other}
-        image = scope.coverage([first, other], 5)
-        self.assertFalse(scope.compare(base, image, scopes, scopes - {second}, 0.05).passes())
-        self.assertTrue(scope.compare(base, image, scopes, scopes, 0.20).passes())
-        lost = scope.compare(base, scope.coverage([first, second], 5), scopes, scopes, 1)
-        self.assertEqual(lost.lost_kuntas, {b})
-        self.assertFalse(lost.passes())
+    def test_rows_are_counted_per_prefix(self):
+        a = (8, 4, 4, 1)
+        cov = scope.coverage([a + (0,)] * 3 + [a + (2,)], 5)
+        self.assertEqual((cov.rows[a + (0,)], cov.rows[a], cov.total), (3, 4, 4))
+
+    def setUp(self):
+        self.a, self.b = (8, 4, 4, 1), (8, 4, 4, 3)
+        self.tiny, self.town, self.other = self.a + (0,), self.a + (1,), self.b + (0,)
+        self.scopes = {self.a, self.b, self.tiny, self.town, self.other}
+
+    def run_case(self, tiny_rows, town_rows, image_ladders, **kw):
+        base = scope.coverage([self.tiny] * tiny_rows + [self.town] * town_rows + [self.other] * 1000, 5)
+        image = scope.coverage(image_ladders, 5)
+        return scope.compare(base, image, self.scopes, self.scopes, kw.get('share', 0.01), kw.get('big', 100))
+
+    def test_small_empty_scope_passes(self):
+        diff = self.run_case(2, 50, [self.town] * 50 + [self.other] * 1000)
+        self.assertEqual(diff.newly_empty, {self.tiny: 2})
+        self.assertTrue(diff.passes())
+
+    def test_share_over_limit_fails(self):
+        diff = self.run_case(30, 50, [self.town] * 50 + [self.other] * 1000, share=0.01)
+        self.assertGreater(diff.share, 0.01)
+        self.assertFalse(diff.passes())
+        self.assertTrue(self.run_case(30, 50, [self.town] * 50 + [self.other] * 1000, share=0.05).passes())
+
+    def test_one_big_town_going_empty_fails(self):
+        diff = self.run_case(0, 150, [self.other] * 1000, share=1.0)
+        self.assertEqual(diff.big, {self.town: 150})
+        self.assertFalse(diff.passes())
+
+    def test_lost_kunta_fails(self):
+        diff = self.run_case(1, 1, [self.tiny, self.town], share=1.0)
+        self.assertEqual(diff.lost_kuntas, {self.b})
+        self.assertFalse(diff.passes())
 
 
 class EncodedLadders(unittest.TestCase):
