@@ -58,6 +58,15 @@ def add(src, out, P, ways, l2_tiles=()):
         had_graph = any(L['dirs'] for L in lev_file.section(lev, 1)['levels'])
         for L in lev_file.section(lev, 1)['levels']:
             if L['level'] in dirs: L['dirs'] = merge_dirs(L['dirs'], dirs[L['level']])
+        if had_graph and P.cells:
+            import road_strip
+            squares = road_strip.cell_squares(P.cells)
+            graph = {L['level']: L['dirs'][0] for L in lev_file.section(lev, 1)['levels'] if L['level'] in dirs and L['dirs']}
+            span = {lv: [(i, c) for i, row in enumerate(D['rows']) for c in range(D['cols'])] for lv, D in graph.items()}
+            cut = {lv: {(i, c) for i, c in span[lv] if road_strip.parcel_in_cells(lv, graph[lv], i, c, squares, lev['fmt'].x_base)} for lv in graph}
+            ours = {lv: {(i, c) for i, row in enumerate(dirs[lv]['rows']) if row for c in range(dirs[lv]['cols'])
+                         if row[2 * c if lev_graph.two_records(lev['fmt'], lv) else c] is not None} for lv in graph}
+            stats.update({'seam %s' % k: v for k, v in lev_graph.seal_seams(graph, ours, cut, lev['fmt']).items()})
         cells = lev_build.arcmin(*lev_build.cells_box(P.cells))
         if not had_graph:   # a file that kept its graph keeps its boxes
             fields = lev['fields'].copy()
@@ -86,6 +95,8 @@ if __name__ == '__main__':
     stats, size = add(argv[0], argv[1], P, json.load(open(rpath)), l2_tiles)
     for level in (3, 4, 5):
         print('level %d roads: %d records, %d shapes, %d points, %d route labels' % ((level,) + tuple(stats[level])))
+    for k in sorted(k for k in stats if isinstance(k, str) and k.startswith('seam ')):
+        print('%s: %d' % (k, stats[k]))
     for level in (4, 5):
         if 'graph %d' % level in stats:
             print('level %d graph: %d records, %d nodes, %d links' % ((level,) + tuple(stats['graph %d' % level])))

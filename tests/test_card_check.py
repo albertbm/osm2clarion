@@ -651,6 +651,21 @@ class TestHierarchyBlocks(unittest.TestCase):
         self.assertFalse(card_check.check_hierarchy_blocks(*self.levs(False, True))['passed'])
 
 
+class TestSeams(unittest.TestCase):
+    def rec(self, far, cls=0xe000):
+        return dict(nodes=[node(entries=[entry(cls=0x0393), entry(other=far, cls=cls | 0x0393)])])
+
+    def test_an_edge_entry_needs_its_far_parcel_node_and_entry_back(self):
+        back = dict(nodes=[node(entries=[entry(cls=0x0393), entry(other=0, cls=0xa393)])])
+        ok = card_check.check_lev_seams({4: {(0, 1): (self.rec(0), None), (0, 0): (back, None)}})
+        self.assertTrue(ok['passed'])
+        self.assertFalse(card_check.check_lev_seams({4: {(0, 1): (self.rec(0), None)}})['passed'])
+        self.assertFalse(card_check.check_lev_seams({4: {(0, 1): (self.rec(7), None), (0, 0): (back, None)}})['passed'])
+
+    def test_the_missing_parcel_index_is_not_held_against_the_card(self):
+        self.assertTrue(card_check.check_lev_seams({4: {(0, 1): (self.rec(0x3fff), None)}})['passed'])
+
+
 class TestResultShape(unittest.TestCase):
     def test_counts_and_notes_are_plain_types(self):
         r = card_check.result('x', True, collections.Counter(a=1), ['note'])

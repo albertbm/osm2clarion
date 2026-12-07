@@ -312,6 +312,44 @@ def collapse(per: dict[Parcel, list[Link]], level: int = 5) -> None:
                 changed = True; break
 
 
+EDGE_STEP = {0x8000: (1, 0), 0xa000: (0, 1), 0xc000: (-1, 0), 0xe000: (0, -1)}   # row and column step of an edge entry's side
+NO_NODE = 0x3fff      # the far index of an edge entry into a parcel the file lacks (factory: 9 on level 4)
+
+
+def seal_seams(levels: dict[int, lev_file.LevDir], rebuilt: dict[int, set[Parcel]], cut: dict[int, set[Parcel]],
+               fmt=clarion_format.DEFAULT) -> collections.Counter[str]:
+    """Edge entries of the kept factory parcels that lead into a parcel we cut and rebuilt, or cut
+    and dropped, name a node that is not there any more. Give them the factory's far index for a
+    missing parcel, in part A and in the part B triple, so the stock side ends at our border."""
+    st: collections.Counter[str] = collections.Counter()
+    for level, D in levels.items():
+        two = two_records(fmt, level)
+        for row, recs in enumerate(D['rows']):
+            if not recs: continue
+            for col in range(len(recs) // (2 if two else 1)):
+                if (row, col) in cut[level] or (row, col) in rebuilt[level]: continue
+                ra, rb = recs[2 * col] if two else recs[col], recs[2 * col + 1] if two else None
+                if ra is None or (two and rb is None): continue
+                a_raw, b_raw = (lev_file.plain_of(ra), lev_file.plain_of(rb)) if rb is not None else lev_file.raw_of(ra)
+                pa, pb = clarion_rd.parse_record(a_raw), clarion_rd.parse_part_b(b_raw)
+                at = {n['upper']: n for n in pb['nodes']}
+                hit = 0
+                for i, node in enumerate(pa['nodes']):
+                    for k, e in enumerate(node['entries']):
+                        step = EDGE_STEP.get(e['cls'] & 0xe000) if e['cls'] & 0x8000 else None
+                        if step is None or (row + step[0], col + step[1]) not in cut[level] or e['other'] & NO_NODE == NO_NODE: continue
+                        e['other'] |= NO_NODE
+                        t = at[i]['entries']
+                        t[k] = (NO_NODE,) + tuple(t[k][1:])
+                        hit += 1
+                if not hit: continue
+                a, b = clarion_rd.encode_record(pa), clarion_rd.encode_part_b(pb)
+                if two: recs[2 * col], recs[2 * col + 1] = lev_file.zrec(a), lev_file.zrec(b)
+                else: recs[col] = lev_file.rawrec(a, b)
+                st['L%d records' % level] += 1; st['L%d entries' % level] += hit
+    return st
+
+
 def pairing_record(level, origin, parent, country, code, ordered, refs, adjacency):
     """Factory-form part B: a block per upper node, sorted by child parcel, then by upper
     node in X08-03 and by child node in X08-02."""

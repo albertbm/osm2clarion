@@ -638,6 +638,43 @@ def check_hierarchy_blocks(lev4, lev5):
     return result('hierarchy_blocks', not (st['flag without a block'] or st['block without a flag']), st, notes)
 
 
+def lev_seam_failures(level, recs):
+    """Edge entries of {parcel: parsed part A} that lead nowhere: no parcel there, a far index past
+    its nodes, or a far node with no edge entry back on the opposite side. An entry whose far
+    index is 0x3fff says the parcel is not there, as the factory writes it. [(parcel, node, why)]"""
+    bad = []
+    for pc, a in recs.items():
+        for i, n in enumerate(a['nodes']):
+            for e in n['entries']:
+                if not e['cls'] & 0x8000 or e['other'] & 0x3fff == 0x3fff:
+                    continue
+                side = e['cls'] & 0xe000
+                far = recs.get((pc[0] + SIDE[side][0], pc[1] + SIDE[side][1]))
+                j = e['other'] & 0x3fff
+                if far is None:
+                    bad.append((pc, i, 'no parcel'))
+                elif j >= len(far['nodes']):
+                    bad.append((pc, i, 'index past the far nodes'))
+                elif not any(z['cls'] & 0xe000 == OPPOSITE[side] and z['cls'] & 0x8000 and z['other'] & 0x3fff == i
+                             for z in far['nodes'][j]['entries']):
+                    bad.append((pc, i, 'no entry back'))
+    return bad
+
+
+def check_lev_seams(lev_card, lev_base=None):
+    """No level-4 or level-5 edge entry of the card leads into a parcel, node or entry that is not
+    there: the factory parcels beside a rebuilt area held indexes of the nodes it replaced."""
+    st = collections.Counter()
+    notes = []
+    for level in (4, 5):
+        bad = lev_seam_failures(level, {pc: a for pc, (a, b) in lev_card.get(level, {}).items()})
+        allowed = len(lev_seam_failures(level, {pc: a for pc, (a, b) in lev_base.get(level, {}).items()})) if lev_base else 0
+        st['L%d failing' % level] = len(bad)
+        if len(bad) > allowed:
+            notes.append('L%d: %d edge entries lead nowhere, the base has %d; first %s' % (level, len(bad), allowed, bad[:3]))
+    return result('lev_seams', not notes, st, notes)
+
+
 def check_no_junction_on_parcel_line(L1, L2):
     """No junction (a node with more than one real link) sits on a parcel boundary - it
     would need an edge entry there and the factory never gives a border node more than
@@ -1685,6 +1722,51 @@ def check_marker_vs_base(lev_card, lev_base):
     return result('marker_vs_base', not notes, st, notes)
 
 
+def seam_only(x, y, part=None):
+    """Whether record x differs from base record y only where edge entries were given the far
+    index 0x3fff (lev_graph.seal_seams), in part A and in the part B triples. part is 0 or 1 for
+    one half of a two-part record, None for a record that holds both."""
+    if x is None or y is None:
+        return False
+    def halves(r):
+        if 'raw' in r:
+            return list(r['raw'])
+        return [r['plain']]
+    xs, ys = halves(x), halves(y)
+    if len(xs) != len(ys):
+        return False
+    for h, (bx, by) in enumerate(zip(xs, ys)):
+        b_side = (h == 1) if part is None else part == 1
+        if bx == by:
+            continue
+        try:
+            if b_side:
+                px, py = clarion_rd.parse_part_b(bx), clarion_rd.parse_part_b(by)
+                if [(n['flags'], n['upper'], n['parcel'], n['child']) for n in px['nodes']] != [(n['flags'], n['upper'], n['parcel'], n['child']) for n in py['nodes']]:
+                    return False
+                pairs = [(ex, ey) for nx, ny in zip(px['nodes'], py['nodes']) for ex, ey in zip(nx['entries'], ny['entries'])]
+                if sum(len(n['entries']) for n in px['nodes']) != len(pairs) or sum(len(n['entries']) for n in py['nodes']) != len(pairs):
+                    return False
+                if any(ex != ey and not (ex[0] == 0x3fff and ex[1:] == ey[1:]) for ex, ey in pairs):
+                    return False
+                if px['tail'] != py['tail'] or px['marker'] != py['marker']:
+                    return False
+            else:
+                px, py = clarion_rd.parse_record(bx), clarion_rd.parse_record(by)
+                if len(px['nodes']) != len(py['nodes']):
+                    return False
+                for nx, ny in zip(px['nodes'], py['nodes']):
+                    if {k: v for k, v in nx.items() if k != 'entries'} != {k: v for k, v in ny.items() if k != 'entries'} or len(nx['entries']) != len(ny['entries']):
+                        return False
+                    for ex, ey in zip(nx['entries'], ny['entries']):
+                        if ex != ey and not (ey['cls'] & 0x8000 and ex['other'] & 0x3fff == 0x3fff and ex['other'] | 0x3fff == ey['other'] | 0x3fff
+                                             and {k: v for k, v in ex.items() if k != 'other'} == {k: v for k, v in ey.items() if k != 'other'}):
+                            return False
+        except Exception:
+            return False
+    return True
+
+
 def lev_outside_cells(card, base, squares):
     """Slots of LEV3456R.DAT outside the cells that differ between two read files: [(section, level, row, slot)]."""
     import road_strip
@@ -1701,7 +1783,7 @@ def lev_outside_cells(card, base, squares):
                     for k, (x, y) in enumerate(zip(ra, rb)):
                         if road_strip.parcel_in_cells(la['level'], da, i, k // 2 if two else k, squares, card['fmt'].x_base):
                             continue
-                        if rec_bytes(x) != rec_bytes(y):
+                        if rec_bytes(x) != rec_bytes(y) and not (sa['id'] == 2 and la['level'] in (4, 5) and seam_only(x, y, k % 2 if two else None)):
                             diff.append((sa['id'], la['level'], i, k))
     return diff
 
@@ -1940,7 +2022,8 @@ def main(argv):
         base_bad = {lv: len(line_node_failures({k: v[0] for k, v in cards['base'].get(lv, {}).items()})) for lv in (4, 5)}
         checks = [check_marker_vs_base(cards['card'], cards['base']), check_area_untouched(args.card, args.base, cells),
                   check_line_nodes({}, {}, cards['card'].get(4, {}), cards['card'].get(5, {}), base_bad),
-                  check_hierarchy_blocks(cards['card'].get(4, {}), cards['card'].get(5, {}))]
+                  check_hierarchy_blocks(cards['card'].get(4, {}), cards['card'].get(5, {})),
+                  check_lev_seams(cards['card'], cards['base'])]
         print_report(os.path.basename(args.card), checks)
         return 0 if all(c['passed'] for c in checks) else 1
 
