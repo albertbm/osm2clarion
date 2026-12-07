@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Kunta and settlement of each register address, from the card's own area tree and ADDRE file.
+"""Kunta and settlement of each address, from the card's own area tree and ADDRE file.
 
 A card that keeps its factory area tree has one row per municipality and settlement as they
 stood when the card was made. The factory street file says where that tree puts each street,
 so it decides here. For each address:
 
-  a. the kunta is the one its municipality number names: the OSM admin_level 8 boundary with
-     that ref, matched on its name, Finnish name or Swedish name (the tree spells some in
+  a. the kunta is the one its municipality key names: the OSM admin_level 8 boundary with
+     that ref or name, matched on its name, Finnish name or Swedish name (the tree spells some in
      Swedish, TAMMERFORS). A kunta merged away since the card was made keeps its own row,
      so where one lies inside the municipality the nearest factory record picks between them;
   b. a street the factory has in one settlement of that kunta goes there;
@@ -138,16 +138,21 @@ def best(counter):
 
 
 class Settler:
+    @staticmethod
+    def municipality_key(svf):
+        key = str(svf or '').strip()
+        return int(key) if key.isdecimal() else key.casefold()
+
     def __init__(self, tree, records, municipalities, fold):
-        """tree from area_tree, records from factory_records, municipalities {number: [names]}."""
+        """tree from area_tree, records from factory_records, municipalities {key: [names]}."""
         self.tree, self.fold = tree, fold
         self.none = {k: len(s) for k, (_, s) in tree.items()}
-        bykey = {fold(k): k for k in tree}
+        self.bykey = {fold(k): k for k in tree}
         self.kunta_of = {}
-        for num, names in municipalities.items():
-            hit = {bykey[fold(n)] for n in names if n and fold(n) in bykey}
+        for key, names in municipalities.items():
+            hit = {self.bykey[folded] for n in names if n and (folded := fold(n)) in self.bykey}
             if len(hit) == 1:
-                self.kunta_of[int(num)] = hit.pop()
+                self.kunta_of[self.municipality_key(key)] = hit.pop()
         self.merged = sorted(set(tree) - set(self.kunta_of.values()))
         self.streets = collections.defaultdict(lambda: collections.defaultdict(list))
         self.listed = collections.defaultdict(set)      # (kunta, name, link): its settlements
@@ -164,12 +169,12 @@ class Settler:
         self.located = located
         self.real = {k: Centres([(la, lo, s) for la, lo, s in v if s != self.none[k]]) for k, v in located.items()}
 
-    def merged_home(self, lat, lon, num):
-        """{merged kunta: the municipality number most of its record positions fall nearest to}."""
-        known = num >= 0
+    def merged_home(self, lat, lon, keys):
+        """{merged kunta: the municipality key most of its record positions fall nearest to}."""
+        known = keys != ''
         if not known.any():
             return {}
-        lat, lon, num = lat[known], lon[known], num[known]
+        lat, lon, keys = lat[known], lon[known], keys[known]
         tree = shapely.STRtree(np.asarray(shapely.points(*xy(lat, lon))))
         out = {}
         for k in self.merged:
@@ -180,24 +185,31 @@ class Settler:
             got = tree.query_nearest(shapely.points(*xy([p[0] for p in pts], [p[1] for p in pts])),
                                      max_distance=MERGED_REACH)[1]
             if len(got):
-                out[k] = best(collections.Counter(int(num[j]) for j in got))
+                counts = collections.Counter(keys[j] for j in got)
+                out[k] = min(counts, key=lambda key: (-counts[key], isinstance(key, str), key))
         return out
 
-    def assign(self, rows):
+    def assign(self, rows, *, boundary_keys=False):
         """(kunta, settlement index, kunta path, settlement path) per row, rows being dicts with
-        lat, lon, svf (municipality number), street and street_swe; and {merged kunta: number}."""
+        lat, lon, svf (municipality key), street and street_swe; and {merged kunta: key}."""
         n = len(rows)
         lat = np.array([r['lat'] for r in rows], float)
         lon = np.array([r['lon'] for r in rows], float)
-        num = np.array([int(r['svf']) if str(r['svf']).strip().isdigit() else -1 for r in rows])
-        home = self.merged_home(lat, lon, num)
+        keys = np.array([self.municipality_key(r['svf']) for r in rows], dtype=object)
+        home = self.merged_home(lat, lon, keys)
         kunta: list[Any] = [None] * n
         khow: list[Any] = [KUNTA_PATHS[0]] * n
         how: list[Any] = [None] * n
         everyone = None
-        for c in sorted(set(num.tolist())):
-            idx = np.nonzero(num == c)[0]
-            cand = ([self.kunta_of[c]] if c in self.kunta_of else []) + sorted(k for k, h in home.items() if h == c)
+        by_municipality = collections.defaultdict(list)
+        for i, key in enumerate(keys):
+            by_municipality[key].append(i)
+        for c, group in by_municipality.items():
+            idx = np.array(group)
+            known = self.kunta_of.get(c)
+            if known is None and isinstance(c, str) and c:
+                known = self.bykey.get(self.fold(c))
+            cand = sorted({k for k, h in home.items() if h == c} | ({known} if known else set()))
             if len(cand) == 1:
                 for i in idx:
                     kunta[i] = cand[0]
@@ -205,11 +217,13 @@ class Settler:
             if cand:
                 cen, tag = Centres([(la, lo, k) for k in cand for la, lo, _ in self.located.get(k, ())]), KUNTA_PATHS[1]
             else:
+                if c and boundary_keys:
+                    raise SystemExit('OSM municipality %r has no kunta in the factory area tree' % c)
                 everyone = everyone or Centres([(la, lo, k) for k, v in self.located.items() for la, lo, _ in v])
                 cen, tag = everyone, KUNTA_PATHS[2]
             for i, k in zip(idx, cen.nearest(lat[idx], lon[idx])):
                 kunta[i] = k
-                if k != self.kunta_of.get(c):
+                if k != known:
                     khow[i] = tag
         settle: list[Any] = [None] * n
         self.extra = [()] * n       # per row, the other settlements that list its links

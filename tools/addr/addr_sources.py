@@ -4,7 +4,7 @@ and the profile setting that picks one.
 
 osm: addr:street and addr:housenumber (addr:postcode, addr:city where present) on nodes,
 closed building ways and multipolygon relations of a pbf. A building's point is the mean of
-its first outer ring. The municipality is not looked up, so svf is empty.
+its first outer ring. The containing administrative boundary supplies svf.
 
 ryhti: a CSV pulled from the Ryhti open_address service (columns in docs/ADDRESS-IMPORT.md).
 Address data: Syke, Ryhti, CC BY 4.0, https://www.syke.fi/fi/ymparistotieto/kayttolupa-ja-vastuut
@@ -12,8 +12,15 @@ Address data: Syke, Ryhti, CC BY 4.0, https://www.syke.fi/fi/ymparistotieto/kayt
 import csv
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from itertools import islice
+from pathlib import Path
 from typing import NotRequired, TypedDict
+
+import numpy as np
+import shapely
+from shapely.geometry import MultiPolygon, Polygon
+from shapely.geometry.base import BaseGeometry
 
 _NUM = re.compile(r'^\s*(\d+)\s*([^\W\d_])?\s*(?:[-–/].*)?$')
 
@@ -110,7 +117,37 @@ def _osm_row(tags, lat, lon, box) -> AddrRow | None:
                 '', (tags.get('addr:city') or '').strip())
 
 
-def osm_addresses(pbf, box) -> Iterator[AddrRow]:
+class MunicipalityLookup:
+    def __init__(self, boundaries: Iterable[tuple[str, BaseGeometry]], names: dict[str, list[str]] | None = None):
+        self.names = names if names is not None else {}
+        # Prefer the smaller boundary where two relations cover the same point.
+        ordered = sorted(boundaries, key=lambda b: (b[1].area, b[0]))
+        self.keys = [key for key, _ in ordered]
+        self.tree = shapely.STRtree([geom for _, geom in ordered])
+        shapely.prepare(self.tree.geometries)
+
+    def lookup(self, lats: Iterable[float], lons: Iterable[float]) -> list[str]:
+        points = shapely.points(list(lons), list(lats))
+        point_ids, area_ids = self.tree.query(points)
+        inside = shapely.covers(self.tree.geometries[area_ids], points[point_ids])
+        chosen = np.full(len(points), len(self.keys), dtype=int)
+        np.minimum.at(chosen, point_ids[inside], area_ids[inside])
+        keys = self.keys + ['']
+        return [keys[i] for i in chosen]
+
+
+def osm_addresses(pbf, box, municipalities: MunicipalityLookup | None = None) -> Iterator[AddrRow]:
+    if municipalities is None:
+        municipalities = osm_municipalities(pbf)
+    rows = _osm_points(pbf, box)
+    while batch := list(islice(rows, 4096)):
+        keys = municipalities.lookup((r['lat'] for r in batch), (r['lon'] for r in batch))
+        for row, key in zip(batch, keys):
+            row['svf'] = key
+            yield row
+
+
+def _osm_points(pbf, box) -> Iterator[AddrRow]:
     import osmium
     import osmium.filter
     import osmium.osm
@@ -139,17 +176,33 @@ def osm_addresses(pbf, box) -> Iterator[AddrRow]:
             yield row
 
 
-def osm_municipalities(pbf, admin_level='8'):
-    """{ref: [name, name:fi, name:sv]} of the administrative boundary relations at one level
-    that carry a ref; in Finland the ref is the municipality number."""
+def osm_municipalities(pbf: str | Path, admin_level='8') -> MunicipalityLookup:
+    """Index relation geometry and retain all names used to match the card's area tree."""
     import osmium
     import osmium.filter
+    import osmium.geom
     import osmium.osm
 
-    out = {}
-    fp = osmium.FileProcessor(pbf, osmium.osm.RELATION).with_filter(osmium.filter.KeyFilter('admin_level'))
+    key_filter = osmium.filter.KeyFilter('admin_level')
+    fp = osmium.FileProcessor(pbf).with_areas(key_filter).with_filter(key_filter)
+    names: dict[str, list[str]] = {}
+    boundaries: list[tuple[str, BaseGeometry]] = []
+    factory = osmium.geom.WKBFactory()
     for o in fp:
-        t = o.tags
-        if t.get('boundary') == 'administrative' and t.get('admin_level') == admin_level and (t.get('ref') or '').isdigit():
-            out.setdefault(int(t['ref']), []).extend(t.get(k) for k in ('name', 'name:fi', 'name:sv') if t.get(k))
-    return out
+        if not isinstance(o, (osmium.osm.Relation, osmium.osm.Area)):
+            continue
+        if o.tags.get('boundary') != 'administrative' or o.tags.get('admin_level') != admin_level:
+            continue
+        aliases = [v for k in ('name', 'name:fi', 'name:sv') if (v := (o.tags.get(k) or '').strip())]
+        key = (o.tags.get('ref') or '').strip() or next(iter(aliases), '')
+        if not key:
+            continue
+        if isinstance(o, osmium.osm.Relation):
+            names.setdefault(key, []).extend(aliases)
+        elif not o.from_way():
+            geom = shapely.from_wkb(factory.create_multipolygon(o))
+            if not geom.is_valid:
+                geom = shapely.make_valid(geom)
+            polygons = (geom,) if isinstance(geom, (Polygon, MultiPolygon)) else shapely.get_parts(geom)
+            boundaries.extend((key, g) for g in polygons if isinstance(g, (Polygon, MultiPolygon)) and not g.is_empty)
+    return MunicipalityLookup(boundaries, names)

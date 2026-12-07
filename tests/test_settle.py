@@ -60,6 +60,12 @@ class Rules(unittest.TestCase):
         out, _ = self.assign(row('Hämeenkatu', '837', 61.45, 23.85))
         self.assertEqual(out, [('TAMMERFORS', 0, 'a: municipality number', 'b: one factory settlement')])
 
+    def test_boundary_name_matches_a_stock_alias_before_position(self):
+        municipalities = {398: MUNICIPALITIES[398], 'Tampere': MUNICIPALITIES[837]}
+        S = settle.Settler(TREE, RECORDS, municipalities, self.fold)
+        out, _ = S.assign([row('Hämeenkatu', 'Tampere', *CITY)], boundary_keys=True)
+        self.assertEqual(out[0][:2], ('TAMMERFORS', 0))
+
     def test_several_settlements_take_the_nearest_record_of_the_name(self):
         out, _ = self.assign(row('Salpausseläntie', '398', 61.001, 25.601), row('Salpausseläntie', '398', 60.979, 25.66))
         self.assertEqual([(k, s, h) for k, s, _, h in out],

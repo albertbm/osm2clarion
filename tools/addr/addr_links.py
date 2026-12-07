@@ -655,7 +655,26 @@ def link_refs(links, e, how, d, c):
                 other_parcel=tuple(home) != tuple(R['code']))
 
 
-def named_roads(links, text):
+def link_midpoint(chain):
+    """Halfway along the whole link in metres, including every parcel piece."""
+    remaining = sum(chain['size'].values()) / 2
+    for it, forwards in chain['parts']:
+        if remaining > chain['size'][id(it)]:
+            remaining -= chain['size'][id(it)]
+            continue
+        run = it[3] if forwards else it[3][::-1]
+        points = [(p['lon'], p['lat']) for p in run]
+        for a, b in zip(points, points[1:]):
+            length = metres(a, b)
+            if length and remaining <= length:
+                t = remaining / length
+                return a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
+            remaining -= length
+        return points[-1]
+    raise ValueError('link has no pieces')
+
+
+def named_roads(links, text, midpoint=False):
     """[(name, lon, lat, link)] for every whole link of a road labelled with a name that no
     record was written for: the name as `text` spells it, and a point in the middle."""
     out, seen = [], set()
@@ -669,10 +688,11 @@ def named_roads(links, text):
         seen.add(id(ch))
         run = ch['parts'][0][0][3]
         mid = run[len(run) // 2]
+        lon, lat = link_midpoint(ch) if midpoint else (mid['lon'], mid['lat'])
         name, raw = shape_index.label_name(S['label']).strip(), (S.get('name') or '').strip()
         if ':' in raw and shape_index.label_text(raw).upper() == name.upper():
             name = raw      # the label has an apostrophe for the colon
-        out.append((text(name), mid['lon'], mid['lat'], it))
+        out.append((text(name), lon, lat, it))
     return out
 
 

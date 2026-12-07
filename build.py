@@ -197,6 +197,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     if len(addr_cells) != len(areas[addr_area]['cells']):
         raise SystemExit('--addr-area %s has cells outside the roads of area %s' % (addr_area, area))
     has_addr = 'addr' in P.raw and areas[addr_area].get('addr', True)
+    # Local address builds deliberately leave the rest of the country without street rows.
+    country_addr = (addr_area == area and not areas[addr_area].get('municipality')
+                    and (P.name not in areas or addr_area == P.name))
 
     def need_osm():
         path = osm or P.osm
@@ -397,6 +400,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             if fn.startswith('ADDRE'):
                 # every street record of the rewritten file lands on a point of its own road
                 run(tool('addr_resolve.py'), part, '--only', fn)
+                if country_addr:
+                    run(tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country))
             elif fn.startswith('INTER'):
                 # every crossing lands on a node both streets' shapes share
                 run(tool('inter_resolve.py'), part, '--only', fn)
