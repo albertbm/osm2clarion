@@ -28,7 +28,7 @@ class TestEmptyInputs(unittest.TestCase):
 
     def test_run_all_on_nothing(self):
         checks = card_check.run_all({}, {}, {}, {}, {})
-        self.assertEqual(len(checks), 24)
+        self.assertEqual(len(checks), 25)
         for c in checks:
             self.assertTrue(c['passed'], c['name'])
 
@@ -610,6 +610,32 @@ class TestHierarchyCodes(unittest.TestCase):
         qy7 = card_check.clarion_format.get('x08-02')
         self.assertTrue(card_check.check_hierarchy_codes(L1(0x2), {(0, 0): plain}, qy7)['passed'], 'QY7: 1 for any words')
         self.assertFalse(card_check.check_hierarchy_codes(L1(0x4), {(0, 0): plain}, qy7)['passed'])
+
+
+class TestLineNodes(unittest.TestCase):
+    def rec(self, *nodes):
+        return {(0, 0): dict(nodes=list(nodes))}
+
+    def run_on(self, *nodes, base=None):
+        return card_check.check_line_nodes({}, {}, {(0, 0): (self.rec(*nodes)[(0, 0)], None)}, {}, base)
+
+    def test_a_node_on_a_line_is_in_parcel_then_edge_with_the_matching_side(self):
+        ok = node(x=0x7ff, y=40, entries=[entry(cls=0x0393), entry(cls=0xa000)])
+        self.assertTrue(self.run_on(ok)['passed'])
+        wrong_side = node(x=0x7ff, y=40, entries=[entry(cls=0x0393), entry(cls=0xe000)])
+        self.assertFalse(self.run_on(wrong_side)['passed'])
+
+    def test_an_ordinary_node_on_a_line_fails(self):
+        self.assertFalse(self.run_on(node(x=0, y=84, entries=[entry(cls=0x0393), entry(cls=0x0494)]))['passed'])
+        self.assertFalse(self.run_on(node(x=5, y=0x7ff, entries=[entry(cls=0x0393)] * 3))['passed'])
+
+    def test_an_edge_entry_off_the_line_fails(self):
+        self.assertFalse(self.run_on(node(x=9, y=40, entries=[entry(cls=0x0393), entry(cls=0xa000)]))['passed'])
+
+    def test_failures_up_to_the_base_cards_count_pass(self):
+        bad = node(x=0, y=84, entries=[entry(cls=0x0393), entry(cls=0x0494)])
+        self.assertTrue(self.run_on(bad, base={4: 1})['passed'])
+        self.assertFalse(self.run_on(bad, base={4: 0})['passed'])
 
 
 class TestResultShape(unittest.TestCase):

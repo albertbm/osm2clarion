@@ -333,6 +333,24 @@ class TestAreaRoads(unittest.TestCase):
         self.assertEqual(osm_roads.clip([(11, 0), (12, 0)], inside, cross), [])
 
 
+class TestQuantClamp(unittest.TestCase):
+    def test_a_node_is_clamped_inside_unless_a_neighbour_uses_it(self):
+        import clarion_bg, lev_graph
+        lon0, lat0, w, h = clarion_bg.parcel_geo(4, 32, 904, 20, 29)
+        near_east = (lon0 + w * 2047.6 / 2048, lat0 + h * 0.5)
+        self.assertEqual(lev_graph.quant(4, (20, 29), near_east, (32, 904), set())[0], 2046)
+        self.assertEqual(lev_graph.quant(4, (20, 29), near_east, (32, 904), {(1, 0)})[0], 2047)
+        self.assertEqual(lev_graph.quant(4, (20, 29), near_east, (32, 904), {(-1, 0)})[0], 2046)
+        near_south = (lon0 + w * 0.5, lat0 + h * 0.1 / 2048)
+        self.assertEqual(lev_graph.quant(4, (20, 29), near_south, (32, 904), set())[1], 1)
+        self.assertEqual(lev_graph.quant(4, (20, 29), near_south, (32, 904), {(0, -1)})[1], 0)
+
+    def test_shape_points_keep_the_whole_range(self):
+        import clarion_bg, lev_graph
+        lon0, lat0, w, h = clarion_bg.parcel_geo(4, 32, 904, 20, 29)
+        self.assertEqual(lev_graph.quant(4, (20, 29), (lon0 + w * 2047.9 / 2048, lat0), (32, 904)), (2047, 0))
+
+
 class TestCollapse(unittest.TestCase):
     def test_merge_stops_at_the_longest_length_word(self):
         import lev_graph

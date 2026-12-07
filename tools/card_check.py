@@ -578,6 +578,48 @@ def L2nodes(L2):
     return {pc: a for pc, (a, b) in L2.items()}
 
 
+LINE_SIDE = {0xe: ('x', 0), 0xa: ('x', 0x7ff), 0xc: ('y', 0), 0x8: ('y', 0x7ff)}
+
+
+def line_node_failures(recs):
+    """Nodes of {parcel: parsed record} that break the factory's parcel-line rule: a node on a line
+    is exactly [in-parcel entry, edge entry] with the edge side matching the coordinate, and a
+    node with an edge entry is on a line. [(parcel, node index, x, y)]."""
+    bad = []
+    for pc, a in recs.items():
+        for i, n in enumerate(a['nodes']):
+            x, y = n['x'] & 0x7ff, n['y'] & 0x7ff
+            on = x in (0, 0x7ff) or y in (0, 0x7ff)
+            edges = [j for j, e in enumerate(n['entries']) if e['cls'] & 0x8000]
+            if on:
+                ok = len(n['entries']) == 2 and edges == [1]
+                if ok:
+                    axis, v = LINE_SIDE.get(n['entries'][1]['cls'] >> 12, ('?', -1))
+                    ok = (x if axis == 'x' else y) == v
+            else:
+                ok = not edges
+            if not ok:
+                bad.append((pc, i, x, y))
+    return bad
+
+
+def check_line_nodes(L1, L2, lev4, lev5, base=None):
+    """The parcel-line rule at levels 1, 2, 4 and 5 (Navi.exe 0x33b814 takes a node with under three
+    entries on a line for a parcel-line node, so an ordinary one there sends a search into the west
+    parcel). The failures may not outnumber the base card's, {level: count}; none on a generated card."""
+    st = collections.Counter()
+    notes = []
+    for level, recs in ((1, L1), (2, L2nodes(L2)), (4, {pc: a for pc, (a, b) in lev4.items()}),
+                        (5, {pc: a for pc, (a, b) in lev5.items()})):
+        bad = line_node_failures(recs)
+        st['L%d nodes' % level] = sum(len(a['nodes']) for a in recs.values())
+        st['L%d failing' % level] = len(bad)
+        allowed = (base or {}).get(level, 0)
+        if len(bad) > allowed:
+            notes.append('L%d: %d nodes break the parcel-line rule, the base has %d; first %s' % (level, len(bad), allowed, bad[:3]))
+    return result('line_nodes', not notes, st, notes)
+
+
 def check_no_junction_on_parcel_line(L1, L2):
     """No junction (a node with more than one real link) sits on a parcel boundary - it
     would need an edge entry there and the factory never gives a border node more than
@@ -1687,6 +1729,7 @@ def run_all(L1, L2, SH1, lev4, lev5, origin=None, coarse=None, fmt=None, drawn=N
     out.append(check_l2_edge_triples(L2))
     out.append(check_l2_block_order(L2))
     out.append(check_no_junction_on_parcel_line(L1, L2))
+    out.append(check_line_nodes(L1, L2, lev4, lev5))
     out.append(check_node_order(lev4, lev5, L1, L2))
     out.append(check_l1_link_direction(L1, L2))
     out.append(check_l2_nflags(L2, fmt))

@@ -5,7 +5,7 @@ import collections
 import os
 import struct
 from dataclasses import dataclass, field
-from typing import Literal, Sequence, TypedDict
+from typing import Collection, Literal, Sequence, TypedDict
 
 import clarion_bg
 import clarion_format
@@ -211,10 +211,16 @@ def child_node_ref(child: Layer, gid: Gid, parent: Parcel, level: int) -> tuple[
     return sorted(choices)[0]
 
 
-def quant(level: int, parent: Parcel, geo: Sequence[float], origin: Parcel) -> tuple[int, int]:
+def quant(level: int, parent: Parcel, geo: Sequence[float], origin: Parcel,
+          sides: Collection[tuple[int, int]] | None = None) -> tuple[int, int]:
+    """Position in the parcel. Shape points use 0..2047; a node is clamped to 1..2046 except on the
+    sides where a neighbour parcel uses it, the factory's parcel-line nodes (sides = SIDE keys)."""
     lon0, lat0, w, h = clarion_bg.parcel_geo(level, origin[0], origin[1], *parent)
-    return (max(0, min(2047, round((geo[0] - lon0) / w * 2048))),
-            max(0, min(2047, round((geo[1] - lat0) / h * 2048))))
+    x, y = round((geo[0] - lon0) / w * 2048), round((geo[1] - lat0) / h * 2048)
+    if sides is None:
+        return max(0, min(2047, x)), max(0, min(2047, y))
+    return (max(0 if (-1, 0) in sides else 1, min(2047 if (1, 0) in sides else 2046, x)),
+            max(0 if (0, -1) in sides else 1, min(2047 if (0, 1) in sides else 2046, y)))
 
 
 def geo_of(child: Layer, gid: Gid) -> Geo:
@@ -432,6 +438,10 @@ def build_level(child: Layer, level: Literal[4, 5], origin: Parcel, country: int
         if level not in link['up']: continue
         per[parent_of(level, link['parcel'])].append(link.copy())
     collapse(per, level)
+    users: collections.defaultdict[Gid, set[Parcel]] = collections.defaultdict(set)
+    for parent, links in per.items():
+        for link in links:
+            users[link['a']].add(parent); users[link['b']].add(parent)
     occurrences: collections.defaultdict[Gid, list[tuple[Parcel, int]]] = collections.defaultdict(list); records: dict[Parcel, LevelRec] = {}
     for parent, links in sorted(per.items()):
         gids: list[Gid] = []
@@ -441,10 +451,11 @@ def build_level(child: Layer, level: Literal[4, 5], origin: Parcel, country: int
         ncls: dict[Gid, int] = {}
         for link in links:
             for gid in (link['a'], link['b']): ncls[gid] = min(ncls.get(gid, 15), link['cls'])
-        gids.sort(key=lambda gid: (ncls[gid], quant(level, parent, geo_of(child, gid), origin), repr(gid)))
+        sides = {gid: {(p[1] - parent[1], p[0] - parent[0]) for p in users[gid]} & SIDE.keys() for gid in gids}
+        gids.sort(key=lambda gid: (ncls[gid], quant(level, parent, geo_of(child, gid), origin, sides[gid]), repr(gid)))
         pos = {gid: i for i, gid in enumerate(gids)}
         for gid in gids: occurrences[gid].append((parent, pos[gid]))
-        nodes = [quant(level, parent, geo_of(child, gid), origin) for gid in gids]
+        nodes = [quant(level, parent, geo_of(child, gid), origin, sides[gid]) for gid in gids]
         refpc = [child_node_ref(child, gid, parent, level) for gid in gids]
         refs = [(child_word(level, pc), i) for pc, i in refpc]
         records[parent] = LevelRec(gids=gids, pos=pos, links=links, nodes=nodes, refpc=refpc, refs=refs,
