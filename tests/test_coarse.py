@@ -333,6 +333,14 @@ class TestAreaRoads(unittest.TestCase):
         self.assertEqual(osm_roads.clip([(11, 0), (12, 0)], inside, cross), [])
 
 
+class TestInnerNodes(unittest.TestCase):
+    def test_a_node_the_next_parcel_lacks_leaves_the_parcel_line(self):
+        import lev_graph
+        self.assertEqual(lev_graph.inner((1070, 0)), (1070, 1))
+        self.assertEqual(lev_graph.inner((2047, 2047)), (2046, 2046))
+        self.assertEqual(lev_graph.inner((5, 2046)), (5, 2046))
+
+
 class TestCollapse(unittest.TestCase):
     def test_merge_stops_at_the_longest_length_word(self):
         import lev_graph

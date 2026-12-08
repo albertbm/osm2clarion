@@ -147,6 +147,11 @@ def quant(level, parent, geo, origin):
             max(0, min(2047, round((geo[1] - lat0) / h * 2048))))
 
 
+def inner(q):
+    """A node's place one unit off any parcel line it was rounded onto."""
+    return tuple(min(2046, max(1, v)) for v in q)
+
+
 def geo_of(child, gid):
     pc, i = child['nodes'][gid][0]
     if child['level'] == 2:
@@ -357,6 +362,19 @@ def build_level(child, level, origin, country):
         per[parent_of(level, link['parcel'])].append(dict(link))
     collapse(per, level)
     occurrences = collections.defaultdict(list); records = {}
+    held = collections.defaultdict(set)
+    for parent, links in per.items():
+        for link in links:
+            held[link['a']].add(parent); held[link['b']].add(parent)
+
+    def place(parent, gid):
+        # only a node the next parcel shares sits on a parcel line: the factory's 365,000 level-4
+        # and 33,500 level-5 nodes have none at 0 or 2047 without an edge entry, and the unit's
+        # route search restarts on one (Navi.exe 0x361ee4 reads through a null pointer)
+        q = quant(level, parent, geo_of(child, gid), origin)
+        if any((far[1] - parent[1], far[0] - parent[0]) in SIDE for far in held[gid]):
+            return q
+        return inner(q)
     for parent, links in sorted(per.items()):
         gids = []
         for link in links:
@@ -365,12 +383,12 @@ def build_level(child, level, origin, country):
         ncls = {}
         for link in links:
             for gid in (link['a'], link['b']): ncls[gid] = min(ncls.get(gid, 15), link['cls'])
-        gids.sort(key=lambda gid: (ncls[gid], quant(level, parent, geo_of(child, gid), origin), repr(gid)))
+        gids.sort(key=lambda gid: (ncls[gid], place(parent, gid), repr(gid)))
         pos = {gid: i for i, gid in enumerate(gids)}
         for gid in gids: occurrences[gid].append((parent, pos[gid]))
         records[parent] = dict(gids=gids, pos=pos, links=links)
     for parent, R in records.items():
-        R['nodes'] = [quant(level, parent, geo_of(child, gid), origin) for gid in R['gids']]
+        R['nodes'] = [place(parent, gid) for gid in R['gids']]
         R['refpc'] = [child_node_ref(child, gid, parent, level) for gid in R['gids']]
         R['refs'] = [(child_word(level, pc), i) for pc, i in R['refpc']]
     encode_level(child, records, level, origin, country, occurrences)

@@ -503,6 +503,12 @@ def check_edges(L1, L2, lev4, lev5):
             for i, n in enumerate(a['nodes']):
                 ends = [e for e in n['entries'] if e['cls'] & 0x8000]
                 if not ends:
+                    # no factory level-4 or level-5 node is on a parcel line without an edge entry
+                    # (372,829 and 34,362 nodes); the unit restarted in Szczecin on one of ours
+                    on_line = n['x'] in (0, 2047) or n['y'] in (0, 2047)
+                    st['%d:inner nodes on a parcel line' % level] += on_line
+                    if on_line and len(bad) < 20:
+                        bad.append((level, (row, col), i, 'inner node on a parcel line'))
                     continue
                 real = len(n['entries']) - len(ends)
                 st['%d:border nodes' % level] += 1
@@ -515,7 +521,8 @@ def check_edges(L1, L2, lev4, lev5):
     time_zero = sum(st[k] for k in st if k.endswith('edge time zero'))
     w2w4 = sum(st[k] for k in st if k.endswith('w2/w4==twin'))
     w2w4_total = sum(st[k] for k in st if k.endswith('edge entries') and (k.startswith('4:') or k.startswith('5:')))
-    ok = multi == 0 and unmirrored == 0 and time_zero == time_edges and (w2w4_total == 0 or w2w4 == w2w4_total)
+    on_line = sum(st[k] for k in st if k.endswith('inner nodes on a parcel line'))
+    ok = multi == 0 and unmirrored == 0 and time_zero == time_edges and (w2w4_total == 0 or w2w4 == w2w4_total) and on_line == 0
     return result('edge_entries', ok, st, list(bad[:5]))
 
 
