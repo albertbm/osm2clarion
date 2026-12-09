@@ -1,0 +1,832 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Parts of a card's background redrawn from OSM inside one area (area mode).
+
+An area build keeps the base card's background, so its woods, water and towns are as old as
+the card. This swaps single classes of the background records for OSM's, inside the area's
+boundary only, on levels 1 and 2 (the tiles) and 3 and 4 (LEV3456R.DAT):
+
+    theme   layer  kind      class  what                       levels
+    built   0      polygon   02b    built-up land              1-4
+    green   3      polygon   01a    wood                       1-4
+    green   3      polygon   01b    heath                      1-4
+    green   3      polygon   01d    park                       1-3
+    water   7      polygon   015    lake, pond, reservoir      1-4
+    water   8      polygon   010    river, as an area          1-4
+    water   8      line      010    river (stream: 1-2 only)   1-3
+    water   9      polygon   011    canal, as an area          1-3
+    water   9      line      011    canal                      1-3
+    rail    10     line      001    railway (no sidings)       1-2
+    sites   4      polygon   026    airport grounds            1-4
+    sites   5      polygon   025    cemetery                   1-2
+    sites   5      polygon   01e    golf course                1-2
+    sites   5      polygon   020    shopping centre, retail    1-2
+    sites   5      polygon   021    stadium, sports centre     1-2
+    sites   5      polygon   022    industrial land            1-2
+    sites   5      polygon   073    university                 1-2
+    sites   5      polygon   074    hospital                   1-2
+    names   -      label     -      lakes, rivers, canals, parks, places the record lacks   1-3
+
+Everything else stays the card's: other classes of those layers, borders, runways, its own
+labels and icons, level 5 and 6. Names are only added (WATER_KM: a waterway is named on a
+coarse level only when the whole of it is long enough). A parcel wholly inside the boundary gets OSM's shapes of a
+class in place of the card's. A parcel the boundary crosses keeps the card's shapes outside
+the boundary, cut at it, and gets OSM's inside. A record that does not rebuild byte for byte
+is left as it is.
+
+    bg_osm.py extract PBF OUT.pickle --relation ID[,ID]
+    bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,names] FILE_IN FILE_OUT ...
+
+FILE is a map tile or LEV3456R.DAT. Meadows and grass are left out: the card draws none and
+in farmland they would paint whole parcels green. Needs osmium and shapely.
+"""
+import os
+import pickle
+import struct
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+POLY, LINE = 0x80, 0x40
+# (theme, layer, kind, class, OSM kinds first-wins, levels)
+SPECS = [
+    ('built', 0, POLY, 0x2b, ('built',), (1, 2, 3, 4)),
+    ('green', 3, POLY, 0x1a, ('forest',), (1, 2, 3, 4)),
+    ('green', 3, POLY, 0x1d, ('park',), (1, 2, 3)),
+    ('green', 3, POLY, 0x1b, ('heath',), (1, 2, 3, 4)),
+    ('water', 7, POLY, 0x15, ('lake',), (1, 2, 3, 4)),
+    ('water', 8, POLY, 0x10, ('riverarea',), (1, 2, 3, 4)),
+    ('water', 8, LINE, 0x10, ('river', 'stream'), (1, 2, 3)),
+    ('water', 9, POLY, 0x11, ('canalarea',), (1, 2, 3)),
+    ('water', 9, LINE, 0x11, ('canal',), (1, 2, 3)),
+    ('rail', 10, LINE, 0x01, ('rail',), (1, 2)),
+    ('sites', 4, POLY, 0x26, ('airport',), (1, 2, 3, 4)),
+    ('sites', 5, POLY, 0x25, ('cemetery',), (1, 2)),
+    ('sites', 5, POLY, 0x1e, ('golf',), (1, 2)),
+    ('sites', 5, POLY, 0x20, ('retail',), (1, 2)),
+    ('sites', 5, POLY, 0x21, ('sports',), (1, 2)),
+    ('sites', 5, POLY, 0x22, ('industrial',), (1, 2)),
+    ('sites', 5, POLY, 0x73, ('university',), (1, 2)),
+    ('sites', 5, POLY, 0x74, ('hospital',), (1, 2)),
+]
+THEMES = ('green', 'water', 'built', 'rail', 'sites', 'names')
+LINE_LEVELS = {'stream': (1, 2)}
+PREFIX = {1: 0xc100, 2: 0x5000, 3: 0xa000, 4: 0x8000}   # a shape type's high byte, read off the 2011 card
+PARCEL = {1: (1 / 32, 1 / 48), 2: (1 / 8, 1 / 12), 3: (1 / 2, 1 / 3), 4: (2, 4 / 3)}   # degrees of lon, lat
+UNITS = 2048
+# Smallest patch drawn, in square parcel units. The 2011 card's 5th percentile is 400-560
+# (level 1), 70-200 (level 2), about 300 (levels 3, 4) for wood and built-up land, and a
+# quarter of that for lakes; OSM is cut into far more pieces, so the floors sit above it.
+MIN_AREA = {1: 1500, 2: 600, 3: 500, 4: 400}
+AREA_FACTOR = {'built': 0.7, 'lake': 0.25, 'riverarea': 0.25, 'canalarea': 0.25, 'airport': 0.5, 'cemetery': 0.5,
+               'golf': 0.5, 'retail': 0.5, 'sports': 0.5, 'industrial': 0.7, 'university': 0.5, 'hospital': 0.5}
+# OSM maps a town block by block and a wood stand by stand; the card draws one shape. Before
+# the area floor is applied the pieces are closed over gaps of twice this many parcel units
+# (and, for built-up land, of at least CLOSE_DEG degrees: a street).
+CLOSE_UNITS = {'built': 1.5, 'forest': 1.0}
+CLOSE_DEG = {'built': 1.2e-4}
+MIN_LINE = 12                          # shortest line piece drawn, in parcel units
+SIMPLIFY = 1.5e-5                      # extract: about one level-1 parcel unit
+NLAYERS = 26                           # the layer table of every shipped record that has one
+MAX_PLAIN = 150000                     # a record larger than this is thinned out
+BG_W2 = (0x19, 0xfa)
+
+# Names (theme 'names'): (OSM kinds, label code, type bits, flags, levels, smallest size in
+# parcel units: an area for polygons, a length for lines, None for points). A name is added
+# only where the parcel's record does not carry it already, and after every entry the record
+# has: the road labels are found by their offset in the section, which must not move.
+LABEL_BANDS = {1: 0xc000, 2: 0x5000, 3: 0xa000, 4: 0x8000}     # both scale bands of a level, as the card's entries
+LABEL_OFFSET = 0x0c00                                          # the text offset word of most of the card's point labels
+LABELS = [
+    (('lake',), 0x88, 0x100, 0x2800, (1, 2, 3), 6000),
+    (('river',), 0x82, 0x100, 0x2800, (1, 2, 3), 900),
+    (('stream',), 0x82, 0x100, 0x2800, (1, 2), 900),
+    (('canal',), 0x85, 0x100, 0x2800, (1, 2), 900),
+    (('park',), 0xce, 0, 0x4800, (1, 2), 5000),
+    (('city', 'town'), 0x68, 0, 0x4800, (1, 2, 3), None),
+    (('village',), 0x68, 0, 0x4800, (1, 2), None),
+    (('hamlet',), 0x68, 0, 0x4800, (1,), None),
+]
+ROAD_LABEL = 0x00ff
+LAKE_LABEL = 0x88
+# A waterway's name is written at a level only when the whole waterway (its ways of one name
+# joined end to end) is this long, in km: a mill stream is not named at 5 miles to the inch.
+WATER_KM = {1: 0, 2: 15, 3: 100}
+
+AREA_RULES = [
+    ('landuse', {'forest'}, 'forest'), ('natural', {'wood'}, 'forest'), ('natural', {'heath'}, 'heath'),
+    ('leisure', {'park', 'garden'}, 'park'), ('landuse', {'village_green'}, 'park'),
+    ('landuse', {'residential', 'commercial', 'retail', 'industrial'}, 'built'),
+    ('natural', {'water'}, 'lake'), ('landuse', {'reservoir', 'basin'}, 'lake'),
+    ('waterway', {'riverbank'}, 'riverarea'), ('waterway', {'dock'}, 'canalarea'),
+    ('aeroway', {'aerodrome'}, 'airport'), ('landuse', {'cemetery'}, 'cemetery'),
+    ('leisure', {'golf_course'}, 'golf'), ('leisure', {'stadium', 'sports_centre'}, 'sports'),
+    ('amenity', {'university', 'college'}, 'university'), ('amenity', {'hospital'}, 'hospital'),
+]
+# drawn on top of built-up land, so these areas are both
+ALSO = [('landuse', {'retail'}, 'retail'), ('shop', {'mall'}, 'retail'), ('landuse', {'industrial'}, 'industrial')]
+WATER_AS = {'river': 'riverarea', 'stream': 'riverarea', 'canal': 'canalarea', 'ditch': None, 'drain': None,
+            'wastewater': None}
+
+
+PLACES = {'city': 'city', 'town': 'town', 'village': 'village', 'hamlet': 'hamlet'}
+
+
+def classify(tags):
+    """The kinds of an OSM area: a tuple, empty when the background draws none of it."""
+    out = []
+    for key, values, kind in AREA_RULES:
+        if tags.get(key) in values:
+            if kind == 'lake' and tags.get('water') in WATER_AS:
+                kind = WATER_AS[tags['water']]
+            if kind:
+                out.append(kind)
+            break
+    out += [kind for key, values, kind in ALSO if tags.get(key) in values and kind not in out]
+    return tuple(out)
+
+
+def classify_way(tags):
+    """The kind of an OSM waterway or railway line, or None. A stream counts only with a
+    name; a railway only as running track, above ground."""
+    if tags.get('railway') == 'rail':
+        if tags.get('service') or tags.get('tunnel') == 'yes':
+            return None
+        return 'rail'
+    v = tags.get('waterway')
+    if tags.get('tunnel') in ('yes', 'culvert') or tags.get('intermittent') == 'yes':
+        return None
+    if v == 'river' or v == 'canal':
+        return v
+    if v == 'stream' and tags.get('name'):
+        return 'stream'
+    return None
+
+
+def extract(argv):
+    import osmium
+    from shapely import wkb
+    from shapely.geometry import Point
+    from shapely.ops import unary_union
+    rel = set()
+    if '--relation' in argv:
+        i = argv.index('--relation'); rel = {int(v) for v in argv[i + 1].split(',')}; del argv[i:i + 2]
+    src, dest = argv
+    if not rel:
+        raise SystemExit('extract wants --relation ID: the boundary the background is redrawn inside')
+    fab = osmium.geom.WKBFactory()
+    items, inside, count = [], [], {}
+    floor = MIN_AREA[1] * min(AREA_FACTOR.values()) * PARCEL[1][0] * PARCEL[1][1] / UNITS ** 2 / 4
+
+    def keep(kind, g, tags=None):
+        name = (tags or {}).get('name')
+        items.append((kind, g.wkb, name) if name else (kind, g.wkb))
+        count[kind] = count.get(kind, 0) + 1
+
+    class H(osmium.SimpleHandler):
+        def node(self, n):
+            kind = PLACES.get(n.tags.get('place'))
+            if kind and n.tags.get('name'):
+                keep(kind, Point(n.location.lon, n.location.lat), {'name': n.tags['name']})
+
+        def way(self, w):
+            tags = {t.k: t.v for t in w.tags}
+            kind = classify_way(tags)
+            if kind is None:
+                return
+            try:
+                g = wkb.loads(fab.create_linestring(w), hex=True)
+            except (RuntimeError, osmium.InvalidLocationError):
+                return
+            g = g.simplify(SIMPLIFY)
+            if not g.is_empty:
+                keep(kind, g, tags)
+
+        def area(self, a):
+            if not a.from_way() and a.orig_id() in rel:
+                try:
+                    inside.append(wkb.loads(fab.create_multipolygon(a), hex=True))
+                except (RuntimeError, osmium.InvalidLocationError) as e:
+                    raise SystemExit('relation %d does not close: %s' % (a.orig_id(), e))
+            tags = {t.k: t.v for t in a.tags}
+            kinds = classify(tags)
+            if not kinds:
+                return
+            try:
+                g = wkb.loads(fab.create_multipolygon(a), hex=True)
+            except (RuntimeError, osmium.InvalidLocationError):
+                return
+            g = g.simplify(SIMPLIFY)
+            if g.is_empty or g.area < floor:
+                return
+            for kind in kinds:
+                keep(kind, g, tags)
+
+    H().apply_file(src, locations=True, idx='flex_mem')
+    if not inside:
+        raise SystemExit('no relation %s in %s' % (sorted(rel), src))
+    edge = unary_union(inside)
+    with open(dest, 'wb') as f:
+        pickle.dump(dict(inside=edge.wkb, items=items), f)
+    print('background areas', len(items), dict(sorted(count.items())), 'inside %.2f deg2' % edge.area)
+
+
+def valid(g):
+    return g if g.is_valid else g.buffer(0)
+
+
+class Areas:
+    """The OSM shapes and the boundary, with what one parcel needs of them."""
+
+    def __init__(self, path, themes=THEMES):
+        from shapely import wkb
+        from shapely.prepared import prep
+        from shapely.geometry import box
+        from shapely.strtree import STRtree
+        with open(path, 'rb') as f:
+            d = pickle.load(f)
+        self.themes = set(themes)
+        self.specs = [s for s in SPECS if s[0] in self.themes]
+        wanted = {k for s in self.specs for k in s[4]}
+        self.edge = wkb.loads(d['inside'])
+        self.inside = prep(self.edge)
+        # the boundary in pieces, so cutting a parcel at it does not walk the whole outline
+        a, b, c, e = self.edge.bounds
+        cells, x = [], a
+        while x < c:
+            y = b
+            while y < e:
+                g = self.edge.intersection(box(x, y, x + 0.5, y + 0.5))
+                if not g.is_empty:
+                    cells.append(g)
+                y += 0.5
+            x += 0.5
+        self.cells, self.cell_tree = cells, STRtree(cells)
+        self.geoms, named = {}, {}
+        label_kinds = {k for r in LABELS for k in r[0]} if 'names' in self.themes else set()
+        for it in d['items']:
+            kind, b = it[0], it[1]
+            g = None
+            if kind in wanted:
+                g = wkb.loads(b)
+                self.geoms.setdefault(kind, []).append(g)
+            if kind in label_kinds and len(it) > 2:
+                named.setdefault(kind, []).append((g if g is not None else wkb.loads(b), it[2]))
+        self.base = {k: (v, STRtree(v)) for k, v in self.geoms.items()}
+        named = {k: whole_lengths(v) for k, v in named.items()}
+        self.named = {k: (v, STRtree([i[0] for i in v])) for k, v in named.items()}
+        self.coarse = {}
+
+    def land(self, rect):
+        """The part of rect inside the boundary."""
+        from shapely.geometry import Polygon
+        from shapely.ops import unary_union
+        parts = [self.cells[int(i)].intersection(rect) for i in self.cell_tree.query(rect)]
+        parts = [p for p in parts if not p.is_empty]
+        return unary_union(parts) if parts else Polygon()
+
+    def tree(self, kind, level):
+        """A kind's shapes for a level: the coarse levels get them simplified and the specks dropped."""
+        from shapely.strtree import STRtree
+        if kind not in self.base:
+            return [], None
+        if level <= 2:
+            return self.base[kind]
+        if (kind, level) not in self.coarse:
+            w, h = PARCEL[level]
+            unit = w / UNITS
+            floor = MIN_AREA[level] * AREA_FACTOR.get(kind, 1) * (w / UNITS) * (h / UNITS) / 50
+            out = []
+            for g in self.base[kind][0]:
+                if g.geom_type in ('Polygon', 'MultiPolygon'):
+                    if g.area < floor:
+                        continue
+                    g = valid(g.simplify(unit * 0.4))
+                else:
+                    g = g.simplify(unit * 0.4)
+                if not g.is_empty:
+                    out.append(g)
+            self.coarse[kind, level] = (out, STRtree(out) if out else None)
+        return self.coarse[kind, level]
+
+    def named_near(self, kind, rect):
+        if kind not in self.named:
+            return []
+        items, tree = self.named[kind]
+        return [items[int(i)] for i in tree.query(rect) if items[int(i)][0].intersects(rect)]
+
+    def near(self, kind, level, rect):
+        geoms, tree = self.tree(kind, level)
+        if tree is None:
+            return []
+        return [geoms[int(i)] for i in tree.query(rect) if geoms[int(i)].intersects(rect)]
+
+
+def only_polygons(g):
+    from shapely.ops import unary_union
+    if g.geom_type in ('Polygon', 'MultiPolygon'):
+        return g
+    return unary_union(list(polygons(g)))
+
+
+def overlay(op, a, b):
+    """a.intersection(b) or a.difference(b); GEOS gives up on some inputs, which then go
+    through a zero-width buffer first."""
+    import shapely
+    try:
+        return getattr(a, op)(b)
+    except shapely.errors.GEOSException:
+        fix = lambda g: only_polygons(g).buffer(0) if g.geom_type not in ('LineString', 'MultiLineString') else g
+        try:
+            return getattr(fix(a), op)(fix(b))
+        except shapely.errors.GEOSException:
+            overlay.failed += 1
+            return a if op == 'difference' else shapely.geometry.Polygon()
+overlay.failed = 0
+
+
+def unit_coords(pts, lon0, lat0, w, h):
+    return [(lon0 + x / UNITS * w, lat0 + y / UNITS * h) for x, y in pts]
+
+
+def polygons(g):
+    for p in (g.geoms if hasattr(g, 'geoms') else [g]):
+        if p.geom_type == 'Polygon' and not p.is_empty:
+            yield p
+        elif hasattr(p, 'geoms'):
+            yield from polygons(p)
+
+
+def lines(g):
+    for p in (g.geoms if hasattr(g, 'geoms') else [g]):
+        if p.geom_type == 'LineString' and not p.is_empty:
+            yield p
+        elif hasattr(p, 'geoms'):
+            yield from lines(p)
+
+
+def poly_shapes(g, typ, lon0, lat0, w, h, min_units, min_hole=None):
+    """Ring shapes of a (multi)polygon already cut to the parcel."""
+    import bg_encode
+    from shapely.geometry import Polygon
+    unit2 = (w / UNITS) * (h / UNITS)
+    out = []
+    for p in polygons(g):
+        if p.area < min_units * unit2:
+            continue
+        if min_hole is not None:
+            p = Polygon(p.exterior, [r for r in p.interiors if Polygon(r).area >= min_hole * unit2])
+        for q in bg_encode.no_holes(p):
+            if q.geom_type != 'Polygon' or q.is_empty:
+                continue
+            s = bg_encode.ring_shape(q.exterior, lon0, lat0, w, h, typ)
+            if s:
+                out.append(s)
+    return out
+
+
+def line_shapes(g, typ, lon0, lat0, w, h, min_units=MIN_LINE):
+    import bg_encode
+    from shapely.ops import linemerge
+    parts = list(lines(g))
+    if not parts:
+        return []
+    merged = linemerge(parts) if len(parts) > 1 else parts[0]
+    out = []
+    for ln in lines(merged):
+        if ln.length < min_units * w / UNITS:
+            continue
+        out += bg_encode.line_shapes(ln, lon0, lat0, w, h, typ)
+    return out
+
+
+def split_extra(plain):
+    """(record with its layer table at unit 11, the units that sat in front of it). A parcel
+    that reaches into further countries lists them in units 11 up to the table (73 coarse
+    records of the 2011 card have one such unit); the list is kept and put back by join_extra."""
+    w = list(struct.unpack_from('>22H', plain))
+    if w[9] in (0, 0xffff) or w[9] <= 11 or w[7] != 0xffff:
+        return plain, b''
+    n = w[9] - 11
+    for i in (9, 11, 13, 15, 17):
+        if w[i] not in (0, 0xffff):
+            w[i] -= n
+    return struct.pack('>22H', *w) + plain[44 + 4 * n:], plain[44:44 + 4 * n]
+
+
+def join_extra(plain, extra):
+    if not extra:
+        return plain
+    w = list(struct.unpack_from('>22H', plain))
+    n = len(extra) // 4
+    for i in (9, 11, 13, 15, 17):
+        if w[i] not in (0, 0xffff):
+            w[i] += n
+    return struct.pack('>22H', *w) + extra + plain[44:]
+
+
+def fold(text):
+    """A name as the 2011 card writes its Polish names: upper case, letters without their
+    marks (JOZEFA PILSUDSKIEGO), anything else outside ASCII dropped."""
+    import unicodedata
+    t = unicodedata.normalize('NFKD', text.upper().replace('\u0141', 'L').replace('\u00df', 'SS'))
+    return ''.join(c for c in t if ' ' <= c < '\x7f').strip().encode('ascii')
+
+
+def read_names(sec):
+    """(entries, where they end, sub-table offset in bytes or None) of a names section, or
+    None when it is not in the form this reads. An entry is (type, flags, x, y, offset word
+    or None, text bytes)."""
+    if len(sec) < 24:
+        return None
+    six, n = struct.unpack_from('>HH', sec, 0)
+    pairs = struct.unpack_from('>10H', sec, 4)
+    if six != 6 or any(pairs[i] != 0xffff for i in (0, 4, 6, 8)):
+        return None
+    sub = 4 * pairs[2] if pairs[2] != 0xffff else None
+    end = sub if sub is not None else len(sec)
+    p, out = 24, []
+    try:
+        for _ in range(n):
+            typ, flags, x, y = struct.unpack_from('>HHHH', sec, p); p += 8
+            off = None
+            if flags & 0x4000:
+                off = struct.unpack_from('>H', sec, p)[0]; p += 2
+            ln = struct.unpack_from('>H', sec, p)[0]; p += 2
+            out.append((typ, flags, x, y, off, sec[p:p + ln])); p += ln
+    except struct.error:
+        return None
+    if p > end or end - p > 3 or any(sec[p:end]):
+        return None
+    return out, p, sub
+
+
+def entry_bytes(typ, flags, x, y, text):
+    raw = text + b'\0' * (len(text) % 2)
+    if flags & 0x4000:
+        return struct.pack('>HHHHHH', typ, flags, x, y, LABEL_OFFSET, len(raw)) + raw
+    return struct.pack('>HHHHH', typ, flags, x, y, len(raw)) + raw
+
+
+def add_names(sec, labels):
+    """The names section with labels [(type, flags, x, y, text bytes)] added after its
+    entries, or None when the section is not in a form this reads. sec None: a new section."""
+    if sec is None:
+        body = b''.join(entry_bytes(*l) for l in labels)
+        return struct.pack('>HH', 6, len(labels)) + b'\xff\xff\0\0' * 5 + body + b'\0' * (-len(body) % 4)
+    got = read_names(sec)
+    if got is None:
+        return None
+    ents, p, sub = got
+    body = sec[24:p] + b''.join(entry_bytes(*l) for l in labels)
+    body += b'\0' * (-len(body) % 4)
+    hdr = bytearray(sec[:24])
+    struct.pack_into('>H', hdr, 2, len(ents) + len(labels))
+    if sub is None:
+        return bytes(hdr) + body
+    struct.pack_into('>H', hdr, 8, (24 + len(body)) // 4)
+    return bytes(hdr) + body + sec[sub:]
+
+
+def whole_lengths(items):
+    """[(shape, name, km)] of named [(shape, name)]: km is the length of the whole waterway a
+    line belongs to (the lines of one name that meet end to end), None for other shapes."""
+    import math
+    parent = {}
+
+    def find(a):
+        while parent.setdefault(a, a) != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    def ends(g, name):
+        c = g.coords
+        return [(name, round(c[i][0], 6), round(c[i][1], 6)) for i in (0, -1)]
+
+    def km(g):
+        c = list(g.coords)
+        k = 111.2 * math.cos(math.radians(c[0][1]))
+        return sum(math.hypot((x1 - x0) * k, (y1 - y0) * 111.2) for (x0, y0), (x1, y1) in zip(c, c[1:]))
+
+    lens = {}
+    for g, name in items:
+        if g.geom_type == 'LineString':
+            a, b = (find(e) for e in ends(g, name))
+            parent[a] = b
+    for g, name in items:
+        if g.geom_type == 'LineString':
+            r = find(ends(g, name)[0])
+            lens[r] = lens.get(r, 0) + km(g)
+    return [(g, name, lens[find(ends(g, name)[0])] if g.geom_type == 'LineString' else None) for g, name in items]
+
+
+def lake_key(text):
+    """A lake's name without the word for lake: the card writes SNIARDWY, OSM Jezioro Śniardwy."""
+    for word in (b'JEZIORO ', b'JEZ. '):
+        if text.startswith(word):
+            return text[len(word):]
+    return text
+
+
+def new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes=()):
+    """Labels of the OSM names the record lacks: [(type, flags, x, y, text bytes)]. have: the
+    texts the record carries, lakes: lake_key of its lake labels."""
+    from shapely.ops import linemerge, unary_union
+    unit2 = (w / UNITS) * (h / UNITS)
+    out, seen = [], set(have)
+
+    def put(code, bits, flags, pt, name):
+        text = fold(name)
+        if not text or text in seen or not rect.contains(pt) or not land.contains(pt):
+            return
+        if code == LAKE_LABEL and lake_key(text) in lakes:
+            return
+        seen.add(text)
+        x = max(0, min(UNITS - 1, round((pt.x - lon0) / w * UNITS)))
+        y = max(0, min(UNITS - 1, round((pt.y - lat0) / h * UNITS)))
+        out.append((LABEL_BANDS[level] | bits | code, flags, x, y, text))
+
+    for kinds, code, bits, flags, levels, floor in LABELS:
+        if level not in levels:
+            continue
+        by_name = {}
+        for kind in kinds:
+            for g, name, km in areas.named_near(kind, rect):
+                if km is None or km >= WATER_KM[level]:
+                    by_name.setdefault(name, []).append(g)
+        for name in sorted(by_name):
+            gs = by_name[name]
+            kind = gs[0].geom_type
+            if kind == 'Point':
+                put(code, bits, flags, gs[0], name)
+            elif kind in ('LineString', 'MultiLineString'):
+                g = overlay('intersection', unary_union(gs), rect)
+                parts = sorted(lines(linemerge(list(lines(g))) if g.geom_type != 'LineString' else g),
+                               key=lambda l: -l.length)
+                if parts and parts[0].length >= floor * w / UNITS:
+                    put(code, bits, flags, parts[0].interpolate(0.5, normalized=True), name)
+            else:
+                # the name goes where the shape's own middle is, so one parcel carries it
+                big = max(gs, key=lambda g: g.area)
+                if big.area >= floor * unit2:
+                    put(code, bits, flags, valid(big).representative_point(), name)
+    return out
+
+
+SECTIONS = dict(names=(11, 12), s13=(13, 14), points=(15, 16), s17=(17, 18))
+
+
+def parse_whole(plain):
+    """clarion_bg.parse_record, with the record's last side section running to the record's
+    end. A section longer than 0xffff units keeps only the low 16 bits of its length in the
+    header (19 coarse records of the 2011 card: a name section of 80 KiB reads 0x0f0b); the
+    stored word is returned to be written back."""
+    import clarion_bg
+    rec = clarion_bg.parse_record(plain)
+    w = rec['hdr']
+    last = max(((w[oi], name) for name, (oi, li) in SECTIONS.items() if name in rec['sections']), default=None)
+    fix = None
+    if last and 4 * last[0] + len(rec['sections'][last[1]]) < len(plain):
+        rec['sections'][last[1]] = plain[4 * last[0]:]
+        fix = (SECTIONS[last[1]][1], w[SECTIONS[last[1]][1]])
+    return rec, fix
+
+
+def build_whole(rec, fix):
+    import clarion_bg
+    b = clarion_bg.build_record(rec) if fix is None else None
+    if fix is not None:
+        li, word = fix
+        name = next(n for n, (_, l) in SECTIONS.items() if l == li)
+        short = dict(rec, sections=dict(rec['sections'], **{name: b''}))
+        b = bytearray(clarion_bg.build_record(short))
+        # build_record wrote the section as empty at the record's end; put its bytes and stored length back
+        oi = SECTIONS[name][0]
+        struct.pack_into('>HH', b, 2 * oi, len(b) // 4, word)
+        b += rec['sections'][name]
+        b = bytes(b)
+    return b
+
+
+def redraw(areas, plain, level, lon0, lat0, w, h, st):
+    """A background record with the themes' classes redrawn, or None to leave it as it is."""
+    import clarion_bg
+    from shapely.geometry import box, Polygon, LineString
+    from shapely.ops import unary_union
+    specs = [s for s in areas.specs if level in s[5]]
+    if not specs and 'names' not in areas.themes:
+        return None
+    rect = box(lon0, lat0, lon0 + w, lat0 + h)
+    if areas.inside.contains(rect):
+        land, whole = rect, True
+    elif areas.inside.intersects(rect):
+        land, whole = areas.land(rect), False
+        if land.is_empty or land.area < 1e-4 * rect.area:
+            st['outside'] += 1
+            return None
+    else:
+        st['outside'] += 1
+        return None
+    whole_plain = plain
+    plain, extra = split_extra(plain)
+    try:
+        rec, fix = parse_whole(plain)
+        ok = build_whole(rec, fix) == plain
+    except AssertionError:
+        ok = False
+    if not ok or 0 < rec['nlayers'] <= max([s[1] for s in specs] + [0]):
+        st['kept_odd'] += 1
+        return None
+    by_layer = {}
+    for s in specs:
+        by_layer.setdefault(s[1], []).append(s)
+    if any('raw' in rec['layers'][li] for li in by_layer if li in rec['layers']):
+        st['kept_odd'] += 1
+        return None
+    scale = 1.0
+    while True:
+        layers = dict(rec['layers'])
+        nin = nout = 0
+        for li, lspecs in by_layer.items():
+            old = rec['layers'].get(li)
+            groups = {POLY: [], LINE: []}
+            for g in ([old] + old.get('more', [])) if old else []:
+                if g['kind'] not in groups:
+                    groups[g['kind']] = []
+                groups[g['kind']] += g['shapes']
+            ours = {(s[2], s[3]) for s in lspecs}
+            for kind in (POLY, LINE):
+                kept = []
+                for sh in groups[kind]:
+                    if (kind, sh['type'] & 0xff) not in ours:
+                        kept.append(sh); continue
+                    nin += 1
+                    if whole:
+                        continue
+                    # the boundary crosses this parcel: the card's shape stays outside it
+                    co = unit_coords(sh['pts'], lon0, lat0, w, h)
+                    if kind == POLY:
+                        if len(co) < 4:
+                            continue
+                        rest = overlay('difference', valid(Polygon(co)), land)
+                        kept += poly_shapes(rest, sh['type'], lon0, lat0, w, h, 4)
+                    else:
+                        rest = overlay('difference', LineString(co), land)
+                        kept += line_shapes(rest, sh['type'], lon0, lat0, w, h, 2)
+                groups[kind] = kept
+            taken = None
+            for _, _, kind, cls, kinds, _ in lspecs:
+                typ = PREFIX[level] | cls
+                if kind == POLY:
+                    near = [valid(p) for k in kinds for p in areas.near(k, level, rect)]
+                    if not near:
+                        continue
+                    g = unary_union(near)
+                    if kinds[0] in CLOSE_UNITS and (level >= 3 or kinds[0] in CLOSE_DEG):
+                        dist = max(CLOSE_UNITS[kinds[0]] * w / UNITS, CLOSE_DEG.get(kinds[0], 0))
+                        g = g.buffer(dist, 2).buffer(-dist, 2)
+                    g = only_polygons(overlay('intersection', g, land))
+                    if taken is not None:
+                        g = only_polygons(overlay('difference', g, taken))   # an overlap is drawn once, as the first class
+                    taken = g if taken is None else unary_union([taken, g])
+                    floor = MIN_AREA[level] * AREA_FACTOR.get(kinds[0], 1) * scale
+                    new = poly_shapes(g, typ, lon0, lat0, w, h, floor, 2 * floor)
+                else:
+                    near = [p for k in kinds if level in LINE_LEVELS.get(k, (1, 2, 3, 4))
+                            for p in areas.near(k, level, rect)]
+                    if not near:
+                        continue
+                    g = overlay('intersection', unary_union(near), land)
+                    new = line_shapes(g, typ, lon0, lat0, w, h, MIN_LINE * scale)
+                new.sort(key=lambda s: s['pts'])
+                groups[kind] += new
+                nout += len(new)
+            subs = [dict(kind=k, shapes=groups[k]) for k in sorted(groups) if groups[k]]   # lines, then polygons
+            if not subs:
+                layers.pop(li, None)
+            else:
+                layers[li] = dict(subs[0], more=subs[1:]) if len(subs) > 1 else subs[0]
+        new_rec = dict(rec, layers=layers)
+        if 'names' in areas.themes and fix is None and scale == 1.0:
+            sec = rec['sections'].get('names')
+            got = read_names(sec) if sec is not None else ([], 0, None)
+            if got is None:
+                st['names_odd'] += 1
+            else:
+                have = {e[5].rstrip(b'\0') for e in got[0] if e[0] != ROAD_LABEL}
+                lakes = {lake_key(e[5].rstrip(b'\0')) for e in got[0] if e[0] != ROAD_LABEL and e[0] & 0xff == LAKE_LABEL}
+                labels = new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes)
+                if labels:
+                    new_rec['sections'] = dict(rec['sections'], names=add_names(sec, labels))
+                    st['names_added'] += len(labels)
+        if not new_rec['nlayers'] and layers:
+            new_rec['nlayers'] = NLAYERS       # a parcel of bare land: the record had no layer table
+        new = build_whole(new_rec, fix)
+        if len(new) <= MAX_PLAIN:
+            break
+        scale *= 2; st['thinned'] += 1
+    st['redrawn' if whole else 'mixed'] += 1
+    st['shapes_in'] += nin; st['shapes_out'] += nout
+    new = join_extra(new, extra)
+    return None if new == whole_plain else new
+
+
+def new_stats():
+    return dict(records=0, redrawn=0, mixed=0, outside=0, kept_odd=0, thinned=0, shapes_in=0, shapes_out=0,
+                names_added=0, names_odd=0)
+
+
+def apply_tile(areas, d, fmt):
+    import clarion_bg
+    import clarion_tile
+    t = clarion_tile.read_tile(d)
+    st = new_stats()
+    for L in t['sections'][0]['levels']:
+        level = L['level']
+        if level not in (1, 2):
+            continue
+        for D in L['dirs']:
+            for row, s in D['slots'].items():
+                per = 4 if s.get('ext') else 2
+                body = bytearray(s['body'])
+                for r in s['recs']:
+                    if r.get('sub') or r['k'] % per != per - 1 or not fmt.is_zlib(r['raw']):
+                        continue
+                    plain = fmt.inflate(r['raw'])
+                    if struct.unpack_from('>H', plain, 4)[0] not in BG_W2:
+                        continue
+                    st['records'] += 1
+                    geo = clarion_bg.parcel_geo(level, D['y'], (D['x'] + fmt.x_base) & 0xffff, row, r['k'] // per)
+                    new = redraw(areas, plain, level, *geo, st)
+                    if new is None:
+                        continue
+                    r['raw'] = fmt.deflate(new); r['words'] = len(new) // 2
+                    struct.pack_into('>II', body, 8 * r['k'], len(r['raw']) // 2, r['words'])
+                s['body'] = bytes(body)
+    return clarion_tile.write_tile(t), st
+
+
+def apply_lev(areas, d, fmt):
+    """Levels 3 and 4 of LEV3456R.DAT. Level 5 and 6 are left alone: a level-5 parcel is 8
+    degrees wide and its record also carries the roads."""
+    import clarion_bg
+    import lev_file
+    lev = lev_file.read(d)
+    st = new_stats()
+    for sec in lev['sections']:
+        if sec['id'] != 1:
+            continue
+        for L in sec['levels']:
+            level = L['level']
+            if level not in (3, 4):
+                continue
+            for D in L['dirs']:
+                assert D['pairs'] == 2 * D['cols'], 'level %d directory without road pairs' % level
+                for row, recs in enumerate(D['rows']):
+                    for k, r in enumerate(recs or []):
+                        if r is None or k % 2 == 0 or 'plain' not in r:
+                            continue
+                        if struct.unpack_from('>H', r['plain'], 4)[0] not in BG_W2:
+                            continue
+                        st['records'] += 1
+                        geo = clarion_bg.parcel_geo(level, D['y'], (D['x'] + fmt.x_base) & 0xffff, row, k // 2)
+                        new = redraw(areas, r['plain'], level, *geo, st)
+                        if new is not None:
+                            recs[k] = dict(plain=new)
+    return lev_file.write(lev), st
+
+
+def main(argv):
+    if argv[:1] == ['extract']:
+        return extract(argv[1:])
+    if argv[:1] != ['apply']:
+        sys.exit(__doc__)
+    import clarion_profile
+    argv = argv[1:]
+    P = clarion_profile.take_arg(argv)
+    themes = THEMES
+    if '--themes' in argv:
+        i = argv.index('--themes'); themes = tuple(argv[i + 1].split(',')); del argv[i:i + 2]
+    if set(themes) - set(THEMES):
+        raise SystemExit('themes are %s' % ', '.join(THEMES))
+    if len(argv) < 3 or len(argv) % 2 != 1:
+        sys.exit(__doc__)
+    areas = Areas(argv[0], themes)
+    for src, dest in zip(argv[1::2], argv[2::2]):
+        overlay.failed = 0
+        with open(src, 'rb') as f:
+            d = f.read()
+        lev = os.path.basename(src).upper().startswith('LEV')
+        b, st = (apply_lev if lev else apply_tile)(areas, d, P.fmt)
+        with open(dest + '.tmp', 'wb') as f:
+            f.write(b)
+        os.replace(dest + '.tmp', dest)
+        st['overlay_failed'] = overlay.failed
+        print('%s: %s, %d -> %d bytes' % (os.path.basename(src), ', '.join('%s %d' % kv for kv in st.items()),
+                                          len(d), len(b)), flush=True)
+
+
+if __name__ == '__main__':
+    import cli_help; cli_help.help_exit(__doc__)
+    main(sys.argv[1:])
