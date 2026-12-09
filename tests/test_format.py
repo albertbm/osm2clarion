@@ -89,6 +89,10 @@ class TestFormats(unittest.TestCase):
     def test_unknown_header_is_qy8(self):
         self.assertIs(clarion_format.of_header(b'\xff' * 0x1000), QY8)
 
+    def test_a_letter_with_a_stroke_keeps_its_base_letter(self):
+        self.assertEqual(clarion_format.X08_02.text('GENERAŁA ŻÓŁKIEWSKIEGO'), 'GENERALA ZÓLKIEWSKIEGO'.encode('latin-1'))
+        self.assertEqual(clarion_format.X08_03.text('ŁÓDŹ'), 'ŁÓDŹ'.encode('utf-8'))
+
     def test_deflate(self):
         for fmt, magic, pad in ((QY7, b'\x78\x9c', 4), (QY8, b'\x58\x85', 2)):
             for n in range(1, 40):

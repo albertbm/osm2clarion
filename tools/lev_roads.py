@@ -607,6 +607,16 @@ def put(D, level, row, col, items, country, keep):
     section, _ = fa_encode.names_section(labels, None if keep and level == 5 else subs, base)
     plain = rd_build.replace_names(bg['plain'], section) if keep else rd_build.merge_names(bg['plain'], section)
     if level == 5:
+        # 16-bit layer offsets: a level-5 road unit holds at most 0xffff dwords. Over that,
+        # drop the highest-class shapes (their links keep routing, only the drawn line goes).
+        dropped = 0
+        hw = struct.unpack_from('>22H', plain, 0)
+        budget = 0xffff - max(hw[i] for i in (9, 11, 13, 15, 17) if hw[i] not in (0, 0xffff)) - 0x40
+        while len(road_unit(shapes)) // 2 > budget:
+            k = max(1, len(shapes) // 50)
+            order = sorted(range(len(shapes)), key=lambda i: -(shapes[i][2] >> 12))[:k]
+            shapes = [sh for i, sh in enumerate(shapes) if i not in set(order)]; dropped += k
+        if dropped: print('level 5 parcel (%d, %d): %d shapes dropped for the 16-bit unit' % (row, col, dropped), file=sys.stderr)
         D['rows'][row][col] = dict(plain=road_block(plain, shapes, None if keep else country))
     else:
         code = struct.unpack_from('>2H', plain, 0)

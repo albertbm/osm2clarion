@@ -83,16 +83,78 @@ def ryhti_addresses(path, box=None, municipalities=None):
                        sys.intern((r['town'] or '').strip()), street_swe=sys.intern((r['street_swe'] or '').strip()))
 
 
-def _osm_row(tags, lat, lon, box):
+class Row:
+    """An address row that reads like the dict _row makes, in a quarter of the memory:
+    a country's OSM addresses run to ten million rows."""
+    __slots__ = ('street', 'dative', 'svf', 'num', 'letter', 'post', 'lat', 'lon', 'town')
+
+    def __init__(self, **kw):
+        for k, v in kw.items():
+            setattr(self, k, v)
+
+    def __getitem__(self, k):
+        try:
+            return getattr(self, k)
+        except AttributeError:
+            raise KeyError(k) from None
+
+    def get(self, k, default=None):
+        return getattr(self, k, default)
+
+    def __contains__(self, k):
+        return k in self.__slots__
+
+    def asdict(self):
+        return {k: getattr(self, k) for k in self.__slots__}
+
+    def __eq__(self, other):
+        return self is other or (isinstance(other, dict) and self.asdict() == other)
+
+    __hash__ = object.__hash__
+
+
+def _osm_row(tags, lat, lon, box, places=False):
+    """`places` takes addr:place for the street of an address that has none: a village with no
+    street names, where the house numbers run through the whole place."""
     street = (tags.get('addr:street') or '').strip()
+    city = (tags.get('addr:city') or '').strip()
+    if not street and places:
+        street = (tags.get('addr:place') or '').strip()
+        city = city or street
     hn = split_housenumber(tags.get('addr:housenumber'))
     if not street or hn is None or not _inside(lat, lon, box):
         return None
-    return _row(street, hn[0], hn[1], (tags.get('addr:postcode') or '').strip(), lat, lon,
-                '', (tags.get('addr:city') or '').strip())
+    return Row(**_row(sys.intern(street), sys.intern(hn[0]), sys.intern(hn[1]), (tags.get('addr:postcode') or '').strip(),
+                      lat, lon, '', sys.intern(city)))
 
 
-def osm_addresses(pbf, box):
+PLACE_CELL = 0.005      # degrees: the grid osm_place_cells answers in, about 350 by 550 m
+
+
+def osm_place_cells(pbf, box):
+    """{(lon cell, lat cell): {addr:place}} of the numbered addresses with no addr:street: which
+    place names have a house in each PLACE_CELL cell. Nodes and ways only, a way at its first
+    node: near enough to say which roads run through the place."""
+    import osmium
+    out = {}
+    fp = (osmium.FileProcessor(pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations()
+          .with_filter(osmium.filter.KeyFilter('addr:place')))
+    for o in fp:
+        t = o.tags
+        name = (t.get('addr:place') or '').strip()
+        if not name or t.get('addr:street') or not t.get('addr:housenumber'):
+            continue
+        if o.is_node():
+            loc = o.location
+        else:
+            loc = next((n.location for n in o.nodes if n.location.valid()), None)
+        if loc is None or not loc.valid() or not _inside(loc.lat, loc.lon, box):
+            continue
+        out.setdefault((int(loc.lon / PLACE_CELL), int(loc.lat / PLACE_CELL)), set()).add(sys.intern(name))
+    return out
+
+
+def osm_addresses(pbf, box, places=False):
     import osmium
     key = osmium.filter.KeyFilter('addr:housenumber')
     fp = osmium.FileProcessor(pbf).with_areas(key).with_filter(key)
@@ -110,7 +172,7 @@ def osm_addresses(pbf, box):
             lon = sum(p[1] for p in pts) / len(pts)
         else:
             continue
-        row = _osm_row(o.tags, lat, lon, box)
+        row = _osm_row(o.tags, lat, lon, box, places)
         if row:
             yield row
 

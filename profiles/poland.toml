@@ -1,0 +1,61 @@
+# Poland, built on the 2011 European QY7 card (QSD-309-101).
+#
+# Poland lies inside the shipped database box, so no shift. Four tiles of that card cover it.
+# This is the Finland profile with the area, the country code and the base card changed; the
+# street search comes from the addr:* tags of the OSM extract.
+
+name = "poland"
+description = "Poland on the 2011 QY7 European database"
+country = 616            # ISO 3166 numeric; every road record carries it
+format = "x08-02"        # QY7 units
+
+[build]
+mode = "area"
+keep_names = true
+upper_names = true
+turn_restrictions = true
+coarse_graph = true
+sec4 = true
+inter = true
+point = true
+poi_genres = "eu2011"   # petrol stations, shops, banks and the like under this card's own codes
+
+[source]
+osm = "build/poland.osm.pbf"
+
+[areas.dolnoslaskie]
+relations = [224457]
+cells = ["B48R058R"]
+bbox = [14.7, 49.9, 17.9, 51.9]   # lon_min, lat_min, lon_max, lat_max
+
+[areas.poland]
+relations = [49715]
+cells = ["B48R050R", "B48R058R", "B50R050R", "B50R058R"]
+bbox = [14.1, 49.0, 24.2, 54.9]
+
+[grid]
+bbox = { lon_min = 14.1, lon_max = 24.2, lat_min = 49.0, lat_max = 54.9 }
+
+[roads]
+simplify_metres = 2
+skip = []
+l2_classes = "wide"
+l2_simplify_metres = 5
+l2_graph = true
+speed_unit = "km/h"
+# Level 5 at the default 40% of the level-4 km puts 12,963 road shapes in one level-5 parcel,
+# past its 16-bit layer offsets (a unit holds 0xffff dwords). 20% keeps it inside.
+level5_share = 0.25
+
+[addr]
+# OSM carries no gmina number, so each address goes to the gmina and settlement its addr:city
+# names in the card's own area tree (nearest by factory record when several share the name),
+# and by the factory street file otherwise.
+source = "osm"
+town_first = true
+place_streets = true    # addr:place is the street of an address with no addr:street (villages)
+box = [49.0, 54.9, 14.1, 24.2]   # lat_min, lat_max, lon_min, lon_max
+
+[targets]
+default = "v2011"
+v2011 = { label = "2011 QY7 European database", volume = "QSD-309-101" }

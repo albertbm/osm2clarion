@@ -99,7 +99,7 @@ def rows(P, pbf, area, addresses=None):
     cfg = P.raw['addr']
     kind, layout = addr_sources.source(cfg, default='osm')
     if kind == 'osm':
-        found = list(addr_sources.osm_addresses(pbf, tuple(cfg['box'])))
+        found = list(addr_sources.osm_addresses(pbf, tuple(cfg['box']), places=bool(cfg.get('place_streets'))))
     elif layout == 'ryhti':
         if not addresses or not os.path.exists(addresses):
             raise SystemExit('[addr] register "ryhti" needs the CSV ([data] addresses or --addresses): %s' % addresses)
@@ -278,15 +278,23 @@ def by_settlement(P, a, ic, factory, labels, found, fmt):
     fold = settle.folder(fmt)
     tree, _ = settle.area_tree(ic, P.country, fmt.codec)
     recs = settle.factory_records(factory, fmt, tree)
-    S = settle.Settler(tree, recs, addr_sources.osm_municipalities(a.pbf), fold)
+    S = settle.Settler(tree, recs, addr_sources.osm_municipalities(a.pbf), fold,
+                       town_first=bool(P.raw['addr'].get('town_first')))
     names = {k: {i: n for n, i in s.items()} for k, (_, s) in tree.items()}
     kept = []
 
     def places(rows):
         out, home = S.assign(rows)
         kept[:] = [out, home]
-        return [tuple((names[k].get(t, k), tree[k][0] + (t,)) for t in (s,) + more)
-                for (k, s, _, _), more in zip(out, S.extra)]
+        seen = {}        # one tuple per distinct answer: a country has millions of rows, thousands of places
+
+        def one(k, s, more):
+            got = seen.get((k, s, more))
+            if got is None:
+                got = seen[(k, s, more)] = tuple((names[k].get(t, settle.kunta_name(k)), tree[k][0] + (t,))
+                                                 for t in (s,) + more)
+            return got
+        return [one(k, s, tuple(more)) for (k, s, _, _), more in zip(out, S.extra)]
     first = places(found)
     out, home = kept
     places.found = first
@@ -328,6 +336,21 @@ def main():
     def text(s):
         s = fmt.text(s).decode(fmt.codec)
         return s if fmt.colon_names else shape_index.label_text(s)
+    if not municipality:
+        # the shape indexes first: read whole they outweigh a country's addresses, kept they are small
+        places = None
+        if P.raw['addr'].get('place_streets') and addr_sources.source(P.raw['addr'], default='osm')[0] == 'osm':
+            # [addr] place_streets: an address with addr:place and no addr:street is on the
+            # street of its place's name, which is every unlabelled road by its houses
+            places = {c: {shape_index.label_text(text(n.upper())) for n in ns}
+                      for c, ns in addr_sources.osm_place_cells(a.pbf, tuple(P.raw['addr']['box'])).items()}
+            print('place streets: %d place names in %d cells' % (len(set().union(*places.values())) if places else 0, len(places)))
+        reach, links = addr_links.NAME_REACH, addr_links.Links([], named_only=True, places=places,
+                                                             place_cell=addr_sources.PLACE_CELL)
+        for p in a.shapes:
+            for R in json.load(open(p))['records']:
+                links.add(R, named_only=True)
+                del R['shapes']      # the links kept hold their shapes; the rest of a country's is most of its size
     found, outline = rows(P, a.pbf, area, addresses)
     if municipality:
         _, path, settlements, _ = ladder(ic, P.country, municipality, fmt.codec)
@@ -347,10 +370,6 @@ def main():
         at = {id(r): pl for r, pl in zip(found, places.found)}
         # a street is placed whole in its kunta, then listed under its settlements
         ents, odd = group(found, lambda r: (None, at[id(r)][0][1][:-1]), text, names)
-        reach, links = addr_links.NAME_REACH, addr_links.Links([], named_only=True)
-        for p in a.shapes:
-            for R in json.load(open(p))['records']:
-                links.add(R, named_only=True)
     ents, skipped = place(links, ents, reach, join_up=True)
     if not ents:
         raise SystemExit('no address matched a road of the rebuilt tile')
@@ -376,10 +395,14 @@ def main():
         (od / (name + '.ind')).write_bytes(i)
         files = {'REFER001/%s.%s' % (name, x): '%s.%s' % (name, x) for x in ('cmp', 'ind')}
     (od / 'card.json').write_text(json.dumps(dict(files=files, index={'REFER001:' + name: len(out)}), indent=1))
-    (od / 'addr_records.json').write_text(json.dumps(
-        [dict(street=e['name'], town=e['town'], ladder=e['ladder'], posts=e['posts'], addresses=e['n'],
-              **(dict(ranges=[{k: r[k] for k in r if k not in ('points', 'of')} for r in e['ranges']]) if 'ranges' in e
-                 else dict(link=e['link']))) for e in ents], ensure_ascii=False, indent=1))
+    with open(od / 'addr_records.json', 'w') as f:      # row by row: a country's rows do not fit in one string
+        f.write('[')
+        for n, e in enumerate(ents):
+            f.write((',\n' if n else '\n') + json.dumps(
+                dict(street=e['name'], town=e['town'], ladder=e['ladder'], posts=e['posts'], addresses=e['n'],
+                     **(dict(ranges=[{k: r[k] for k in r if k not in ('points', 'of')} for r in e['ranges']])
+                        if 'ranges' in e else dict(link=e['link']))), ensure_ascii=False))
+        f.write('\n]\n')
     (od / 'addr_skipped.json').write_text(json.dumps(skipped + odd + links.cut, ensure_ascii=False, indent=1))
     (od / 'addr_other_language.json').write_text(json.dumps(other, ensure_ascii=False, indent=1))
     ranged = [e for e in ents if 'ranges' in e]

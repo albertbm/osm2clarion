@@ -7,7 +7,11 @@ Four genres of the unit's search list, with the ICODE codes the factory card use
 sub-code, hospital 11 and rest area 30 without one. A way or relation takes its centroid.
 Needs osmium and shapely.
 
-    extract_pois.py iceland-latest.osm.pbf pois.json [--rest-area-name ÁNINGARSTAÐUR] [-v]
+    extract_pois.py iceland-latest.osm.pbf pois.json [--rest-area-name ÁNINGARSTAÐUR] [--genres eu2011] [-v]
+
+--genres eu2011 adds petrol stations (with the brand sub-list), supermarkets, shopping centres,
+pharmacies, banks, cash machines, post offices, police, cinemas, theatres, museums, pubs, and
+railway and bus stations, under the codes of the 2011 European QY7 card.
 
 A facility without a name is dropped, since a POINT record needs one; --rest-area-name
 gives unnamed rest areas that word (plus the road ref when tagged) instead. A node and an
@@ -59,8 +63,46 @@ CHAINS = {
 }
 
 
+# --genres eu2011: more genres, with the codes the 2011 European QY7 card (QSD-309-101) uses in
+# its own POINT files (read from the factory Poland file: the names under each code tell the genre).
+FUEL, FUEL_OTHER = 2, 400
+FUEL_BRANDS = {'BP': 403, 'AUCHAN': 408, 'SHELL': 414, 'CARREFOUR': 417, 'TOTAL': 420, 'TOTALENERGIES': 420,
+               'E.LECLERC': 426, 'E. LECLERC': 426, 'OMV': 432, 'INTERMARCHE': 446, 'INTERMARCHÉ': 446,
+               'LOTOS': 449, 'NESTE': 454, 'ORLEN': 459, 'PKN ORLEN': 459, 'SLOVNAFT': 469, 'STATOIL': 471,
+               'TESCO': 475}
+EU2011_AMENITY = {'bank': 14, 'atm': 34, 'pharmacy': 72, 'post_office': 71, 'police': 12, 'cinema': 47,
+                  'theatre': 9, 'pub': 69, 'bar': 69, 'bus_station': 26}
+EU2011_SHOP = {'supermarket': 35, 'mall': 20}
+EU2011_NAMED_BY_BRAND = {FUEL, 14, 34, 35, 72, 71}     # a chain's outlet with no name= goes by its brand
+
+
+def classify_eu2011(tags):
+    """(category, sub-category) under the wider genre list, or None."""
+    a = tags.get('amenity')
+    if a == 'fuel':
+        b = (tags.get('brand') or tags.get('operator') or tags.get('name') or '').upper().strip()
+        return FUEL, FUEL_BRANDS.get(b) or next((c for n, c in FUEL_BRANDS.items() if b.startswith(n + ' ')), FUEL_OTHER)
+    if a in EU2011_AMENITY:
+        return EU2011_AMENITY[a], NO_SUB
+    if tags.get('shop') in EU2011_SHOP:
+        return EU2011_SHOP[tags['shop']], NO_SUB
+    if tags.get('tourism') == 'museum':
+        return 8, NO_SUB
+    if tags.get('railway') == 'station' and tags.get('station') not in ('subway', 'light_rail'):
+        return 24, NO_SUB
+    return None
+
+
+GENRES = {'eu2011': classify_eu2011}
+_more = None
+
+
 def classify(tags):
     """(category, sub-category) of a tagged object, or None."""
+    return classify_base(tags) or (_more(tags) if _more else None)
+
+
+def classify_base(tags):
     a, t = tags.get('amenity'), tags.get('tourism')
     if a == 'restaurant' or a == 'cafe':
         return RESTAURANT, cuisine_code(tags.get('cuisine'))
@@ -144,6 +186,13 @@ def main(argv):
         i = argv.index('--rest-area-name')
         rest_name = argv[i + 1]
         del argv[i:i + 2]
+    if '--genres' in argv:
+        global _more
+        i = argv.index('--genres')
+        if argv[i + 1] not in GENRES:
+            raise SystemExit('--genres %s: one of %s' % (argv[i + 1], ', '.join(GENRES)))
+        _more = GENRES[argv[i + 1]]
+        del argv[i:i + 2]
     src, dest = argv
     fab = osmium.geom.WKBFactory()
     out, dropped = [], {}
@@ -153,6 +202,8 @@ def main(argv):
         if cs is None:
             return
         name = tags.get('name')
+        if not name and _more and cs[0] in EU2011_NAMED_BY_BRAND:
+            name = tags.get('brand') or tags.get('operator')
         if not name:
             if cs[0] == REST_AREA and rest_name:
                 name = rest_name + (' ' + tags['ref'] if tags.get('ref') else '')
@@ -182,7 +233,9 @@ def main(argv):
             c = g.centroid
             take('w' if a.from_way() else 'r', a.orig_id(), tags, c.x, c.y)
 
-    H().apply_file(src, locations=True)
+    # only objects with a key classify() reads reach Python: a country has 200 million bare nodes
+    keys = osmium.filter.KeyFilter('amenity', 'tourism', 'healthcare', 'highway', 'railway', 'shop')
+    H().apply_file(src, locations=True, filters=[keys])
     out, twins = dedupe(out)
     out.sort(key=lambda p: (p['cat'], p['lat'], p['lon'], p['id']))
     with open(dest, 'w') as f:

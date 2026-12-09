@@ -1521,7 +1521,7 @@ def main():
     report.append(f'junction mark: {len(INSIDE)} links between the carriageways of a divided road')
     if coarse:
         # from every way, before any cell is cut out, so all cells pick the same routes
-        km5, km4 = fa_encode.pick_level5(ways)
+        km5, km4 = fa_encode.pick_level5(ways, *([P.level5_share] if P.level5_share is not None else []))
         report.append(f'level 5: {len(fa_encode.LEVEL5_ROUTES)} routes, {km5:.0f} of {km4:.0f} level-4 km; '
                       f'{len(fa_encode.PIECES)} unnumbered pieces between numbered roads')
     l2 = set(l2) | {fa_encode.UNNUMBERED[h] for h in l2 if h in fa_encode.UNNUMBERED}

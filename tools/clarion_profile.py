@@ -81,6 +81,8 @@ class Profile:
         self.l2_classes = l2_classes(rd.get('l2_classes', 'wide'))
         self.coarse_classes = set(rd.get('coarse_classes', COARSE_CLASSES))
         self.coarse_simplify_metres = float(rd.get('coarse_simplify_metres', 20))
+        l5 = rd.get('level5_share')               # level-5 km as a share of level-4 km; fa_encode's when unset
+        self.level5_share = float(l5) if l5 is not None else None
         self.lift_secondary = bool(rd.get('lift_secondary', False))    # numbered secondary roads on level 4
         self.lift_routes = {str(r) for r in rd.get('lift_routes', [])}  # route numbers on level 4 whatever their class
         self.speed_unit = rd.get('speed_unit', 'km/h')      # what the posted-limit signs read in

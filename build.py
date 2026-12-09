@@ -289,7 +289,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         same_base()
         os.makedirs(point_dir)
         pois = os.path.join(point_dir, 'pois.json')
-        run(tool('extract_pois.py'), need_osm(), pois)
+        run(tool('extract_pois.py'), need_osm(), pois, *(['--genres', B['poi_genres']] if B.get('poi_genres') else []))
         run(tool('addr/build_point.py'), point_dir, '--profile', prof, '--card', base, '--pois', pois,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells])
 
