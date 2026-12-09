@@ -44,6 +44,14 @@ class TestOsmRow(unittest.TestCase):
         r = addr_sources._osm_row({'addr:street': 'X', 'addr:housenumber': '1'}, 62.2, 25.5, BOX)
         self.assertEqual((r['post'], r['town']), (0, ''))
 
+    def test_place_is_the_street_of_an_address_with_none(self):
+        t = {'addr:place': 'Wola', 'addr:housenumber': '7'}
+        self.assertIsNone(addr_sources._osm_row(t, 62.2, 25.5, BOX))
+        r = addr_sources._osm_row(t, 62.2, 25.5, BOX, places=True)
+        self.assertEqual((r['street'], r['town'], r['num']), ('Wola', 'Wola', '7'))
+        r = addr_sources._osm_row(dict(t, **{'addr:street': 'Polna', 'addr:city': 'Lipa'}), 62.2, 25.5, BOX, places=True)
+        self.assertEqual((r['street'], r['town']), ('Polna', 'Lipa'))
+
     def test_skips(self):
         t = {'addr:street': 'X', 'addr:housenumber': '1'}
         self.assertIsNone(addr_sources._osm_row({'addr:housenumber': '1'}, 62.2, 25.5, BOX))

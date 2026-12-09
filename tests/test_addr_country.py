@@ -324,6 +324,26 @@ class Join(unittest.TestCase):
         (e,), _ = build_addr_country.place(addr_links.Links(recs, named_only=True), ents, addr_links.NAME_REACH, join_up=True)
         return sorted((r['la'], r['lo_word'], [(it['first'], it['last']) for it in r['items']]) for r in e['ranges'])
 
+    def test_a_place_with_no_street_names_is_numbered_on_its_unlabelled_roads(self):
+        # WOLA's houses stand by a road with no label; KATU beside it keeps to its own name
+        lat, lon = 62.24, 25.74
+        run = lambda y: [dict(word=55 + 5 * i, link=1, role='end' if i else 'start', lon=lon + 0.002 * i, lat=y) for i in range(2)]
+        rec = dict(code=list(addre_io.parcel_words(lat, lon + 0.001)), unit=22,
+                   shapes=[dict(label='', at=48, links=[dict(id=1, way=7)], points=run(lat)),
+                           dict(label='1=KATU', at=148, links=[dict(id=1, way=8)], points=run(lat + 0.01))])
+        k = 0.005
+        places = {(int((lon + 0.001) / k), int(lat / k)): {'WOLA'}}
+        links = addr_links.Links([rec], named_only=True, places=places, place_cell=k)
+        self.assertEqual(sorted(links.byname), ['KATU', 'WOLA'])
+        self.assertEqual(len(links.items), 2)
+        rows = [dict(street='Wola', num=str(n), letter='', post=1, town='Wola', lat=lat + 0.0001, lon=lon + 0.0002 + 0.0004 * i)
+                for i, n in enumerate((1, 3, 5))]
+        ents, _ = build_addr_country.group(rows, lambda r: (None, (6, 1, 1)), lambda s: s, lambda r: [r['street']])
+        (e,), skipped = build_addr_country.place(links, ents, addr_links.NAME_REACH, join_up=True)
+        self.assertEqual((skipped, [(it['first'], it['last']) for r in e['ranges'] for it in r['items']]), ([], [(1, 5)]))
+        self.assertEqual(addr_links.Links([rec], named_only=True).items.__len__(), 1, 'no place list: labelled roads only')
+        self.assertEqual([r[0] for r in addr_links.named_roads(links, str)], ['KATU'], 'the unlabelled road is no street of its own')
+
     def test_a_second_street_of_the_name_keeps_its_numbers(self):
         west, east = self.two_streets((1, 3, 5, 7), (1, 3, 5, 7))
         self.assertEqual((west[2], east[2]), ([(1, 7)], [(1, 7)]))

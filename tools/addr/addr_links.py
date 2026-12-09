@@ -70,12 +70,28 @@ def run_metres(run):
     return sum(metres((a['lon'], a['lat']), (b['lon'], b['lat'])) for a, b in zip(run, run[1:]))
 
 
+class Point:
+    """One point of a shape as the shape index gives it, read like its dict and a third the size:
+    a country keeps millions."""
+    __slots__ = ('word', 'link', 'role', 'lon', 'lat')
+
+    def __init__(self, p):
+        self.word, self.link, self.role, self.lon, self.lat = p['word'], p['link'], sys.intern(p['role']), p['lon'], p['lat']
+
+    def __getitem__(self, k):
+        return getattr(self, k)
+
+
 class Links:
     """Every link of every level-1 drawn shape, by street name and by 0.01-degree cell.
     named_only keeps only labelled shapes and no cell grid, for a whole country, where only
     a road of the street's own name is ever used."""
 
-    def __init__(self, records, named_only=False):
+    def __init__(self, records, named_only=False, places=None, place_cell=None):
+        # places {(lon cell, lat cell): {name}}: an unlabelled road is listed under the name of
+        # every place with a house in a cell it touches or the next one: the street of a village
+        # whose addresses have a place and no street
+        self.places, self.place_cell = places, place_cell
         self.byname = collections.defaultdict(list)
         self.grid = collections.defaultdict(list)
         self.named = collections.defaultdict(list)
@@ -135,26 +151,41 @@ class Links:
         for S in R['shapes']:
             pts = S['points']
             nm = shape_index.label_name(S['label']).upper().strip() if S['label'] else ''
-            if named_only and not nm:
+            if named_only and not nm and not self.places:
                 continue
+            if named_only and pts and not isinstance(pts[0], Point):
+                pts = S['points'] = [Point(P) for P in pts]
             for L in S['links']:
                 js = [j for j, P in enumerate(pts) if P['link'] == L['id']]
                 j0 = js[0] if pts[js[0]]['role'] == 'start' else js[0] - 1
                 item = (R, S, L, pts[j0:js[-1] + 1])
+                names = [nm] if nm else self._place_names(item[3])
+                if named_only and not names:
+                    continue
                 self.items.append(item)
                 self._whole = None
-                if nm:
-                    self.byname[nm].append(item)
+                for name in names:
+                    self.byname[name].append(item)
                     cells = set()
                     for a, b in zip(item[3], item[3][1:]):    # every cell a segment's box touches
                         for cx in range(int(min(a['lon'], b['lon']) / CELL[0]), int(max(a['lon'], b['lon']) / CELL[0]) + 1):
                             for cy in range(int(min(a['lat'], b['lat']) / CELL[1]), int(max(a['lat'], b['lat']) / CELL[1]) + 1):
                                 cells.add((cx, cy))
                     for c in sorted(cells):
-                        self.named[(nm, c)].append(item)
+                        self.named[(name, c)].append(item)
                 if not named_only:
                     for P in item[3]:
                         self.grid[(int(P['lon'] * 100), int(P['lat'] * 100))].append(item)
+
+    def _place_names(self, run):
+        if not self.places:
+            return ()
+        k, out = self.place_cell, set()
+        for a, b in zip(run, run[1:]):
+            for cx in range(int(min(a['lon'], b['lon']) / k) - 1, int(max(a['lon'], b['lon']) / k) + 2):
+                for cy in range(int(min(a['lat'], b['lat']) / k) - 1, int(max(a['lat'], b['lat']) / k) + 2):
+                    out.update(self.places.get((cx, cy), ()))
+        return sorted(out)
 
     def named_near(self, name, lons, lats, reach):
         """The links of a name with a segment in a cell within `reach` metres of the points' box,
@@ -651,7 +682,7 @@ def named_roads(links, text):
     out, seen = [], set()
     for it in links.items:
         S = it[1]
-        if not S['label'].startswith('1='):
+        if not (S['label'] or '').startswith('1='):
             continue        # a road number alone
         ch = links.whole(it)
         if id(ch) in seen or id(ch) in links.used or not ch['ok']:

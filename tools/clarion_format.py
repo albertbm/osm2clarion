@@ -47,6 +47,12 @@ import zlib
 FORMAT_OFF = 0xa0
 
 
+# Letters with a stroke or a ligature have no accent to drop (NFKD leaves them whole): without
+# this a Latin-1 card spelled GENERAŁA as GENERA?A.
+PLAIN = {'Ł': 'L', 'ł': 'l', 'Đ': 'D', 'đ': 'd', 'Ħ': 'H', 'ħ': 'h', 'ı': 'i', 'Œ': 'OE', 'œ': 'oe', 'Ŧ': 'T', 'ŧ': 't',
+         'ẞ': 'SS', 'Ŋ': 'N', 'ŋ': 'n', 'ĸ': 'k', 'Ŀ': 'L', 'ŀ': 'l'}
+
+
 class Format:
     def __init__(self, name, unit, ident, consts, zero, table_fill, sect_slots, levels, zmagic, wbits, pad, x_base,
                  codec, shape_w19, ends_by_link, shape_w3=0x0004, shape_w5=0x8004, twoway=0x1000,
@@ -104,7 +110,7 @@ class Format:
             return s.encode(self.codec)
         except UnicodeEncodeError:
             import unicodedata
-            return ''.join(c if ord(c) < 256 else unicodedata.normalize('NFKD', c)[0] for c in s).encode(self.codec, 'replace')
+            return ''.join(c if ord(c) < 256 else PLAIN.get(c) or unicodedata.normalize('NFKD', c)[0] for c in s).encode(self.codec, 'replace')
 
     def is_zlib(self, raw):
         return raw[:2] == self.zmagic

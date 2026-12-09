@@ -40,9 +40,19 @@ import clarion_bg  # noqa: E402
 import icode_io  # noqa: E402
 
 MERGED_REACH = 0.1     # degrees of latitude, about 11 km, from a merged kunta's record to an address
-KUNTA_PATHS = ('a: municipality number', 'a: merged kunta by position', 'a: kunta by position only')
+KUNTA_TOWN = 'a: kunta by town name'
+PATH_TOWN = 't: settlement named like the town'
+KUNTA_PATHS = ('a: municipality number', 'a: merged kunta by position', 'a: kunta by position only', KUNTA_TOWN)
 PATHS = ('b: one factory settlement', 'c: nearest same-name record', 'd: nearest factory record',
-         'd: no factory record, marker')
+         'd: no factory record, marker', PATH_TOWN)
+
+
+KUNTA_SEP = '\x1f'      # between a repeated kunta name and its ladder in an area_tree key
+
+
+def kunta_name(key):
+    """The row's own name of an area_tree key."""
+    return key.split(KUNTA_SEP)[0]
 
 
 def area_tree(ic, iso, codec):
@@ -60,7 +70,9 @@ def area_tree(ic, iso, codec):
                 continue
             name = r.name.decode(codec)
             if name in out:
-                raise SystemExit('two kunta rows named %s in country %d' % (name, iso))
+                # Poland has 94 gmina names twice or more (OSIEK four times): the later rows
+                # carry their ladder in the key; kunta_name() gives the row's own name back
+                name = '%s%s%s' % (name, KUNTA_SEP, '.'.join(map(str, path + [r.idx])))
             out[name] = (tuple(path + [r.idx]), {c.name.decode(codec): c.idx for c in icode_io.children(ic, base, r)})
     walk(icode_io.read_list(ic, base)[ordinal], [ordinal])
     return out, labels
@@ -137,11 +149,23 @@ def best(counter):
 
 
 class Settler:
-    def __init__(self, tree, records, municipalities, fold):
-        """tree from area_tree, records from factory_records, municipalities {number: [names]}."""
+    def __init__(self, tree, records, municipalities, fold, town_first=False):
+        """tree from area_tree, records from factory_records, municipalities {number: [names]}.
+
+        town_first is for rows with no municipality number but a town (OSM addr:city): the
+        kunta is the nearest of those named like the town or holding a settlement of that
+        name, and the settlement the one of that name, before the street rules b to d."""
         self.tree, self.fold = tree, fold
+        self.town_first = town_first
+        self.by_town = collections.defaultdict(set)     # folded town: kunta keys
+        self.town_idx = {}                              # (kunta, folded town): settlement index
+        for k, (_, sett) in tree.items():
+            self.by_town[fold(kunta_name(k))].add(k)
+            for name, idx in sett.items():
+                self.by_town[fold(name)].add(k)
+                self.town_idx.setdefault((k, fold(name)), idx)
         self.none = {k: len(s) for k, (_, s) in tree.items()}
-        bykey = {fold(k): k for k in tree}
+        bykey = {fold(k): k for k in tree if KUNTA_SEP not in k}
         self.kunta_of = {}
         for num, names in municipalities.items():
             hit = {bykey[fold(n)] for n in names if n and fold(n) in bykey}
@@ -204,6 +228,10 @@ class Settler:
             else:
                 everyone = everyone or Centres([(la, lo, k) for k, v in self.located.items() for la, lo, _ in v])
                 cen, tag = everyone, KUNTA_PATHS[2]
+                if self.town_first:
+                    idx = self._by_town(rows, idx, lat, lon, kunta, khow)
+                    if not len(idx):
+                        continue
             for i, k in zip(idx, cen.nearest(lat[idx], lon[idx])):
                 kunta[i] = k
                 if k != self.kunta_of.get(c):
@@ -211,6 +239,11 @@ class Settler:
         settle = [None] * n
         self.extra = [()] * n       # per row, the other settlements that list its links
         groups = collections.defaultdict(list)
+        towned = {}
+        for i, r in enumerate(rows):
+            t = self.town_idx.get((kunta[i], self.fold(r.get('town')))) if self.town_first and r.get('town') else None
+            if t is not None:
+                towned[i] = t
         for i, r in enumerate(rows):
             st = self.streets[kunta[i]]
             name = next((f for f in (self.fold(r['street']), self.fold(r.get('street_swe'))) if f and f in st), None)
@@ -232,10 +265,37 @@ class Settler:
                 else:
                     (got, spots), tag = self._same_name(recs, lat[idx], lon[idx]), PATHS[1]
             for i, s, at in zip(idx, got, spots):
+                if i in towned and towned[i] != s:
+                    settle[i], how[i] = towned[i], PATH_TOWN       # extra stays (): no factory position chose it
+                    continue
                 settle[i] = s
                 how[i] = tag
                 self.extra[i] = self._others(k, s, name, at)
         return list(zip(kunta, settle, khow, how)), home
+
+    def _by_town(self, rows, idx, lat, lon, kunta, khow):
+        """Give the rows whose town names a kunta or a settlement their kunta: the only one of
+        that name, or the nearest of them by factory record. Returns the rows left over."""
+        groups, rest = collections.defaultdict(list), []
+        for i in idx:
+            cand = self.by_town.get(self.fold(rows[i].get('town'))) if rows[i].get('town') else None
+            if cand:
+                groups[tuple(sorted(cand))].append(i)
+            else:
+                rest.append(i)
+        for cand, ii in groups.items():
+            ii = np.array(ii)
+            located = [(la, lo, k) for k in cand for la, lo, _ in self.located.get(k, ())]
+            if len(cand) == 1 or not located:
+                got = [cand[0]] * len(ii) if len(cand) == 1 else None
+            else:
+                got = Centres(located).nearest(lat[ii], lon[ii])
+            if got is None:
+                rest.extend(ii.tolist())
+                continue
+            for i, k in zip(ii, got):
+                kunta[i], khow[i] = k, KUNTA_TOWN
+        return np.array(sorted(rest), dtype=int)
 
     def _others(self, k, s, name, spots):
         """The settlements besides s that list at least half of the links s holds at these
