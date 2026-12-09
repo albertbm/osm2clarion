@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""One country's charging stations (REFER002/POINT<nnn>.DAT, X08-02) from OSM.
+
+The unit lists charging stations from REFER002, a layer apart from the POI search: one
+POINT file per country that has any, and COORD001.DAT with a bounding box per file. A
+country the card has no file for (Poland on the 2011 card) gets both: the file, with its
+frames laid out as ev_point reads the factory's, and its entry in COORD001.
+
+A station keeps its own position. Its references are the nearest link in its level-1
+parcel or the eight around it, as a settlement's are in build_point; one with no road
+there is left out. Its ladder is that of the nearest record in the card's POI file of the
+country. The header, the nearby table's head and the definition region are those of the
+card's first REFER002 POINT file.
+
+    build_ev.py OUTDIR --profile NAME --card CARD.img --stations STATIONS.json --tiles TILE.DAT ...
+
+Writes POINT<ordinal + 1>.DAT, COORD001.DAT and card.json naming what goes on the card.
+"""
+import argparse
+import collections
+import json
+import struct
+import sys
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(TOOLS / 'addr'))
+import addre_io  # noqa: E402
+import clarion_profile  # noqa: E402
+import ev_point  # noqa: E402
+import fatread  # noqa: E402
+import icode_io  # noqa: E402
+import point_v5  # noqa: E402
+import poi_point  # noqa: E402
+from build_inter import card_file  # noqa: E402
+from build_point import Ladders, link_refs  # noqa: E402
+
+NAME_MAX, STREET_MAX = 46, 40
+# Plug codes as the unit names them (leaf-hu-emulator, Charging Station Info): 0x0601 Quick
+# charge, 0x8697-0x8699 Domestic connector, 0x86ff 3-pin blue industrial connector. A
+# station with a quick plug has detailed code 0x205, with both kinds 0x215, and draws the
+# quick-charger icon.
+PLUG_NORMAL, PLUG_QUICK = 0x8698, 0x0601
+FEE = {False: 1, True: 2, None: 3}      # Charge-free, Charged, not said
+COORD_AT, COORD_HEAD, COORD_ENTRY = 0x1000, 10, 14
+
+
+def extended(quick, normal, fee, always):
+    """The extended string: 'class fee;' per plug class (1 quick, 3 normal), then six marks.
+    The unit shows the fee per class and, for &1, Open 24 hours: Yes; &3 shows nothing. No
+    factory string has a value after one of the other five marks."""
+    groups = ['1 %d;' % FEE[fee]] * bool(quick) + ['3 %d;' % FEE[fee]] * bool(normal)
+    return (''.join(groups) + '@;*;&%d;!;%%;?' % (1 if always else 3)).encode('ascii')
+
+
+def latin(s, limit):
+    """Upper-case Latin-1 as the factory stores names, cut at a word where it is too long."""
+    t = point_v5.facility_text(' '.join(s.upper().split()))
+    if t is None:
+        return None
+    t = t.replace(b'@', b' ')
+    if len(t) > limit:
+        t = t[:limit + 1].rsplit(b' ', 1)[0][:limit]
+    return t.strip()
+
+
+def phone_text(s):
+    """+48 22 123 45 67 as the factory writes one: +(48)-221234567; None when it is no number."""
+    digits = ''.join(c for c in s if c.isdigit())
+    if not s.strip().startswith('+') or not 9 <= len(digits) <= 13:
+        return None
+    return ('+(%s)-%s' % (digits[:2], digits[2:])).encode('ascii')
+
+
+def plug_words(quick, normal):
+    groups = [(PLUG_QUICK, quick)] * bool(quick) + [(PLUG_NORMAL, normal)] * bool(normal)
+    return struct.pack('>H', len(groups)) + b''.join(struct.pack('>HH', code, n) for code, n in groups)
+
+
+def build(template, ladder, stations, tile_recs, area):
+    """An ev_point.Stations-shaped object with the new content, the stats and the skipped."""
+    st, skipped, recs = collections.Counter(), [], []
+    for s in stations:
+        la, lo, y, x = addre_io.parcel_point(s['lat'], s['lon'])
+        got = link_refs(tile_recs, la, lo, x, y, s['lat'], around=True)
+        if got is None:
+            skipped.append(dict(id=s['id'], name=s['name'], why='no road in or around its parcel'))
+            st['stations without a road'] += 1
+            continue
+        refs, _fx, _fy, (gla, glo) = got
+        name = latin(s['name'], NAME_MAX)
+        street = latin(s.get('street', ''), STREET_MAX)
+        if name is None:
+            name = b''
+            st['names outside Latin-1 left empty'] += 1
+        house = (s.get('housenumber') or '').upper()
+        address = b''
+        if street:
+            address = (house.encode('ascii') if house.isascii() and len(house) <= 8 else b'') + b'@' + street
+        quick, normal = s['quick'], s['normal']
+        detail = 0x215 if quick and normal else 0x205 if quick else 0x211
+        post = (s.get('postcode') or '').encode('ascii', 'ignore')[:8]
+        phone = phone_text(s.get('phone') or '') or b''
+        info = ev_point.info_record(postcode=post, phone=phone, installed=name, plug=plug_words(quick, normal),
+                                    extended=extended(quick, normal, s.get('fee'), s.get('always')))
+        recs.append((dict(name=name, levels=ladder(s['lat'], s['lon']), detail=detail, lat=la, lon=lo, xw=0x800 | x,
+                          y=y, glat=gla, glon=glo, refs=refs, address=address), info))
+        st['stations'] += 1
+        st['with quick charging'] += bool(quick)
+        st['named'] += bool(name)
+    recs.sort(key=lambda t: (t[0]['levels'], t[0]['name'], t[0]['lat'], t[0]['lon'], t[0]['xw'], t[0]['y']))
+    out = type('Content', (), {})()
+    out.prefix, out.near_head, out.df, out.area = template.prefix, template.near_head, template.df, area
+    out.names = [ev_point.station_record(info=i, **f) for i, (f, _info) in enumerate(recs)]
+    out.infos = [info for _f, info in recs]
+    out.rows = [ev_point.row(f['levels'], i, f['detail']) for i, (f, _info) in enumerate(recs)]
+    out.near = [(i, f['lat'], f['lon'], f['xw'], f['y'], f['detail']) for i, (f, _info) in enumerate(recs)]
+    return out, st, skipped
+
+
+def coord_areas(d):
+    """[(area, (la0, lo0, la1, lo1))] of a REFER002 COORD001.DAT."""
+    _z, words, n, ew, _z2 = struct.unpack_from('>5H', d, COORD_AT)
+    assert ew * 2 == COORD_ENTRY and words * 2 == COORD_HEAD + COORD_ENTRY * n + 8, (words, n, ew)
+    out = []
+    for i in range(n):
+        o = COORD_AT + COORD_HEAD + COORD_ENTRY * i
+        mask = int.from_bytes(d[o:o + 6], 'big')
+        assert bin(mask).count('1') == 1, hex(mask)
+        out.append((48 - mask.bit_length(), struct.unpack_from('>4H', d, o + 6)))
+    return out
+
+
+def coord_with(d, area, box):
+    """COORD001.DAT with the area's entry set: one bit per area, counted from the top of
+    six bytes, and the corners of its box as parcel codes; the entries are in area order."""
+    areas = dict(coord_areas(d))
+    areas[area] = box
+    body = b''.join((1 << 47 - a).to_bytes(6, 'big') + struct.pack('>4H', *areas[a]) for a in sorted(areas))
+    words = (COORD_HEAD + len(body) + 8) // 2
+    blob = struct.pack('>5H', 0, words, len(areas), COORD_ENTRY // 2, 0) + body + struct.pack('>HHI', 0, words, 0)
+    assert len(blob) <= addre_io.ALIGN, 'the area table outgrows its block'
+    out = bytearray(d)
+    out[COORD_AT:COORD_AT + addre_io.ALIGN] = blob + b'\0' * (addre_io.ALIGN - len(blob))
+    return bytes(out)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('outdir')
+    ap.add_argument('--profile', required=True)
+    ap.add_argument('--card', required=True, help='the base card image')
+    ap.add_argument('--stations', required=True, help="extract_ev.py's output")
+    ap.add_argument('--tiles', nargs='+', required=True)
+    a = ap.parse_args()
+    P = clarion_profile.load(a.profile)
+    if not P.fmt.refer_v5:
+        raise SystemExit('profile %s is format %s; this writes X08-02 files only' % (P.name, P.fmt.name))
+    with fatread.Fat32(a.card) as fs:
+        ic, _ = card_file(fs, '/REFER001/ICODE001.DAT')
+        ordinal = icode_io.iso_ordinal(ic, P.country)
+        name = 'POINT%03d.DAT' % (ordinal + 1)
+        poi, _ = card_file(fs, '/REFER001/' + name)
+        coord, _ = card_file(fs, '/REFER002/COORD001.DAT')
+        have = sorted(p for p, sz, _c, _ in fs.walk() if sz is not None and p.startswith('/REFER002/POINT'))
+        if not have:
+            raise SystemExit('the card has no REFER002 POINT file to take the frame layout from')
+        template, _ = card_file(fs, have[0])
+    fields = [point_v5.parse_name_record(r) for r in point_v5.Point(poi).names]
+    stations = json.load(open(a.stations))
+    tile_recs = poi_point.road_tile_records(a.tiles)
+    new, st, skipped = build(ev_point.Stations(template), Ladders(fields), stations, tile_recs, ordinal)
+    if not new.names:
+        raise SystemExit('no station lands on a road of these tiles')
+    out = ev_point.assemble(new, P.fmt.deflate)
+    back = ev_point.Stations(out)
+    assert (back.area, back.rows, back.names, back.infos, sorted(back.near)) == \
+        (ordinal, new.rows, new.names, new.infos, sorted(new.near))
+    box = [f(v) for f, v in zip((min, min, max, max), zip(*[(x['lat'], x['lon'], x['lat'], x['lon']) for x in fields]
+                                                           + [(n[1], n[2], n[1], n[2]) for n in new.near]))]
+    coord_new = coord_with(coord, ordinal, box)
+
+    od = Path(a.outdir)
+    od.mkdir(parents=True, exist_ok=True)
+    (od / name).write_bytes(out)
+    (od / 'COORD001.DAT').write_bytes(coord_new)
+    (od / 'card.json').write_text(json.dumps(dict(
+        files={'REFER002/' + name: name, 'REFER002/COORD001.DAT': 'COORD001.DAT'},
+        index={'REFER002:' + name: len(out), 'REFER002:COORD001.DAT': len(coord_new)}), indent=1))
+    (od / 'ev_skipped.json').write_text(json.dumps(skipped, ensure_ascii=False, indent=1))
+    print('%s: area %d; %s' % (name, ordinal, ', '.join('%s %d' % kv for kv in sorted(st.items()))))
+    print('%s %d B, %d records; COORD001.DAT lists %d areas, box %s'
+          % (name, len(out), len(new.names), len(coord_areas(coord_new)), ' '.join('%04x' % v for v in box)))
+
+
+if __name__ == '__main__':
+    main()
