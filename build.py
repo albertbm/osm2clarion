@@ -47,8 +47,8 @@ import cardcopy
 import clarion_profile
 
 GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'consent', 'check']
-AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'addr', 'inter', 'point', 'master', 'card',
-              'check']
+AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'addr', 'inter', 'point', 'ev', 'master',
+              'card', 'check']
 
 
 def run(*args, env=None):
@@ -175,7 +175,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     mmain = j('MMAIN001.DAT')
     shapes = {c: j(c + '.shapes.json') for c in cells}
     signs = {c: j(c + '.signs.json') for c in cells}
-    addr_dir, inter_dir, point_dir = j('addr'), j('inter'), j('point')
+    addr_dir, inter_dir, point_dir, ev_dir = j('addr'), j('inter'), j('point'), j('ev')
     addr_area = addr_area or area
     if addr_area not in areas:
         raise SystemExit('--addr-area %s: the profile has no such area' % addr_area)
@@ -293,11 +293,25 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         run(tool('addr/build_point.py'), point_dir, '--profile', prof, '--card', base, '--pois', pois,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells])
 
+    def ev():
+        """Charging stations (REFER002) of the country, where the profile sets [build] ev."""
+        if os.path.isdir(ev_dir):
+            shutil.rmtree(ev_dir)
+        if not B.get('ev'):
+            print('the profile sets no [build] ev; the card keeps its charging stations')
+            return
+        same_base()
+        os.makedirs(ev_dir)
+        stations = os.path.join(ev_dir, 'stations.json')
+        run(tool('extract_ev.py'), need_osm(), stations, *(['--plugs', B['ev_plugs']] if B.get('ev_plugs') else []))
+        run(tool('addr/build_ev.py'), ev_dir, '--profile', prof, '--card', base, '--stations', stations,
+            '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells])
+
     def addr_card():
         """What the addr, inter and point steps left for the card: {card path: file} and {DIR:NAME: plain size}."""
         files, index = {}, {}
         for d, wanted, step in ((addr_dir, has_addr, 'addr'), (inter_dir, B.get('inter'), 'inter'),
-                                (point_dir, B.get('point'), 'point')):
+                                (point_dir, B.get('point'), 'point'), (ev_dir, B.get('ev'), 'ev')):
             try:
                 with open(os.path.join(d, 'card.json')) as f:
                     m = json.load(f)
@@ -368,6 +382,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         run(tool('card_check.py'), '--tiles', *ours, '--lev', lev_out, '--roads', roads)
         run(tool('drive_check.py'), '--tiles', *ours, '--lev', lev_out)
         for name in sorted(addr_card()[1]):
+            if not name.startswith('REFER001:'):
+                continue
             fn = name.split(':')[1]
             if fn.startswith('ADDRE'):
                 # every street record of the rewritten file lands on a point of its own road
@@ -390,7 +406,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         print('checked; card renamed to', out)
 
     return [('factory', factory), ('osm', osm_step), ('strip', strip), ('roads', roads_step),
-            ('coarse', coarse), ('sec4', sec4), ('addr', addr), ('inter', inter), ('point', point),
+            ('coarse', coarse), ('sec4', sec4), ('addr', addr), ('inter', inter), ('point', point), ('ev', ev),
             ('master', master), ('card', card_step), ('check', check)]
 
 
