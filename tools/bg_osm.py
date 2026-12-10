@@ -37,7 +37,8 @@ and 6. Names are only added: lakes, waterways, national parks, parks, places and
 airports, golf courses, shopping centres, stadiums, castles, theme parks, universities, town
 halls, museums, cemeteries. A tile whose roads step ran without --keep-names holds none of
 the card's own place and site labels; there the card's icons of those kinds go too, and each
-name comes with its icon. With --keep-names both stay and OSM's are added. WATER_KM: a
+name comes with its icon. With --keep-names both stay and OSM's are added. A name whose
+text would run into one the record has is left out (CHAR_W, RANK). WATER_KM: a
 waterway is named on a coarse level only when the whole of it is long enough.
 
 A parcel wholly inside the boundary gets OSM's shapes of a class in place of the card's. A parcel the boundary crosses keeps the card's shapes outside
@@ -143,6 +144,26 @@ LABELS = [
     (('p_cemetery',), 0x95, 0x100, 0x4800, (1,), None, None, 0x2c00),
 ]
 ICON_LAYER = 25
+# A label is left out where its text would run into one the record already has: the unit
+# draws every label it is given. A character is taken as CHAR_W x CHAR_H parcel units around
+# the label's point (measured at the middle scale of a level on the 2011 QY7 screen; the
+# levels scale alike), and the kinds are tried in this order, places first. The labels given
+# to the parcels around count too (Areas.placed), so a name is not written twice across a
+# parcel line.
+CHAR_W, CHAR_H = 80, 130
+BESIDE = 0x2c00             # this offset word: the text starts beside its icon; others are centred on the point
+RANK = ('city', 'village', 'lake', 'river', 'natpark', 'park', 'suburb', 'hamlet', 'p_airport', 'p_castle', 'p_stadium',
+        'p_museum', 'p_university', 'p_mall', 'p_fun', 'p_golf', 'p_townhall', 'p_airfield', 'p_cemetery', 'canal', 'stream')
+
+
+def label_box(x, y, text, off=None):
+    wide = len(text) * CHAR_W
+    x0 = x if off == BESIDE else x - wide / 2
+    return x0, y - CHAR_H / 2, x0 + wide, y + CHAR_H / 2
+
+
+def boxes_meet(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 ICONS = frozenset(r[6] for r in LABELS if r[6] is not None)
 ROAD_LABEL = 0x00ff
 LAKE_LABEL = 0x88
@@ -368,6 +389,7 @@ class Areas:
         from shapely import wkb
         from shapely.prepared import prep
         from shapely.geometry import box
+        self.placed = {}                # (level, parcel column, row) -> boxes of the labels given there, in degrees
         from shapely.strtree import STRtree
         with open(path, 'rb') as f:
             d = pickle.load(f)
@@ -657,11 +679,16 @@ def lake_key(text):
     return text
 
 
-def new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes=()):
+def new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes=(), taken=()):
     """(labels, icons) of the OSM names the record lacks: [(type, flags, x, y, text bytes,
     offset word)] and [(icon class, x, y)]. have: the texts the record carries, lakes:
-    lake_key of its lake labels."""
+    lake_key of its lake labels, taken: label_box of the labels it has."""
     from shapely.ops import linemerge, unary_union
+    boxes = list(taken)
+    key = (level, round(lon0 / w), round(lat0 / h))
+    placed = areas.placed.setdefault(key, [])
+    around = [g for i in (-1, 0, 1) for j in (-1, 0, 1) if (i, j) != (0, 0)
+              for g in areas.placed.get((level, key[1] + i, key[2] + j), ())]
     unit2 = (w / UNITS) * (h / UNITS)
     out, icons, seen = [], [], set(have)
 
@@ -671,14 +698,20 @@ def new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes=()):
             return
         if code == LAKE_LABEL and lake_key(text) in lakes:
             return
-        seen.add(text)
         x = max(0, min(UNITS - 1, round((pt.x - lon0) / w * UNITS)))
         y = max(0, min(UNITS - 1, round((pt.y - lat0) / h * UNITS)))
+        b = label_box(x, y, text, off)
+        geo = (lon0 + b[0] / UNITS * w, lat0 + b[1] / UNITS * h, lon0 + b[2] / UNITS * w, lat0 + b[3] / UNITS * h, text)
+        if any(boxes_meet(b, o) for o in boxes) or any(boxes_meet(geo, o) or (o[4] == text and code != 0x68) for o in around):
+            return
+        boxes.append(b)
+        placed.append(geo)
+        seen.add(text)
         out.append((LABEL_BANDS[level] | bits | code, flags, x, y, text, off))
         if icon is not None:
             icons.append((icon, x, y))
 
-    for kinds, code, bits, flags, levels, floor, icon, off in LABELS:
+    for kinds, code, bits, flags, levels, floor, icon, off in sorted(LABELS, key=lambda r: RANK.index(r[0][0])):
         if level not in levels:
             continue
         by_name = {}
@@ -863,7 +896,8 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st):
             else:
                 have = {e[5].rstrip(b'\0') for e in got[0] if e[0] != ROAD_LABEL}
                 lakes = {lake_key(e[5].rstrip(b'\0')) for e in got[0] if e[0] != ROAD_LABEL and e[0] & 0xff == LAKE_LABEL}
-                labels, icons = new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes)
+                taken = [label_box(e[2], e[3], e[5].rstrip(b'\0'), e[4]) for e in got[0] if e[0] != ROAD_LABEL]
+                labels, icons = new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes, taken)
                 if labels:
                     new_rec['sections'] = dict(rec['sections'], names=add_names(sec, labels))
                     st['names_added'] += len(labels)

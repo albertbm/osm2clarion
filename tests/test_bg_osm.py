@@ -297,6 +297,30 @@ class TestNewLabels(unittest.TestCase):
         self.assertEqual([t for t, _ in self.icons(new)], [0xc00c, 0xc00c, 0xc023, 0xc050])
 
 
+    def test_a_name_that_would_run_into_another_is_left_out(self):
+        from shapely.geometry import Point
+        w, h = bg_osm.PARCEL[1]
+        rect = box(17.0, 51.0, 17.0 + w, 51.0 + h)
+        at = lambda x, y: Point(17.0 + x / 2048 * w, 51.0 + y / 2048 * h)
+        a = self.areas([('hamlet', at(1000, 1000), 'Kolonia'), ('village', at(1100, 1040), 'Wielka Wies'),
+                        ('p_museum', at(1000, 1300), 'Muzeum')])
+        labels, icons = bg_osm.new_labels(a, 1, rect, rect, 17.0, 51.0, w, h, set())
+        self.assertEqual([l[4] for l in labels], [b'WIELKA WIES', b'MUZEUM'])       # the village before the hamlet
+        self.assertEqual(len(icons), 2)
+        a.placed.clear()
+        taken = [bg_osm.label_box(1000, 1290, b'STARY NAPIS')]
+        self.assertEqual([l[4] for l in bg_osm.new_labels(a, 1, rect, rect, 17.0, 51.0, w, h, set(), (), taken)[0]], [b'WIELKA WIES'])
+
+    def test_a_name_is_not_written_again_in_the_next_parcel(self):
+        from shapely.geometry import Point
+        w, h = bg_osm.PARCEL[1]
+        a = self.areas([('p_museum', Point(17.0 + 0.9 * w, 51.0 + 0.5 * h), 'Muzeum'), ('p_museum', Point(17.0 + 1.1 * w, 51.0 + 0.5 * h), 'Muzeum'),
+                        ('p_castle', Point(17.0 + 1.05 * w, 51.0 + 0.5 * h), 'Zamek')])
+        left, right = box(17.0, 51.0, 17.0 + w, 51.0 + h), box(17.0 + w, 51.0, 17.0 + 2 * w, 51.0 + h)
+        self.assertEqual([l[4] for l in bg_osm.new_labels(a, 1, left, left, 17.0, 51.0, w, h, set())[0]], [b'MUZEUM'])
+        # the museum's text runs over the line onto the castle's place, and its name is taken
+        self.assertEqual(bg_osm.new_labels(a, 1, right, right, 17.0 + w, 51.0, w, h, set())[0], [])
+
     def test_a_section_of_a_sub_table_alone_takes_names(self):
         sub = bytes(range(8))
         sec = struct.pack('>HH', 0xffff, 0) + b'\xff\xff\0\0' + struct.pack('>HH', 6, 2) + b'\xff\xff\0\0' * 3 + sub
