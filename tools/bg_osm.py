@@ -18,6 +18,7 @@ boundary only, on levels 1 and 2 (the tiles) and 3 and 4 (LEV3456R.DAT):
     water   9      line      011    canal                      1-3
     rail    10     line      001    railway (no sidings)       1-2
     sites   4      polygon   026    airport grounds            1-4
+    sites   4      polygon   02a    runway                     1-2
     sites   5      polygon   025    cemetery                   1-2
     sites   5      polygon   01e    golf course                1-2
     sites   5      polygon   020    shopping centre, retail    1-2
@@ -25,17 +26,26 @@ boundary only, on levels 1 and 2 (the tiles) and 3 and 4 (LEV3456R.DAT):
     sites   5      polygon   022    industrial land            1-2
     sites   5      polygon   073    university                 1-2
     sites   5      polygon   074    hospital                   1-2
-    names   -      label     -      lakes, rivers, canals, parks, places the record lacks   1-3
+    borders 11     line      008    region border (admin_level 4)        1-4
+    borders 11     line      009    county border (admin_level 6)        1-4
+    borders 11     line      00a    municipality border (admin_level 8)  1-2
+    names   -      label     -      the names the record lacks (LABELS)   1-3
+    names   25     point     -      the icon that goes with a name        1-2
 
-Everything else stays the card's: other classes of those layers, borders, runways, its own
-labels and icons, level 5 and 6. Names are only added (WATER_KM: a waterway is named on a
-coarse level only when the whole of it is long enough). A parcel wholly inside the boundary gets OSM's shapes of a
-class in place of the card's. A parcel the boundary crosses keeps the card's shapes outside
+Everything else stays the card's: other classes of those layers, the country border, level 5
+and 6. Names are only added: lakes, waterways, national parks, parks, places and suburbs,
+airports, golf courses, shopping centres, stadiums, castles, theme parks, universities, town
+halls, museums, cemeteries. A tile whose roads step ran without --keep-names holds none of
+the card's own place and site labels; there the card's icons of those kinds go too, and each
+name comes with its icon. With --keep-names both stay and OSM's are added. WATER_KM: a
+waterway is named on a coarse level only when the whole of it is long enough.
+
+A parcel wholly inside the boundary gets OSM's shapes of a class in place of the card's. A parcel the boundary crosses keeps the card's shapes outside
 the boundary, cut at it, and gets OSM's inside. A record that does not rebuild byte for byte
 is left as it is.
 
-    bg_osm.py extract PBF OUT.pickle --relation ID[,ID]
-    bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,names] FILE_IN FILE_OUT ...
+    bg_osm.py extract PBF OUT.pickle --relation ID[,ID] [--admin 4,6,8]
+    bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,borders,names] FILE_IN FILE_OUT ...
 
 FILE is a map tile or LEV3456R.DAT. Meadows and grass are left out: the card draws none and
 in farmland they would paint whole parcels green. Needs osmium and shapely.
@@ -61,6 +71,7 @@ SPECS = [
     ('water', 9, LINE, 0x11, ('canal',), (1, 2, 3)),
     ('rail', 10, LINE, 0x01, ('rail',), (1, 2)),
     ('sites', 4, POLY, 0x26, ('airport',), (1, 2, 3, 4)),
+    ('sites', 4, POLY, 0x2a, ('runway',), (1, 2)),
     ('sites', 5, POLY, 0x25, ('cemetery',), (1, 2)),
     ('sites', 5, POLY, 0x1e, ('golf',), (1, 2)),
     ('sites', 5, POLY, 0x20, ('retail',), (1, 2)),
@@ -68,8 +79,14 @@ SPECS = [
     ('sites', 5, POLY, 0x22, ('industrial',), (1, 2)),
     ('sites', 5, POLY, 0x73, ('university',), (1, 2)),
     ('sites', 5, POLY, 0x74, ('hospital',), (1, 2)),
+    ('borders', 11, LINE, 0x08, ('adm4',), (1, 2, 3, 4)),
+    ('borders', 11, LINE, 0x09, ('adm6',), (1, 2, 3, 4)),
+    ('borders', 11, LINE, 0x0a, ('adm8',), (1, 2)),
 ]
-THEMES = ('green', 'water', 'built', 'rail', 'sites', 'names')
+THEMES = ('green', 'water', 'built', 'rail', 'sites', 'borders', 'names')
+ADMIN = ('4', '6', '8')                             # admin_level of region, county and municipality borders (extract --admin)
+ADMIN_KINDS = ('adm4', 'adm6', 'adm8')
+RUNWAY_M = 45                                       # a runway's width where OSM gives none
 LINE_LEVELS = {'stream': (1, 2)}
 PREFIX = {1: 0xc100, 2: 0x5000, 3: 0xa000, 4: 0x8000}   # a shape type's high byte, read off the 2011 card
 PARCEL = {1: (1 / 32, 1 / 48), 2: (1 / 8, 1 / 12), 3: (1 / 2, 1 / 3), 4: (2, 4 / 3)}   # degrees of lon, lat
@@ -78,7 +95,7 @@ UNITS = 2048
 # (level 1), 70-200 (level 2), about 300 (levels 3, 4) for wood and built-up land, and a
 # quarter of that for lakes; OSM is cut into far more pieces, so the floors sit above it.
 MIN_AREA = {1: 1500, 2: 600, 3: 500, 4: 400}
-AREA_FACTOR = {'built': 0.7, 'lake': 0.25, 'riverarea': 0.25, 'canalarea': 0.25, 'airport': 0.5, 'cemetery': 0.5,
+AREA_FACTOR = {'runway': 0.05, 'built': 0.7, 'lake': 0.25, 'riverarea': 0.25, 'canalarea': 0.25, 'airport': 0.5, 'cemetery': 0.5,
                'golf': 0.5, 'retail': 0.5, 'sports': 0.5, 'industrial': 0.7, 'university': 0.5, 'hospital': 0.5}
 # OSM maps a town block by block and a wood stand by stand; the card draws one shape. Before
 # the area floor is applied the pieces are closed over gaps of twice this many parcel units
@@ -92,21 +109,41 @@ MAX_PLAIN = 150000                     # a record larger than this is thinned ou
 BG_W2 = (0x19, 0xfa)
 
 # Names (theme 'names'): (OSM kinds, label code, type bits, flags, levels, smallest size in
-# parcel units: an area for polygons, a length for lines, None for points). A name is added
+# parcel units: an area for polygons, a length for lines, None for points; the class of the
+# icon point drawn with it in layer 25, or None; the text offset word of a point label).
+# Label code and icon class go in pairs on the 2011 card (0x68 with 0x0c, 0xce with 0x76,
+# 0xcb with 0x6e ...). A record that carries no label of the card's own (a tile whose roads
+# step dropped them: no --keep-names) also loses the card's icons of these classes, so that
+# every icon left has its name; otherwise icons are only added. A name is added
 # only where the parcel's record does not carry it already, and after every entry the record
 # has: the road labels are found by their offset in the section, which must not move.
 LABEL_BANDS = {1: 0xc000, 2: 0x5000, 3: 0xa000, 4: 0x8000}     # both scale bands of a level, as the card's entries
 LABEL_OFFSET = 0x0c00                                          # the text offset word of most of the card's point labels
 LABELS = [
-    (('lake',), 0x88, 0x100, 0x2800, (1, 2, 3), 6000),
-    (('river',), 0x82, 0x100, 0x2800, (1, 2, 3), 900),
-    (('stream',), 0x82, 0x100, 0x2800, (1, 2), 900),
-    (('canal',), 0x85, 0x100, 0x2800, (1, 2), 900),
-    (('park',), 0xce, 0, 0x4800, (1, 2), 5000),
-    (('city', 'town'), 0x68, 0, 0x4800, (1, 2, 3), None),
-    (('village',), 0x68, 0, 0x4800, (1, 2), None),
-    (('hamlet',), 0x68, 0, 0x4800, (1,), None),
+    (('lake',), 0x88, 0x100, 0x2800, (1, 2, 3), 6000, None, None),
+    (('river',), 0x82, 0x100, 0x2800, (1, 2, 3), 900, None, None),
+    (('stream',), 0x82, 0x100, 0x2800, (1, 2), 900, None, None),
+    (('canal',), 0x85, 0x100, 0x2800, (1, 2), 900, None, None),
+    (('natpark',), 0x8d, 0x100, 0x2800, (1, 2), None, None, None),
+    (('park',), 0xce, 0, 0x4800, (1, 2), 5000, 0x76, 0x0c00),
+    (('city', 'town'), 0x68, 0, 0x4800, (1, 2, 3), None, 0x0c, 0x0c00),
+    (('village',), 0x68, 0, 0x4800, (1, 2), None, 0x0c, 0x0c00),
+    (('hamlet',), 0x68, 0, 0x4800, (1,), None, 0x0c, 0x0c00),
+    (('suburb',), 0x69, 0x100, 0x4800, (1,), None, None, 0x2c00),
+    (('p_airport',), 0x91, 0, 0x4800, (1, 2), None, 0x26, 0x2c00),
+    (('p_airfield',), 0xa0, 0, 0x4800, (1,), None, 0x31, 0x2c00),
+    (('p_golf',), 0x90, 0, 0x4800, (1, 2), None, 0x1e, 0x2c00),
+    (('p_mall',), 0x92, 0, 0x4800, (1,), None, 0x20, 0x2c00),
+    (('p_stadium',), 0x93, 0, 0x4800, (1,), None, 0x21, 0x2c00),
+    (('p_castle',), 0x9e, 0, 0x4800, (1,), None, 0x23, 0x2c00),
+    (('p_fun',), 0x9d, 0, 0x4800, (1, 2), None, 0x24, 0x2c00),
+    (('p_university',), 0xc9, 0, 0x4800, (1,), None, 0x73, 0x2c00),
+    (('p_townhall',), 0xcb, 0, 0x4800, (1,), None, 0x6e, 0x2c00),
+    (('p_museum',), 0xd1, 0, 0x4800, (1,), None, 0x64, 0x2c00),
+    (('p_cemetery',), 0x95, 0x100, 0x4800, (1,), None, None, 0x2c00),
 ]
+ICON_LAYER = 25
+ICONS = frozenset(r[6] for r in LABELS if r[6] is not None)
 ROAD_LABEL = 0x00ff
 LAKE_LABEL = 0x88
 # A waterway's name is written at a level only when the whole waterway (its ways of one name
@@ -129,7 +166,73 @@ WATER_AS = {'river': 'riverarea', 'stream': 'riverarea', 'canal': 'canalarea', '
             'wastewater': None}
 
 
-PLACES = {'city': 'city', 'town': 'town', 'village': 'village', 'hamlet': 'hamlet'}
+PLACES = {'city': 'city', 'town': 'town', 'village': 'village', 'hamlet': 'hamlet', 'suburb': 'suburb'}
+POI_RULES = [
+    ('leisure', {'golf_course'}, 'p_golf'), ('shop', {'mall'}, 'p_mall'), ('leisure', {'stadium'}, 'p_stadium'),
+    ('historic', {'castle'}, 'p_castle'), ('tourism', {'theme_park'}, 'p_fun'), ('leisure', {'water_park'}, 'p_fun'),
+    ('tourism', {'museum'}, 'p_museum'), ('amenity', {'townhall'}, 'p_townhall'),
+    ('amenity', {'university'}, 'p_university'), ('landuse', {'cemetery'}, 'p_cemetery'),
+    ('boundary', {'national_park'}, 'natpark'),
+]
+
+
+def poi_kind(tags):
+    """The kind of a named OSM object that gets a label of its own (and most an icon), or None."""
+    if not tags.get('name'):
+        return None
+    if tags.get('aeroway') == 'aerodrome':
+        return 'p_airport' if tags.get('iata') else 'p_airfield'
+    for key, values, kind in POI_RULES:
+        if tags.get(key) in values:
+            return kind
+    return None
+
+
+def ring_segments(polys):
+    """The segments of the polygons' rings, each once and from its lesser end: an (n, 4) array."""
+    import numpy as np
+    parts = []
+    for g in polys:
+        for p in (g.geoms if hasattr(g, 'geoms') else [g]):
+            for ring in [p.exterior, *p.interiors]:
+                c = np.asarray(ring.coords)
+                seg = np.hstack([c[:-1], c[1:]])
+                flip = (seg[:, 0] > seg[:, 2]) | ((seg[:, 0] == seg[:, 2]) & (seg[:, 1] > seg[:, 3]))
+                seg[flip] = seg[flip][:, [2, 3, 0, 1]]
+                parts.append(seg)
+    if not parts:
+        return np.zeros((0, 4))
+    return np.unique(np.vstack(parts), axis=0)
+
+
+def border_lines(polys, edge, levels=ADMIN):
+    """{kind: [line]} of {admin_level: [polygon]}, levels from the highest unit down: each
+    stretch of border once, under the highest unit it bounds, inside the area only and none
+    of the area's own outline (the card draws that itself). Neighbours share their OSM ways,
+    so a common border is the same segments in both."""
+    import numpy as np
+    import shapely
+    from shapely.ops import linemerge
+    out, above = {}, np.zeros((0, 4))
+    shapely.prepare(edge)
+    rim = edge.boundary.buffer(4 * SIMPLIFY, 2)
+    shapely.prepare(rim)
+    row = np.dtype((np.void, 32))
+    for level, kind in zip(levels, ADMIN_KINDS):
+        seg = ring_segments(polys.get(level) or [])
+        if not len(seg):
+            continue
+        new = seg[~np.isin(np.ascontiguousarray(seg).view(row).ravel(), np.ascontiguousarray(above).view(row).ravel())]
+        above = np.vstack([above, new])
+        mx, my = (new[:, 0] + new[:, 2]) / 2, (new[:, 1] + new[:, 3]) / 2
+        new = new[shapely.contains_xy(edge, mx, my) & ~shapely.contains_xy(rim, mx, my)]
+        if not len(new):
+            continue
+        merged = linemerge(shapely.linestrings(new.reshape(-1, 2, 2)).tolist())
+        keep = [l.simplify(SIMPLIFY) for l in lines(merged) if l.length > 4 * SIMPLIFY]
+        if keep:
+            out[kind] = keep
+    return out
 
 
 def classify(tags):
@@ -169,13 +272,16 @@ def extract(argv):
     from shapely.geometry import Point
     from shapely.ops import unary_union
     rel = set()
+    levels = ADMIN
+    if '--admin' in argv:
+        i = argv.index('--admin'); levels = tuple(argv[i + 1].split(',')); del argv[i:i + 2]
     if '--relation' in argv:
         i = argv.index('--relation'); rel = {int(v) for v in argv[i + 1].split(',')}; del argv[i:i + 2]
     src, dest = argv
     if not rel:
         raise SystemExit('extract wants --relation ID: the boundary the background is redrawn inside')
     fab = osmium.geom.WKBFactory()
-    items, inside, count = [], [], {}
+    items, inside, count, admin = [], [], {}, {}
     floor = MIN_AREA[1] * min(AREA_FACTOR.values()) * PARCEL[1][0] * PARCEL[1][1] / UNITS ** 2 / 4
 
     def keep(kind, g, tags=None):
@@ -185,18 +291,28 @@ def extract(argv):
 
     class H(osmium.SimpleHandler):
         def node(self, n):
-            kind = PLACES.get(n.tags.get('place'))
-            if kind and n.tags.get('name'):
+            if not n.tags.get('name'):
+                return
+            kind = PLACES.get(n.tags.get('place')) or poi_kind({t.k: t.v for t in n.tags})
+            if kind:
                 keep(kind, Point(n.location.lon, n.location.lat), {'name': n.tags['name']})
 
         def way(self, w):
             tags = {t.k: t.v for t in w.tags}
-            kind = classify_way(tags)
+            runway = tags.get('aeroway') == 'runway'
+            kind = 'runway' if runway else classify_way(tags)
             if kind is None:
                 return
             try:
                 g = wkb.loads(fab.create_linestring(w), hex=True)
             except (RuntimeError, osmium.InvalidLocationError):
+                return
+            if runway:
+                try:
+                    width = float(tags.get('width', '').split()[0])
+                except (ValueError, IndexError):
+                    width = RUNWAY_M
+                keep('runway', g.buffer(max(15.0, min(100.0, width)) / 2 / 111320 * 1.3, cap_style=2))
                 return
             g = g.simplify(SIMPLIFY)
             if not g.is_empty:
@@ -210,12 +326,18 @@ def extract(argv):
                     raise SystemExit('relation %d does not close: %s' % (a.orig_id(), e))
             tags = {t.k: t.v for t in a.tags}
             kinds = classify(tags)
-            if not kinds:
+            poi = poi_kind(tags)
+            level = tags.get('admin_level') if tags.get('boundary') == 'administrative' and not a.from_way() else None
+            if not kinds and not poi and level not in levels:
                 return
             try:
                 g = wkb.loads(fab.create_multipolygon(a), hex=True)
             except (RuntimeError, osmium.InvalidLocationError):
                 return
+            if level in levels:
+                admin.setdefault(level, []).append(g)
+            if poi:
+                keep(poi, valid(g).representative_point(), tags)
             g = g.simplify(SIMPLIFY)
             if g.is_empty or g.area < floor:
                 return
@@ -226,6 +348,10 @@ def extract(argv):
     if not inside:
         raise SystemExit('no relation %s in %s' % (sorted(rel), src))
     edge = unary_union(inside)
+    near = edge.simplify(0.01).buffer(0.06)          # the outline in full detail takes very long to buffer
+    for kind, ls in border_lines({k: [p for p in v if p.intersects(near)] for k, v in admin.items()}, edge, levels).items():
+        for l in ls:
+            keep(kind, l)
     with open(dest, 'wb') as f:
         pickle.dump(dict(inside=edge.wkb, items=items), f)
     print('background areas', len(items), dict(sorted(count.items())), 'inside %.2f deg2' % edge.area)
@@ -441,6 +567,8 @@ def read_names(sec):
         return None
     six, n = struct.unpack_from('>HH', sec, 0)
     pairs = struct.unpack_from('>10H', sec, 4)
+    if (six, n) == (0xffff, 0):
+        six = 6                                     # no entries, the sub-table alone
     if six != 6 or any(pairs[i] != 0xffff for i in (0, 4, 6, 8)):
         return None
     sub = 4 * pairs[2] if pairs[2] != 0xffff else None
@@ -461,10 +589,10 @@ def read_names(sec):
     return out, p, sub
 
 
-def entry_bytes(typ, flags, x, y, text):
+def entry_bytes(typ, flags, x, y, text, off=None):
     raw = text + b'\0' * (len(text) % 2)
     if flags & 0x4000:
-        return struct.pack('>HHHHHH', typ, flags, x, y, LABEL_OFFSET, len(raw)) + raw
+        return struct.pack('>HHHHHH', typ, flags, x, y, LABEL_OFFSET if off is None else off, len(raw)) + raw
     return struct.pack('>HHHHH', typ, flags, x, y, len(raw)) + raw
 
 
@@ -481,7 +609,7 @@ def add_names(sec, labels):
     body = sec[24:p] + b''.join(entry_bytes(*l) for l in labels)
     body += b'\0' * (-len(body) % 4)
     hdr = bytearray(sec[:24])
-    struct.pack_into('>H', hdr, 2, len(ents) + len(labels))
+    struct.pack_into('>HH', hdr, 0, 6, len(ents) + len(labels))
     if sub is None:
         return bytes(hdr) + body
     struct.pack_into('>H', hdr, 8, (24 + len(body)) // 4)
@@ -530,13 +658,14 @@ def lake_key(text):
 
 
 def new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes=()):
-    """Labels of the OSM names the record lacks: [(type, flags, x, y, text bytes)]. have: the
-    texts the record carries, lakes: lake_key of its lake labels."""
+    """(labels, icons) of the OSM names the record lacks: [(type, flags, x, y, text bytes,
+    offset word)] and [(icon class, x, y)]. have: the texts the record carries, lakes:
+    lake_key of its lake labels."""
     from shapely.ops import linemerge, unary_union
     unit2 = (w / UNITS) * (h / UNITS)
-    out, seen = [], set(have)
+    out, icons, seen = [], [], set(have)
 
-    def put(code, bits, flags, pt, name):
+    def put(code, bits, flags, pt, name, icon=None, off=None):
         text = fold(name)
         if not text or text in seen or not rect.contains(pt) or not land.contains(pt):
             return
@@ -545,9 +674,11 @@ def new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes=()):
         seen.add(text)
         x = max(0, min(UNITS - 1, round((pt.x - lon0) / w * UNITS)))
         y = max(0, min(UNITS - 1, round((pt.y - lat0) / h * UNITS)))
-        out.append((LABEL_BANDS[level] | bits | code, flags, x, y, text))
+        out.append((LABEL_BANDS[level] | bits | code, flags, x, y, text, off))
+        if icon is not None:
+            icons.append((icon, x, y))
 
-    for kinds, code, bits, flags, levels, floor in LABELS:
+    for kinds, code, bits, flags, levels, floor, icon, off in LABELS:
         if level not in levels:
             continue
         by_name = {}
@@ -559,7 +690,7 @@ def new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes=()):
             gs = by_name[name]
             kind = gs[0].geom_type
             if kind == 'Point':
-                put(code, bits, flags, gs[0], name)
+                put(code, bits, flags, gs[0], name, icon, off)
             elif kind in ('LineString', 'MultiLineString'):
                 g = overlay('intersection', unary_union(gs), rect)
                 parts = sorted(lines(linemerge(list(lines(g))) if g.geom_type != 'LineString' else g),
@@ -570,8 +701,24 @@ def new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes=()):
                 # the name goes where the shape's own middle is, so one parcel carries it
                 big = max(gs, key=lambda g: g.area)
                 if big.area >= floor * unit2:
-                    put(code, bits, flags, valid(big).representative_point(), name)
-    return out
+                    put(code, bits, flags, valid(big).representative_point(), name, icon, off)
+    return out, icons
+
+
+def with_icons(layer, icons, level, drop, inside):
+    """Layer 25 with icon points [(class, x, y)] added, after the card's own of ICONS are
+    dropped where drop is set and inside(x, y) holds. None when the layer is not in a form
+    this reads. The plain points stay sorted by class, ahead of the indexed ones."""
+    groups = ([layer] + layer.get('more', [])) if layer else []
+    if any('raw' in g or g['kind'] != 0 for g in groups):
+        return None
+    shapes = [sh for g in groups for sh in g['shapes']]
+    plain = [sh for sh in shapes if 'idx' not in sh
+             and not (drop and sh['type'] & 0xff in ICONS and inside(*sh['pts'][0]))]
+    plain += [dict(type=LABEL_BANDS[level] | cls, ref=0xffff, pts=[(x, y)]) for cls, x, y in icons]
+    plain.sort(key=lambda sh: (sh['type'] & 0xff, sh['pts']))
+    shapes = plain + [sh for sh in shapes if 'idx' in sh]
+    return dict(kind=0, shapes=shapes) if shapes else {}
 
 
 SECTIONS = dict(names=(11, 12), s13=(13, 14), points=(15, 16), s17=(17, 18))
@@ -716,10 +863,25 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st):
             else:
                 have = {e[5].rstrip(b'\0') for e in got[0] if e[0] != ROAD_LABEL}
                 lakes = {lake_key(e[5].rstrip(b'\0')) for e in got[0] if e[0] != ROAD_LABEL and e[0] & 0xff == LAKE_LABEL}
-                labels = new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes)
+                labels, icons = new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes)
                 if labels:
                     new_rec['sections'] = dict(rec['sections'], names=add_names(sec, labels))
                     st['names_added'] += len(labels)
+                drop = not have and level <= 2
+                if icons or (drop and ICON_LAYER in layers):
+                    from shapely.geometry import Point
+                    got25 = with_icons(layers.get(ICON_LAYER), icons, level, drop, lambda x, y: whole or land.contains(
+                        Point(lon0 + x / UNITS * w, lat0 + y / UNITS * h)))
+                    if got25 is None or 0 < rec['nlayers'] <= ICON_LAYER:
+                        st['icons_odd'] += 1
+                    else:
+                        layers = dict(layers)
+                        if got25:
+                            layers[ICON_LAYER] = got25
+                        else:
+                            layers.pop(ICON_LAYER, None)
+                        new_rec['layers'] = layers
+                        st['icons_added'] += len(icons)
         if not new_rec['nlayers'] and layers:
             new_rec['nlayers'] = NLAYERS       # a parcel of bare land: the record had no layer table
         new = build_whole(new_rec, fix)
@@ -734,7 +896,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st):
 
 def new_stats():
     return dict(records=0, redrawn=0, mixed=0, outside=0, kept_odd=0, thinned=0, shapes_in=0, shapes_out=0,
-                names_added=0, names_odd=0)
+                names_added=0, names_odd=0, icons_added=0, icons_odd=0)
 
 
 def apply_tile(areas, d, fmt):

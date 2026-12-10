@@ -263,7 +263,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             return
         areas_file = j('bg.pickle')
         run(tool('bg_osm.py'), 'extract', need_osm(), areas_file,
-            '--relation', ','.join(map(str, A['relations'])))
+            '--relation', ','.join(map(str, A['relations'])),
+            *(['--admin', B['background_admin']] if B.get('background_admin') else []))
         files = [os.path.join(outmap, c + '.DAT') for c in cells] + [lev_out]
         run(tool('bg_osm.py'), 'apply', '--profile', prof, areas_file, '--themes', themes,
             *[f for f in files for _ in (0, 1)])

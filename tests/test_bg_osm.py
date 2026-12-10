@@ -86,9 +86,9 @@ class TestRedraw(unittest.TestCase):
         new = bg_osm.redraw(a, plain, 1, LON, LAT, W, H, st)
         got = self.layers(new)
         self.assertEqual(got[3], [(0x80, [0xc11c, 0xc11a])])      # the card's other class, then OSM's wood
-        self.assertEqual(got[4], [(0x80, [0xc12a])])               # the runway is not ours to touch
+        self.assertNotIn(4, got)                                   # the card's runway goes: OSM has none here
         self.assertEqual(got[7], [(0x80, [0xc115])])
-        self.assertEqual((st['redrawn'], st['mixed'], st['shapes_in'], st['shapes_out']), (1, 0, 1, 2))
+        self.assertEqual((st['redrawn'], st['mixed'], st['shapes_in'], st['shapes_out']), (1, 0, 2, 2))
 
     def test_lines_come_before_polygons(self):
         plain = self.record({3: [sq(5, 5, 300, 300, 0xc11a)]})
@@ -257,8 +257,66 @@ class TestNewLabels(unittest.TestCase):
         line = LineString([(17.0 + 0.1 * w, 51.0 + 0.1 * h), (17.0 + 0.9 * w, 51.0 + 0.9 * h)])
         a = self.areas([('stream', line, 'Młynówka')])
         rect = box(17.0, 51.0, 17.0 + w, 51.0 + h)
-        self.assertEqual(bg_osm.new_labels(a, 2, rect, rect, 17.0, 51.0, w, h, set()), [])
-        self.assertEqual(len(bg_osm.new_labels(a, 1, rect, rect, 17.0, 51.0, w, h, set())), 1)
+        self.assertEqual(bg_osm.new_labels(a, 2, rect, rect, 17.0, 51.0, w, h, set()), ([], []))
+        self.assertEqual(len(bg_osm.new_labels(a, 1, rect, rect, 17.0, 51.0, w, h, set())[0]), 1)
+
+    def icon_record(self, names):
+        import bg_encode
+        pt = lambda t, x, y: dict(type=t, ref=0xffff, pts=[(x, y)])
+        plain, _ = bg_encode.build_parcel_record(1, 76, 941, 3, 4, [], [], names, extra_layers={
+            25: [pt(0xc00c, 100, 100), pt(0xc023, 500, 500), pt(0xc050, 300, 300)]})
+        import clarion_bg
+        rec = clarion_bg.parse_record(plain)
+        rec['layers'][25]['kind'] = 0                              # the card's point groups
+        return clarion_bg.build_record(rec)
+
+    def icons(self, plain):
+        import clarion_bg
+        return [(s['type'], s['pts'][0]) for s in clarion_bg.parse_record(plain)['layers'][25]['shapes']]
+
+    def test_a_name_brings_its_icon_and_stale_icons_go(self):
+        from shapely.geometry import Point
+        a = self.areas([('village', Point(LON + 0.5 * W, LAT + 0.25 * H), 'Żerniki'),
+                        ('p_museum', Point(LON + 0.25 * W, LAT + 0.5 * H), 'Muzeum Wsi'),
+                        ('suburb', Point(LON + 0.75 * W, LAT + 0.75 * H), 'Osiedle')])
+        st = bg_osm.new_stats()
+        new = bg_osm.redraw(a, self.icon_record([]), 1, LON, LAT, W, H, st)
+        # the card's place and castle icons had no name left; class 0x50 is not a named one
+        self.assertEqual(self.icons(new), [(0xc00c, (1024, 512)), (0xc050, (300, 300)), (0xc064, (512, 1024))])
+        self.assertEqual(st['icons_odd'], 0)
+        self.assertEqual((st['names_added'], st['icons_added']), (3, 2))
+        import clarion_bg
+        ents, _, _ = bg_osm.read_names(clarion_bg.parse_record(new)['sections']['names'])
+        self.assertEqual({e[5].rstrip(b'\0'): (e[0], e[4]) for e in ents},
+                         {b'ZERNIKI': (0xc068, 0x0c00), b'MUZEUM WSI': (0xc0d1, 0x2c00), b'OSIEDLE': (0xc169, 0x2c00)})
+
+    def test_icons_stay_where_the_card_kept_its_names(self):
+        from shapely.geometry import Point
+        a = self.areas([('village', Point(LON + 0.5 * W, LAT + 0.25 * H), 'Żerniki')])
+        new = bg_osm.redraw(a, self.icon_record([(0xc068, 0x4800, 100, 100, 'STARE')]), 1, LON, LAT, W, H, bg_osm.new_stats())
+        self.assertEqual([t for t, _ in self.icons(new)], [0xc00c, 0xc00c, 0xc023, 0xc050])
+
+
+    def test_a_section_of_a_sub_table_alone_takes_names(self):
+        sub = bytes(range(8))
+        sec = struct.pack('>HH', 0xffff, 0) + b'\xff\xff\0\0' + struct.pack('>HH', 6, 2) + b'\xff\xff\0\0' * 3 + sub
+        self.assertEqual(bg_osm.read_names(sec), ([], 24, 24))
+        new = bg_osm.add_names(sec, [(0xc068, 0x4800, 5, 6, b'WIES', 0x0c00)])
+        ents, p, at = bg_osm.read_names(new)
+        self.assertEqual((struct.unpack_from('>HH', new, 0), [e[5] for e in ents], new[at:]), ((6, 1), [b'WIES'], sub))
+
+@unittest.skipUnless(HAVE, 'needs shapely')
+class TestBorders(unittest.TestCase):
+    def test_each_stretch_once_under_the_highest_unit(self):
+        land = box(0, 0, 2, 2)
+        from shapely.geometry import Polygon
+        west = Polygon([(0, 0), (1, 0), (1, 1), (1, 2), (0, 2), (0, 1)])      # neighbours share their points, as in OSM
+        east = Polygon([(1, 0), (2, 0), (2, 2), (1, 2), (1, 1)])
+        polys = {'4': [west, east], '6': [box(0, 0, 1, 1), box(0, 1, 1, 2), east]}
+        got = bg_osm.border_lines(polys, land)
+        self.assertAlmostEqual(sum(l.length for l in got['adm4']), 2.0, delta=0.01)    # the line between the regions
+        self.assertAlmostEqual(sum(l.length for l in got['adm6']), 1.0, delta=0.01)    # the one county line inside a region
+        self.assertNotIn('adm8', got)
 
 
 if __name__ == '__main__':
