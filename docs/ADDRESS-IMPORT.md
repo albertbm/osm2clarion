@@ -75,8 +75,8 @@ columns to the row above and the writers don't care where the data came from.
 `source = "osm"` reads `addr:street` and `addr:housenumber` (and `addr:postcode`,
 `addr:city` where present) from the pbf, inside `[addr] box`. A house number such as
 `12a` or `12 A` splits into number 12 and letter A; a range keeps its first number. The
-municipality is not looked up. `towns()` takes the town written most often beside each
-postcode.
+containing administrative boundary at `admin_level=8` supplies the municipality's `ref`
+or its name. `towns()` takes the town written most often beside each postcode.
 
 The Overpass queries below give the same rows for a place you have no pbf for.
 
@@ -168,3 +168,9 @@ rebuilt roads. The `ADDRE` file is built like this:
 Street search outside the area then finds nothing, where the factory file pointed at roads
 the build removed. `build.py --area finland --addr-area jyvaskyla` builds the whole country's
 roads with one town's street search, for testing the search on a small file.
+
+For a country-wide address build, the `check` step compares the ADDRE ladders against
+the base card after resolving their road references. It allows a rise in empty city
+scopes of up to 5% of the base's scope count and requires every base municipality
+prefix to retain streets. To compare two existing images, run
+`uv run python tools/addr_scope_check.py IMAGE --base BASE --iso N`.

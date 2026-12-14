@@ -35,7 +35,8 @@ LON, LAT = 17.0, 51.0
 
 def sq(x0, y0, x1, y1, typ):
     import bg_encode
-    return dict(type=typ, ref=0xffff, pts=bg_encode.densify([(x0, y0), (x0, y1), (x1, y1), (x1, y0), (x0, y0)]))
+    import clarion_bg
+    return clarion_bg.Shape(type=typ, ref=0xffff, pts=bg_encode.densify([(x0, y0), (x0, y1), (x1, y1), (x1, y0), (x0, y0)]))
 
 
 def geo(x0, y0, x1, y1):
@@ -64,7 +65,8 @@ def record(layers, names=None, row=3, col=4):
     plain, _ = bg_encode.build_parcel_record(1, 76, 941, row, col, [], [], [], extra_layers=layers)
     if names:
         rec = parsed(plain)
-        plain = clarion_bg.build_record(dict(rec, sections=dict(rec['sections'], names=names_section(names))))
+        rec['sections'] = dict(rec['sections'], names=names_section(names))
+        plain = clarion_bg.build_record(rec)
     return plain
 
 
@@ -204,7 +206,7 @@ class TestRedraw(unittest.TestCase):
     def layers(self, plain):
         import clarion_bg
         rec = parsed(plain)
-        return {li: [(g['kind'], [s['type'] for s in g['shapes']]) for g in [L] + L.get('more', [])]
+        return {li: [(g['kind'], [s['type'] for s in g['shapes']]) for g in bg_osm.subs_of(L)]
                 for li, L in rec['layers'].items()}
 
     def test_inside_swaps_the_class_and_keeps_the_rest(self):
@@ -235,7 +237,7 @@ class TestRedraw(unittest.TestCase):
         st = bg_osm.new_stats()
         got = bg_osm.redraw(a, plain, 1, LON, LAT, W, H, st)
         import clarion_bg
-        shapes = parsed(got)['layers'][3]['shapes']
+        shapes = bg_osm.subs_of(parsed(got)['layers'][3])[0]['shapes']
         self.assertEqual(st['mixed'], 1)
         self.assertEqual(len(shapes), 2)
         card, osm = sorted(shapes, key=lambda s: min(y for _, y in s['pts']))
@@ -293,10 +295,10 @@ class TestRecordForms(unittest.TestCase):
         rec, fix = bg_osm.parse_whole(long)
         self.assertEqual(fix, (12, 0x1300))
         self.assertEqual(bg_osm.build_whole(rec, fix), long)
-        rec['layers'][3]['shapes'].append(sq(50, 50, 90, 90, 0xc11a))
+        bg_osm.subs_of(rec['layers'][3])[0]['shapes'].append(sq(50, 50, 90, 90, 0xc11a))
         again, fix2 = bg_osm.parse_whole(bg_osm.build_whole(rec, fix))
         self.assertEqual(again['sections']['names'], names)
-        self.assertEqual(len(again['layers'][3]['shapes']), 2)
+        self.assertEqual(len(bg_osm.subs_of(again['layers'][3])[0]['shapes']), 2)
 
     @unittest.skipUnless(HAVE, 'needs shapely')
     def test_a_record_already_over_the_limit_is_redrawn_and_the_thinning_ends(self):
@@ -422,17 +424,18 @@ class TestNewLabels(unittest.TestCase):
 
     def icon_record(self, names):
         import bg_encode
-        pt = lambda t, x, y: dict(type=t, ref=0xffff, pts=[(x, y)])
-        plain, _ = bg_encode.build_parcel_record(1, 76, 941, 3, 4, [], [], names, extra_layers={
-            25: [pt(0xc00c, 100, 100), pt(0xc023, 500, 500), pt(0xc050, 300, 300)]})
         import clarion_bg
+        pt = lambda t, x, y: clarion_bg.Shape(type=t, ref=0xffff, pts=[(x, y)])
+        plain, _ = bg_encode.build_parcel_record(1, 76, 941, 3, 4, [], [], names)
         rec = parsed(plain)
-        rec['layers'][25]['kind'] = 0                              # the card's point groups
+        # the card's point groups: one group of kind 0, the classes rising
+        rec['nlayers'] = 26
+        rec['layers'][25] = clarion_bg.Sub(kind=0, shapes=[pt(0xc00c, 100, 100), pt(0xc023, 500, 500), pt(0xc050, 300, 300)])
         return clarion_bg.build_record(rec)
 
     def icons(self, plain):
         import clarion_bg
-        return [(s['type'], s['pts'][0]) for s in parsed(plain)['layers'][25]['shapes']]
+        return [(s['type'], s['pts'][0]) for s in bg_osm.subs_of(parsed(plain)['layers'][25])[0]['shapes']]
 
     def test_a_name_brings_its_icon_and_stale_icons_go(self):
         from shapely.geometry import Point

@@ -42,6 +42,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 TOOLS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(TOOLS))
@@ -91,7 +92,7 @@ def ladder(ic, iso, municipality, codec):
     return ordinal, tuple(path), {r.name.decode(codec): r.idx for r in icode_io.children(ic, base, row)}, labels
 
 
-def rows(P, pbf, area, addresses=None):
+def rows(P, pbf, area, addresses=None, municipalities=None):
     """(the address rows inside the area's relations, from the profile's address source;
     the area's outline)."""
     import numpy as np
@@ -99,7 +100,7 @@ def rows(P, pbf, area, addresses=None):
     cfg = P.raw['addr']
     kind, layout = addr_sources.source(cfg, default='osm')
     if kind == 'osm':
-        found = list(addr_sources.osm_addresses(pbf, tuple(cfg['box'])))
+        found = list(addr_sources.osm_addresses(pbf, tuple(cfg['box']), municipalities))
     elif layout == 'ryhti':
         if not addresses or not os.path.exists(addresses):
             raise SystemExit('[addr] register "ryhti" needs the CSV ([data] addresses or --addresses): %s' % addresses)
@@ -217,28 +218,28 @@ def under_settlements(streets, places):
         if 'ranges' not in e:
             parts = dict.fromkeys(of(e['addresses'], e['ladder']))
         for at, ranges in parts.items():
-            new = dict(street=e['name'], name=e['name'], key=e['key'], town=at[0], ladder=at[1], posts=e['posts'],
+            new: dict[str, Any] = dict(street=e['name'], name=e['name'], key=e['key'], town=at[0], ladder=at[1], posts=e['posts'],
                        n=sum(at in places(a) for a in e['addresses']))
             new.update(dict(link=e['link'], nums=[]) if ranges is None else dict(ranges=ranges))
             out.append(new)
     return sorted(out, key=lambda e: (e['key'], e['ladder'], e['town'] or ''))
 
 
-def bare_roads(links, ents, found, places, text, inside):
+def bare_roads(links, ents, municipalities, places, text, inside):
     """(plain entries, names with no typeable key) for the named roads of the area that no
     entry lists in their settlement: one record on one link and a plain row, the factory's
     form for a street with no numbers (32,787 streets of the QY7 file, 1,506 of them
-    numbered under another settlement). A road takes the municipality of the nearest
-    address and its settlement from settle.py."""
+    numbered under another settlement). Its midpoint supplies the containing municipality."""
     import shapely
-    roads = addr_links.named_roads(links, lambda s: text(s.upper()))
+    roads = addr_links.named_roads(links, lambda s: text(s.upper()), midpoint=True)
     keep = shapely.contains_xy(inside, [r[1] for r in roads], [r[2] for r in roads]) if roads else []
     roads = [r for r, ok in zip(roads, keep) if ok]
+    keys = municipalities.lookup((r[2] for r in roads), (r[1] for r in roads))
+    print_municipality_counts('bare road links', keys)
     if not roads:
         return [], []
-    near = addr_links.nearest([r[1] for r in roads], [r[2] for r in roads], [r['lon'] for r in found], [r['lat'] for r in found])
-    at = places([dict(street=name, street_swe='', svf=found[j]['svf'], lat=la, lon=lo)
-                 for (name, lo, la, _), j in zip(roads, near)])
+    at = places([dict(street=name, street_swe='', svf=key, lat=la, lon=lo)
+                 for (name, lo, la, _), key in zip(roads, keys)], boundary_keys=True)
     have = {(e['name'], e['ladder']) for e in ents}
     groups = collections.defaultdict(list)
     for (name, lo, la, it), pl in zip(roads, at):
@@ -271,28 +272,39 @@ def other_language(skipped, placed, text, fold):
     return missing, other
 
 
-def by_settlement(P, a, ic, factory, labels, found, fmt):
+def print_municipality_counts(label, keys):
+    total = hits = 0
+    for key in keys:
+        total += 1
+        hits += bool(key)
+    print('%s by boundary: %d, by fallback: %d' % (label, hits, total - hits))
+
+
+def by_settlement(P, ic, factory, found, fmt, municipalities, osm):
     """(places, names, report lines) for a whole country, each address placed by settle.py.
     places(rows) gives each row its ((town, ladder), ...): its own settlement, then the
     others that list its links."""
     fold = settle.folder(fmt)
     tree, _ = settle.area_tree(ic, P.country, fmt.codec)
     recs = settle.factory_records(factory, fmt, tree)
-    S = settle.Settler(tree, recs, addr_sources.osm_municipalities(a.pbf), fold)
+    S = settle.Settler(tree, recs, municipalities.names, fold)
     names = {k: {i: n for n, i in s.items()} for k, (_, s) in tree.items()}
-    kept = []
 
-    def places(rows):
-        out, home = S.assign(rows)
-        kept[:] = [out, home]
-        return [tuple((names[k].get(t, k), tree[k][0] + (t,)) for t in (s,) + more)
-                for (k, s, _, _), more in zip(out, S.extra)]
-    first = places(found)
-    out, home = kept
-    places.found = first
-    lines = ['factory: %d kunta rows, %d name records (%d with no parcel position); %d municipality numbers matched'
+    class Places:
+        found: list[Any]
+        out: list[Any]
+        home: dict[Any, Any]
+
+        def __call__(self, rows, *, boundary_keys=False):
+            self.out, self.home = S.assign(rows, boundary_keys=boundary_keys)
+            return [tuple((names[k].get(t, k), tree[k][0] + (t,)) for t in (s,) + more)
+                    for (k, s, _, _), more in zip(self.out, S.extra)]
+    places = Places()
+    places.found = places(found, boundary_keys=osm)
+    out, home = places.out, places.home
+    lines = ['factory: %d kunta rows, %d name records (%d with no parcel position); %d municipality keys matched'
              % (len(tree), len(recs), sum(r[3] is None for r in recs), len(S.kunta_of)),
-             'merged away since the card: %s' % (', '.join('%s (now %d)' % kv for kv in sorted(home.items())) or 'none in these rows')]
+             'merged away since the card: %s' % (', '.join('%s (now %s)' % kv for kv in sorted(home.items())) or 'none in these rows')]
     lines += ['  %-32s %8d addresses %7d streets' % (p, *n) for p, n in settle.counts(found, out, fold).items()]
     return places, (lambda r: names_of(r, fold)), lines
 
@@ -328,7 +340,10 @@ def main():
     def text(s):
         s = fmt.text(s).decode(fmt.codec)
         return s if fmt.colon_names else shape_index.label_text(s)
-    found, outline = rows(P, a.pbf, area, addresses)
+    osm = addr_sources.source(P.raw['addr'], default='osm')[0] == 'osm'
+    municipalities = addr_sources.osm_municipalities(a.pbf) if not municipality or osm else None
+    found, outline = rows(P, a.pbf, area, addresses, municipalities)
+    settled = None
     if municipality:
         _, path, settlements, _ = ladder(ic, P.country, municipality, fmt.codec)
         home = municipality if municipality in settlements else None
@@ -340,11 +355,15 @@ def main():
             e['ladder'] = path + (settlements.get(e['town'], none),)
         reach, links = None, addr_links.Links([R for p in a.shapes for R in json.load(open(p))['records']])
     else:
+        assert municipalities is not None
         print('%s: ordinal %d, area %s placed by the factory street file, %d levels, DATA VERSION %s'
               % (name, ordinal, a.area, len(labels), version))
-        places, names, lines = by_settlement(P, a, ic, old, labels, found, fmt)
+        places, names, lines = by_settlement(P, ic, old, found, fmt, municipalities, osm)
+        if osm:
+            print_municipality_counts('OSM addresses', (r['svf'] for r in found))
         print('\n'.join(lines))
         at = {id(r): pl for r, pl in zip(found, places.found)}
+        settled = (at, places)
         # a street is placed whole in its kunta, then listed under its settlements
         ents, odd = group(found, lambda r: (None, at[id(r)][0][1][:-1]), text, names)
         reach, links = addr_links.NAME_REACH, addr_links.Links([], named_only=True)
@@ -357,9 +376,11 @@ def main():
     skipped, other = other_language(skipped, ents, text, settle.folder(fmt))
     far = sum(len(e['unmatched']) for e in ents if 'ranges' in e)
     bare, unkeyed = [], []
-    if not municipality:
+    if settled is not None:
+        assert municipalities is not None
+        at, places = settled
         ents = under_settlements(ents, lambda r: at[id(r)])
-        bare, unkeyed = bare_roads(links, ents, found, places, text, outline)
+        bare, unkeyed = bare_roads(links, ents, municipalities, places, text, outline)
         ents = sorted(ents + bare, key=lambda e: (e['key'], e['ladder'], e['town'] or ''))
 
     out, keys, blocks = addr_links.addre_mixed(

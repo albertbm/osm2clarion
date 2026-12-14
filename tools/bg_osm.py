@@ -62,13 +62,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 POLY, LINE = 0x80, 0x40
 
 
-class Record(TypedDict):
-    """What clarion_bg.parse_record gives of a background record."""
-    hdr: list[int]
-    nlayers: int
-    layers: dict[int, dict[str, Any]]
-    sections: dict[str, bytes]
-    gi: Any
+from clarion_bg import Group, Record, Shape, Sub  # noqa: E402
+
+
+def subs_of(layer: Group | None) -> list[Sub]:
+    """The subgroups of a record's layer, in the file's order; one left unparsed comes as it is, with 'raw'."""
+    if not layer:
+        return []
+    first = cast(Sub, layer)
+    return [first] + first.get('more', [])
 
 
 class Failures:
@@ -795,16 +797,16 @@ def with_icons(layer, icons, level, drop, inside):
     """Layer 25 with icon points [(class, x, y)] added, after the card's own of ICONS are
     dropped where drop is set and inside(x, y) holds. None when the layer is not in a form
     this reads. The plain points stay sorted by class, ahead of the indexed ones."""
-    groups = ([layer] + layer.get('more', [])) if layer else []
+    groups = subs_of(layer)
     if any('raw' in g or g['kind'] != 0 for g in groups):
         return None
     shapes = [sh for g in groups for sh in g['shapes']]
     plain = [sh for sh in shapes if 'idx' not in sh
              and not (drop and sh['type'] & 0xff in ICONS and inside(*sh['pts'][0]))]
-    plain += [dict(type=LABEL_BANDS[level] | cls, ref=0xffff, pts=[(x, y)]) for cls, x, y in icons]
+    plain += [Shape(type=LABEL_BANDS[level] | cls, ref=0xffff, pts=[(x, y)]) for cls, x, y in icons]
     plain.sort(key=lambda sh: (sh['type'] & 0xff, sh['pts']))
     shapes = plain + [sh for sh in shapes if 'idx' in sh]
-    return dict(kind=0, shapes=shapes) if shapes else {}
+    return Sub(kind=0, shapes=shapes)
 
 
 SECTIONS = dict(names=(11, 12), s13=(13, 14), points=(15, 16), s17=(17, 18))
@@ -816,7 +818,7 @@ def parse_whole(plain) -> tuple[Record, tuple[int, int] | None]:
     header (19 coarse records of the 2011 card: a name section of 80 KiB reads 0x0f0b); the
     stored word is returned to be written back."""
     import clarion_bg
-    rec = cast(Record, clarion_bg.parse_record(plain))
+    rec = clarion_bg.parse_record(plain)
     w = rec['hdr']
     last = max(((w[oi], name) for name, (oi, li) in SECTIONS.items() if name in rec['sections']), default=None)
     fix = None
@@ -886,7 +888,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st):
         for li, lspecs in by_layer.items():
             old = rec['layers'].get(li)
             groups = {POLY: [], LINE: []}
-            for g in ([old] + old.get('more', [])) if old else []:
+            for g in subs_of(old):
                 if g['kind'] not in groups:
                     groups[g['kind']] = []
                 groups[g['kind']] += g['shapes']
@@ -937,11 +939,13 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st):
                 new.sort(key=lambda s: s['pts'])
                 groups[kind] += new
                 nout += len(new)
-            subs = [dict(kind=k, shapes=groups[k]) for k in sorted(groups) if groups[k]]   # lines, then polygons
+            subs = [Sub(kind=k, shapes=groups[k]) for k in sorted(groups) if groups[k]]   # lines, then polygons
             if not subs:
                 layers.pop(li, None)
             else:
-                layers[li] = dict(subs[0], more=subs[1:]) if len(subs) > 1 else subs[0]
+                if len(subs) > 1:
+                    subs[0]['more'] = subs[1:]
+                layers[li] = subs[0]
         new_rec = rec.copy()
         new_rec['layers'] = layers
         if 'names' in areas.themes and fix is None and scale == 1.0:
@@ -967,7 +971,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st):
                         st['icons_odd'] += 1
                     else:
                         layers = dict(layers)
-                        if got25:
+                        if got25['shapes']:
                             layers[ICON_LAYER] = got25
                         else:
                             layers.pop(ICON_LAYER, None)
@@ -1046,34 +1050,36 @@ def lev_parcels(lev, fmt):
                         yield level, clarion_bg.parcel_geo(level, D['y'], (D['x'] + fmt.x_base) & 0xffff, row, k // 2), r['plain'], store
 
 
-def read_file(d, lev):
-    """(what lev_file or clarion_tile reads of the bytes, its background records, its writer)."""
+def read_file(d, lev, fmt):
+    """(its background records, what writes the file with what they stored)."""
     if lev:
         import lev_file
-        return lev_file.read(d), lev_parcels, lev_file.write
+        coarse = lev_file.read(d)
+        return lev_parcels(coarse, fmt), lambda: lev_file.write(coarse)
     import clarion_tile
-    return clarion_tile.read_tile(d), tile_parcels, clarion_tile.write_tile
+    tile = clarion_tile.read_tile(d)
+    return tile_parcels(tile, fmt), lambda: clarion_tile.write_tile(tile)
 
 
 def note_file(areas, d, fmt, lev=False):
     """note_labels of every background record of a tile or of LEV3456R.DAT."""
-    t, parcels, _write = read_file(d, lev)
-    for level, geo, plain, _store in parcels(t, fmt):
+    parcels, _write = read_file(d, lev, fmt)
+    for level, geo, plain, _store in parcels:
         note_labels(areas, plain, level, *geo)
 
 
 def apply_file(areas, d, fmt, lev=False):
     """(the file's bytes with its background records redrawn, the stats). A file none of whose
     records changes comes back as the same bytes."""
-    t, parcels, write = read_file(d, lev)
+    parcels, write = read_file(d, lev, fmt)
     st, changed = new_stats(), 0
-    for level, geo, plain, store in parcels(t, fmt):
+    for level, geo, plain, store in parcels:
         st['records'] += 1
         new = redraw(areas, plain, level, *geo, st)
         if new is not None:
             store(new)
             changed += 1
-    return (write(t) if changed else d), st
+    return (write() if changed else d), st
 
 
 def apply_tile(areas, d, fmt):

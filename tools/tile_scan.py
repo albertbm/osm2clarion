@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Walk a map tile without loading it. `clarion_tile.read_tile` builds the whole container as objects, costing roughly seven times the file size; on the factory tile B48R060R (477 MB) the obvious scan reached 45 GB and swapped the machine. This walks the same structure through mmap, one record at a time, for counting, tallying and searching; use `clarion_tile` to write."""
 import mmap, os, struct, sys
+from typing import BinaryIO
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_format
 
@@ -77,6 +78,8 @@ class Rec:
 class TileScan:
     def __init__(self, path):
         """path, or the tile's bytes when it was read off a card image."""
+        self.f: BinaryIO | None
+        self.m: mmap.mmap | bytes | bytearray | memoryview
         if isinstance(path, (bytes, bytearray, memoryview)):
             self.f, self.m = None, path
         else:
@@ -85,7 +88,7 @@ class TileScan:
         self.fmt = clarion_format.of_header(self.m[:TABLE1_OFF])
 
     def close(self):
-        if self.f:
+        if self.f and isinstance(self.m, mmap.mmap):
             self.m.close()
             self.f.close()
 

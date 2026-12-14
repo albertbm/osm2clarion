@@ -16,6 +16,8 @@ that claim can be tested on any card.
 import os
 import struct
 import sys
+from collections.abc import Sequence
+from typing import TypedDict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_format
@@ -27,8 +29,21 @@ DATA_VERSION, SOURCE, BOUNDS, BOUNDS2 = 0xe0, 0x3b0, 0x184, 0x5d0
 LEVEL_OFF, BOX_OFF, SECT_OFF, SECT_SLOTS = 0x1ac, 0x2ac, 0x800, _F.sect_slots
 TABLES_END = 0x3ac
 
+Box = tuple[int, int, int, int]
+LevelGroup = tuple[int, list[tuple[int, int, int]]]       # section id, (level, type, directory count)
+BoxGroup = tuple[int, list[tuple[int, int, Box]]]         # section id, (level, flag, box in arc-minutes)
 
-def author(level_groups, box_rows, db_bounds, data_version, source=None, fmt=None):
+
+class Fields(TypedDict):
+    level_groups: list[LevelGroup]
+    box_rows: list[BoxGroup]
+    db_bounds: Box
+    data_version: str
+    source: str | None
+
+
+def author(level_groups: Sequence[LevelGroup], box_rows: Sequence[BoxGroup], db_bounds: Box, data_version: str,
+           source: str | None = None, fmt: clarion_format.Format | None = None) -> bytearray:
     """level_groups: [(section id, [(level, type, count), ...]), ...]
     box_rows:     [(section id, [(level, flag, (y1, y0, x0, x1) arc-minutes), ...]), ...]
     db_bounds:    (lat max, lat min, lon min, lon max) in arc-minutes
@@ -90,7 +105,12 @@ def level_groups(t, fmt=None):
     return out
 
 
-def fields(h):
+def _box(b: bytes) -> Box:
+    y1, y0, x0, x1 = struct.unpack('>4h', b)
+    return y1, y0, x0, x1
+
+
+def fields(h) -> tuple[Fields, list[tuple[int, int]]]:
     """The five variable fields of a header, as author() takes them, plus the section
     table entries write_tile would have written."""
     def walk(off, elen):
@@ -100,7 +120,7 @@ def fields(h):
             out.append((sid, [h[p + i * elen:p + (i + 1) * elen] for i in range(cnt)])); p += cnt * elen
         return out
     lv = [(sid, [(e[0], e[1], struct.unpack('>H', e[2:])[0]) for e in rows]) for sid, rows in walk(LEVEL_OFF, 4)]
-    bx = [(sid, [(e[0], e[1], struct.unpack('>4h', e[2:])) for e in rows]) for sid, rows in walk(BOX_OFF, 10)]
+    bx = [(sid, [(e[0], e[1], _box(e[2:])) for e in rows]) for sid, rows in walk(BOX_OFF, 10)]
     dv = bytes(h[DATA_VERSION:DATA_VERSION + 48]).decode('utf-16-be')
     assert dv.startswith('DATA VERSION '), dv
     src = bytes(h[SOURCE:SOURCE + 22])
@@ -111,8 +131,8 @@ def fields(h):
         if a == 0xffffffff:
             break
         sect.append((a, c))
-    return dict(level_groups=lv, box_rows=bx, db_bounds=struct.unpack_from('>4h', h, BOUNDS),
-                data_version=dv[13:], source=src), sect
+    return Fields(level_groups=lv, box_rows=bx, db_bounds=_box(h[BOUNDS:BOUNDS + 8]),
+                  data_version=dv[13:], source=src), sect
 
 
 def check(h):

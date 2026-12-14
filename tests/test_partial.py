@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tools'))
 import build
 import cardcopy
+import clarion_format
 import cards_log
 import clarion_profile
 
@@ -162,6 +163,61 @@ class TestCardsLog(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertIn('| ZE0, ZE1 |', rows[0])
             self.assertIn('Base `bases/b.img`', rows[0])
+
+
+class TestPointSkip(unittest.TestCase):
+    def test_a_qy8_profile_keeps_the_cards_poi_files(self):
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as d:
+            P = clarion_profile.load('finland')
+            P.fmt = clarion_format.get('x08-03')
+            plan = dict(build.area_steps(P, P.path, '/b.img', os.path.join(d, 'o.img'), d, 'finland', None))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                plan['point']()
+            self.assertIn('keeps the card', buf.getvalue())
+
+
+class TestAreaStripScope(unittest.TestCase):
+    def test_tiles_outside_the_cells_are_copied_untouched(self):
+        with tempfile.TemporaryDirectory() as d:
+            P = clarion_profile.load('finland')
+            P.fmt = clarion_format.get('x08-03')
+            base = os.path.join(d, 'b.img')
+            Path(base).write_bytes(b'x')
+            cells = P.areas['finland']['cells']
+            fac = os.path.join(d, 'factory')
+            os.makedirs(fac)
+            for n in ('B28R070R', cells[0], 'LEV3456R'):
+                Path(fac, n + '.DAT').write_bytes(n.encode())
+            st = os.stat(base)
+            Path(fac, '.base').write_text('%s %d %d' % (base, st.st_size, st.st_mtime_ns))
+            os.makedirs(os.path.join(d, 'MAPAL001'))
+            plan = dict(build.area_steps(P, P.path, base, os.path.join(d, 'o.img'), d, 'finland', None))
+            seen = []
+            old = build.run
+            build.run = lambda *a: seen.append(a)
+            try:
+                plan['strip']()
+            finally:
+                build.run = old
+            args = seen[0]
+            self.assertEqual(Path(d, 'MAPAL001', 'B28R070R.DAT').read_bytes(), b'B28R070R')
+            self.assertFalse(Path(d, 'MAPAL001', cells[0] + '.DAT').exists())
+            self.assertEqual(args[args.index('--cells') + 1], ','.join(cells))
+            tiles = [a for a in args if a.startswith(fac)]
+            self.assertEqual(sorted(os.path.basename(t) for t in tiles), sorted([cells[0] + '.DAT', 'LEV3456R.DAT']))
+
+
+class TestCloneMakesFolder(unittest.TestCase):
+    def test_parent_folder_is_created(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, 'a.img')
+            Path(src).write_bytes(b'x')
+            dst = os.path.join(d, 'new', 'deeper', 'b.img')
+            cardcopy.clone(src, dst)
+            self.assertEqual(Path(dst).read_bytes(), b'x')
 
 
 if __name__ == '__main__':

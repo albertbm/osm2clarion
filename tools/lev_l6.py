@@ -38,8 +38,8 @@ def clip_east(kind, shapes, dx):
             g = Polygon(pts)
             if not g.is_valid: g = g.buffer(0)
             g = g.intersection(clip)
-            for p in (g.geoms if hasattr(g, 'geoms') else [g]):
-                if p.geom_type != 'Polygon' or p.area < 1: continue
+            for p in bg_encode.parts(g):
+                if not isinstance(p, Polygon) or p.area < 1: continue
                 ring = list(p.exterior.coords)
                 if p.exterior.is_ccw: ring.reverse()
                 q = [(max(0, min(2047, round(x))), max(0, min(2047, round(y)))) for x, y in ring]
@@ -47,8 +47,8 @@ def clip_east(kind, shapes, dx):
                 out.append(dict(s, pts=bg_encode.densify(q)))
         else:
             g = LineString(pts).intersection(clip)
-            for p in (g.geoms if hasattr(g, 'geoms') else [g]):
-                if p.geom_type != 'LineString' or p.length < 1: continue
+            for p in bg_encode.parts(g):
+                if not isinstance(p, LineString) or p.length < 1: continue
                 q = [(max(0, min(2047, round(x))), max(0, min(2047, round(y)))) for x, y in p.coords]
                 q = [q[0]] + [b for a, b in zip(q, q[1:]) if b != a]
                 if len(q) > 1: out.append(dict(s, pts=bg_encode.densify(q)))
@@ -101,13 +101,13 @@ def main():
     strip = box(lon0, lat0, lon0 + west, lat0 + hd)
     sea = strip.difference(bg_tiles.clean_land(land, 6)[0])
     added = 0
-    for p in (sea.geoms if hasattr(sea, 'geoms') else [sea]):
-        if p.geom_type != 'Polygon' or p.area < 1e-3: continue
+    for p in bg_encode.parts(sea):
+        if not isinstance(p, Polygon) or p.area < 1e-3: continue
         s = bg_encode.ring_shape(p.exterior, lon0, lat0, wd, hd, SEA)
-        if s: rec['layers'][1]['shapes'].append(s); added += 1
+        if s: layer_of(rec, 1, 0x80)['shapes'].append(s); added += 1
     for typ, lon, lat in points:
         x = round((lon - lon0) / wd * 2048); y = round((lat - lat0) / hd * 2048)
-        rec['layers'][25]['shapes'].append(dict(type=typ, ref=0xffff, pts=[(x, y)]))
+        layer_of(rec, 25, 0)['shapes'].append(clarion_bg.Shape(type=typ, ref=0xffff, pts=[(x, y)]))
     if labels:
         rec['sections']['names'] = bg_encode.name_section(bg_encode.labels_in(labels, lon0, lat0, wd, hd))
     rec['hdr'][0], rec['hdr'][1] = clarion_bg.parcel_code(6, 2 * y0, 2 * nx0)
@@ -119,6 +119,16 @@ def main():
     w[o+4], w[o+5] = nx0, nx1; struct.pack_into('>%dH' % nw, d, 0x1000, *w)
     open(dest, 'wb').write(d)
     print(f'level 6: box x {x0}..{x1} -> {nx0}..{x1}, record {len(pl)} -> {len(new_pl)} bytes at {pos:#x}, sea shapes added {added}, code {[hex(v) for v in rec["hdr"][:2]]}')
+
+def layer_of(rec: clarion_bg.Record, i, kind) -> clarion_bg.Sub:
+    """The record's layer i, made empty and counted when the source record has none."""
+    g = rec['layers'].get(i)
+    if g is None:
+        g = rec['layers'][i] = clarion_bg.Sub(kind=kind, shapes=[])
+        rec['nlayers'] = max(rec['nlayers'], i + 1)
+    assert 'raw' not in g      # main rejects unparsed layers before it calls this
+    return g
+
 
 if __name__ == '__main__':
     import cli_help; cli_help.help_exit(__doc__)
