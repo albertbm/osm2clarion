@@ -305,13 +305,17 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         ramps = os.path.join(frway_dir, 'ramps.json')
         run(tool('extract_frway.py'), need_osm(), ramps, *(['--refs', B['frway_refs']] if B.get('frway_refs') else []))
         run(tool('addr/build_frway.py'), frway_dir, '--profile', prof, '--card', base, '--ramps', ramps,
-            '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells])
+            '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells], '--shapes', *[shapes[c] for c in cells])
 
     def addr_card():
-        """What the addr, inter and point steps left for the card: {card path: file} and {DIR:NAME: plain size}."""
+        """What the addr, inter, point and frway steps left for the card: {card path: file} and {DIR:NAME: plain
+        size}. Only of the steps the profile has on: what an earlier run with frway on left in the
+        work folder does not go onto a card resumed with it off."""
         files, index = {}, {}
         for d, wanted, step in ((addr_dir, has_addr, 'addr'), (inter_dir, B.get('inter'), 'inter'),
                                 (point_dir, B.get('point'), 'point'), (frway_dir, B.get('frway'), 'frway')):
+            if step == 'frway' and not wanted:
+                continue
             try:
                 with open(os.path.join(d, 'card.json')) as f:
                     m = json.load(f)

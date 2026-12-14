@@ -6,9 +6,13 @@
 
 A route is every highway=motorway or trunk way whose ref (one of them, where a way has
 several) matches --refs. A one-way link road that leaves such a way at its first node is an
-exit of that route; one that joins it at its last node is an entrance. Each becomes one
-entry: route, kind, name, lat, lon, 40 m along the link from the route (the middle of a
-shorter one), so that the nearest road to the point is the ramp and not the carriageway.
+exit of that route; one that joins it at its last node is an entrance. A link is one-way
+where the road builder draws it one-way (osm_roads.oneway: a trunk_link with no oneway tag
+is two-way); a two-way link is both an exit and an entrance at each end it meets a route.
+Each becomes one entry: route, kind, name, way (the link's OSM id, which build_frway.py
+finds the link on the card by), lat, lon, 40 m along the link from the route (the middle
+of a shorter one). The ramps of the whole extract are written; build_frway.py leaves out
+those whose way the roads step did not draw, which is every ramp outside the area.
 
 The name is the junction's: the name of the highway=motorway_junction node the exit starts
 at, else of the nearest named junction node of the same route within 2.5 km, else the
@@ -49,8 +53,8 @@ def route_refs(ref, pattern):
 
 
 def ramps(mains, links, junctions, loc):
-    """[entry], {reason: count} from mains [(refs, nodes)], links [(nodes, destination)],
-    junctions {node: name} and loc {node: (lat, lon)}."""
+    """[entry], {reason: count} from mains [(refs, nodes)], links [(nodes in travel order,
+    destination, way id, two-way)], junctions {node: name} and loc {node: (lat, lon)}."""
     on = {}                  # node -> routes through it
     for refs, nodes in mains:
         for n in nodes:
@@ -61,11 +65,14 @@ def ramps(mains, links, junctions, loc):
             for r in on.get(n, ()):
                 named.setdefault(r, []).append((loc[n], name))
     out, left = [], {}
-    for nodes, destination in links:
+    for nodes, destination, way, both in links:
         if any(n not in loc for n in nodes) or len(nodes) < 2:
             continue
         pts = [loc[n] for n in nodes]
-        for kind, node, line in (('exit', nodes[0], pts), ('entrance', nodes[-1], pts[::-1])):
+        ends = [('exit', nodes[0], pts), ('entrance', nodes[-1], pts[::-1])]
+        if both:
+            ends += [('entrance', nodes[0], pts), ('exit', nodes[-1], pts[::-1])]
+        for kind, node, line in ends:
             for route in sorted(on.get(node, ())):
                 at = along(line, ALONG_M)
                 name = junctions.get(node) if kind == 'exit' else None
@@ -78,7 +85,7 @@ def ramps(mains, links, junctions, loc):
                 if not name:
                     left[kind + ' without a name'] = left.get(kind + ' without a name', 0) + 1
                     continue
-                out.append(dict(route=route, kind=kind, name=' '.join(name.split()),
+                out.append(dict(route=route, kind=kind, name=' '.join(name.split()), way=way,
                                 lat=round(at[0], 7), lon=round(at[1], 7)))
     out.sort(key=lambda e: (e['route'], e['lat'], e['lon'], e['kind']))
     return out, left
@@ -86,6 +93,7 @@ def ramps(mains, links, junctions, loc):
 
 def main(argv):
     import osmium
+    import osm_roads
     pattern = re.compile('^[AS][0-9]+[a-z]?$')
     if '--refs' in argv:
         i = argv.index('--refs')
@@ -103,11 +111,12 @@ def main(argv):
                     nodes = [n.ref for n in w.nodes]
                     mains.append((refs, nodes))
                     want.update(nodes)
-            elif hw in LINK and w.tags.get('oneway') != 'no':
+            elif hw in LINK:
                 nodes = [n.ref for n in w.nodes]
-                if w.tags.get('oneway') == '-1':
+                way = osm_roads.oneway(w.tags)
+                if way < 0:
                     nodes.reverse()
-                links.append((nodes, w.tags.get('destination') or ''))
+                links.append((nodes, w.tags.get('destination') or '', w.id, way == 0))
                 want.update(nodes)
 
     loc, junctions = {}, {}

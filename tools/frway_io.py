@@ -1,16 +1,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Read and write FRWAY<nnn>.DAT (X08-02), the list behind Destination > M-way Entrance/Exit.
 
-Measured on FRWAY009 and FRWAY021 of the 2011 European QY7 card. The file is laid out as an
+Measured on the 28 FRWAY files of the 2011 European QY7 card: assemble() gives 27 of them back
+byte for byte from what Frway reads; FRWAY029 has another slot table and comes out different,
+so a builder must check its own country's file first. The file is laid out as an
 ADM frame of a POINT file is (point_v5), with two name frames:
 
 * 0x1000  the type block: trie words (u32 at +6), root size (+0xe), row address (+0x12),
           row words (+0x16), the country's ordinal (+0x3a).
 * 0x1100  the letter trie over the route numbers (12-byte nodes, one-byte keys). A key is
           the shortest start of a route number no other number shares (1 for 14, S for S3;
-          A1 stays whole beside A12).
-* rows    18 bytes, in zlib streams: the ladder of the route's first record (5 halfwords),
-          ffff, 0, the FREEWAY-NAME record index (u32). One row per route, in key order.
+          A1 stays whole beside A12), with a space for every byte that is no letter or
+          digit (A1(M) is keyed A1 M).
+* rows    18 bytes, in zlib streams: the ladder of the route's first record in 5 halfwords
+          (a shorter one padded with ffff), ffff, 0, the FREEWAY-NAME record index (u32). One row per route, in key order.
 * slot 7  the 512-byte definition region. It names the two frames and their fields:
           FREEWAY-NAME (area code, route number) and ENTRANCE/EXIT (area code, attribute
           code, index, Entrance/Exit name).
@@ -29,12 +32,14 @@ The unit shows a record as its name and, in brackets, the place its ladder names
 """
 import struct
 import zlib
+from typing import NotRequired, TypedDict
 
 from addre_io import ALIGN, addr, build_trie, unaddr
 from point_v5 import pack_frame, pack_rows, read_rows, tail_table, trie_keys
 
 CR, KW = 12, 1
 ROW, ROW_W = 18, 9
+LADDER_MAX = 5         # a row has room for five levels; a shorter ladder is padded with ffff
 DF_LEN = 0x200
 ROUTE_PER, MAIN_PER = 2500, 1200
 TRIE_AT = 0x1100
@@ -43,7 +48,37 @@ DF_ROUTE_TAIL, DF_MAIN_TAIL = 0x132, 0x152
 DF_ROUTE_MAX, DF_MAIN_MAX, DF_REF_MAX = 0x30, 0x8e, 0x90
 EXIT, ENTRANCE = 0x1000, 0x1800
 NAME_MAX = 38          # the definition region allows 0x13 words
-ROUTE_MAX = 4          # and two words of route number
+ROUTE_MAX = 4          # and two words of route number (Poland; other countries' regions allow more)
+
+
+class Ramp(TypedDict):
+    """An ENTRANCE/EXIT record's fields: main_record's arguments, and what parse_main returns."""
+    name: bytes
+    levels: tuple[int, ...]
+    attr: int
+    lat: int
+    lon: int
+    xw: int
+    y: int
+    refs: tuple[tuple[int, int, int], ...]
+    glat: NotRequired[int | None]
+    glon: NotRequired[int | None]
+    index: NotRequired[int]
+    first: NotRequired[bool]
+
+
+class Route(TypedDict):
+    number: bytes
+    levels: tuple[int, ...]
+    first: int
+    count: int
+
+
+def numbered(f: Ramp, index: int) -> Ramp:
+    """The record's fields as the index-th of its route's run."""
+    g = f.copy()
+    g['index'], g['first'] = index, index == 0
+    return g
 
 
 def u16(d, o): return struct.unpack_from('>H', d, o)[0]
@@ -61,14 +96,15 @@ def route_record(number, levels, first, count):
     return struct.pack('>H', 0x14 << 11 | (2 + len(body)) // 2) + body
 
 
-def parse_route(r):
+def parse_route(r) -> Route:
     first, count = struct.unpack_from('>IH', r, 2)
     nl, nmw = r[8], r[9]
     levels = struct.unpack_from('>%dH' % nl, r, 10)
-    return dict(number=r[10 + 2 * nl:10 + 2 * nl + 2 * nmw].rstrip(b'\0'), levels=levels, first=first, count=count)
+    return Route(number=r[10 + 2 * nl:10 + 2 * nl + 2 * nmw].rstrip(b'\0'), levels=levels, first=first, count=count)
 
 
-def main_record(name, levels, attr, index, lat, lon, xw, y, refs, glat=None, glon=None, first=False):
+def main_record(name: bytes, levels, attr: int, index: int, lat: int, lon: int, xw: int, y: int, refs,
+                glat: int | None = None, glon: int | None = None, first: bool = False):
     nm = _pad(name)
     ref = b''.join(struct.pack('>BBH', *r) for r in refs)
     body = (struct.pack('>HHHH', lat, lon, xw, y) + bytes([(4 + len(ref)) // 2, 0])
@@ -80,13 +116,13 @@ def main_record(name, levels, attr, index, lat, lon, xw, y, refs, glat=None, glo
     return struct.pack('>H', (0x0c if first else 0x0d) << 11 | total // 2) + body
 
 
-def parse_main(r):
+def parse_main(r) -> Ramp:
     """main_record's arguments back."""
     lat, lon, xw, y = struct.unpack_from('>4H', r, 2)
     assert r[11] == 0, r[:16].hex()
     nref = (r[10] * 2 - 4) // 4
     glat, glon = struct.unpack_from('>HH', r, 12)
-    refs = tuple(struct.unpack_from('>BBH', r, 16 + 4 * i) for i in range(nref))
+    refs = tuple((r[16 + 4 * i], r[17 + 4 * i], u16(r, 18 + 4 * i)) for i in range(nref))
     o = 16 + 4 * nref
     nl, nmw = r[o], r[o + 3]
     assert r[o + 1:o + 3] == b'\1\1' and r[o + 4:o + 6] == b'\0\xff', r[o:o + 6].hex()
@@ -99,7 +135,7 @@ def parse_main(r):
     assert o + 2 * nmw == len(r), (len(r), o, nmw)
     if name[-1:] == b'\0' and len(name.rstrip(b'\0')) % 2:
         name = name[:-1]
-    return dict(name=name, levels=levels, attr=attr, index=index, lat=lat, lon=lon, xw=xw, y=y, refs=refs,
+    return Ramp(name=name, levels=levels, attr=attr, index=index, lat=lat, lon=lon, xw=xw, y=y, refs=refs,
                 glat=glat, glon=glon, first=r[0] >> 3 == 0x0c)
 
 
@@ -125,16 +161,19 @@ def _frame(d, base, tail):
     return _split(b''.join(zlib.decompress(d[base + 2 * st:base + 2 * st + 2 * cw]) for st, cw, uw in blocks))
 
 
+def key_text(number):
+    """A route number as the trie spells it: a space for every byte that is no letter or digit
+    (A1(M) is keyed A1 M, A-231 A 231)."""
+    return bytes(c if chr(c).isalnum() else 0x20 for c in number)
+
+
 def route_keys(numbers):
     """{number: key}: the shortest start of each number that no other number starts with;
     a number that another one starts with keeps its whole self."""
     out = {}
     for n in numbers:
         others = [m for m in numbers if m != n]
-        for i in range(1, len(n) + 1):
-            if not any(m.startswith(n[:i]) for m in others):
-                break
-        out[n] = n[:i]
+        out[n] = next((n[:i] for i in range(1, len(n)) if not any(m.startswith(n[:i]) for m in others)), n)
     return out
 
 
@@ -151,7 +190,7 @@ class Frway:
         self.df = d[dfo:dfo + DF_LEN]
         self.route_recs = _frame(d, unaddr(u32(self.df, DF_ROUTE[0])), unaddr(u32(self.df, DF_ROUTE_TAIL)))
         self.main_recs = _frame(d, unaddr(u32(self.df, DF_MAIN[0])), unaddr(u32(self.df, DF_MAIN_TAIL)))
-        self.routes = []
+        self.routes: list[tuple[bytes, list[Ramp]]] = []
         for r in self.route_recs:
             f = parse_route(r)
             self.routes.append((f['number'], [parse_main(m) for m in self.main_recs[f['first']:f['first'] + f['count']]]))
@@ -161,16 +200,19 @@ def content(routes):
     """(keys, rows, route records, main records) of [(number, [main record fields])]. The
     routes go in key order, a route's records in the order given, indexed from 0."""
     routes = sorted(routes, key=lambda t: t[0])
-    keys_of = route_keys([n for n, _ in routes])
+    keys_of = route_keys([key_text(n) for n, _ in routes])
     keys, rows, rrecs, mrecs = [], [], [], []
     for i, (number, recs) in enumerate(routes):
-        assert recs and len(number) <= ROUTE_MAX, number
-        lv = recs[0]['levels']
-        keys.append((keys_of[number], i, 1))
-        rows.append(struct.pack('>%dH' % len(lv), *lv) + struct.pack('>HHI', 0xffff, 0, i))
+        assert recs, number
+        lv = tuple(recs[0]['levels'])
+        assert 0 < len(lv) <= LADDER_MAX, (number, lv)
+        keys.append((keys_of[key_text(number)], i, 1))
+        rows.append(struct.pack('>%dH' % LADDER_MAX, *lv + (0xffff,) * (LADDER_MAX - len(lv)))
+                    + struct.pack('>HHI', 0xffff, 0, i))
+        assert len(rows[-1]) == ROW
         rrecs.append(route_record(number, lv, len(mrecs), len(recs)))
         for j, f in enumerate(recs):
-            mrecs.append(main_record(**dict(f, index=j, first=j == 0)))
+            mrecs.append(main_record(**numbered(f, j)))
     return keys, rows, rrecs, mrecs
 
 
