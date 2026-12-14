@@ -27,6 +27,8 @@ Only our own tiles. Do not point this at a factory tile: it calls clarion_tile.r
 which is banned there.
 """
 import json, os, re, struct, sys
+from collections.abc import Mapping, Sequence
+from typing import NotRequired, TypedDict, cast
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_format
 import clarion_tile
@@ -56,6 +58,73 @@ MAX_LANE_ENTRIES = 49 # lane entries of one extended record
 MAX_PATH = 8          # path pairs of one lane exit
 
 
+class LaneExit(TypedDict):
+    hops: int
+    side: int
+    mask: int
+    path: NotRequired[Sequence[tuple[int, int]]]
+
+
+class LaneEntry(TypedDict):
+    end: int
+    lanes: int
+    exits: Sequence[LaneExit]
+
+
+class SignEntry(TypedDict):
+    dir: int
+    pairs: list[tuple[int, int]]
+    text: str | bytes
+    attr_hi: NotRequired[int]
+
+
+class SignGroup(TypedDict):
+    hdr: int
+    entries: list[SignEntry]
+
+
+class EmptySub(TypedDict):
+    key: int
+
+
+class ExtendedSub(EmptySub):
+    ext: int
+
+
+class LaneSub(EmptySub):
+    lanes: Sequence[LaneEntry]
+    ext: NotRequired[int]
+
+
+class SignpostSub(EmptySub):
+    groups: list[SignGroup]
+    ext: NotRequired[int]
+    lanes: NotRequired[Sequence[LaneEntry]]
+
+
+type SubRecord = EmptySub | ExtendedSub | LaneSub | SignpostSub
+
+
+class RecordHeader(TypedDict):
+    code: tuple[int, int]
+    country: int
+
+
+class SignpostRecord(RecordHeader, total=False):
+    subs: Sequence[SubRecord] | None
+    ext: Sequence[int]
+
+
+class DecodedSignpostRecord(RecordHeader):
+    subs: list[EmptySub | ExtendedSub | SignpostSub]
+    ext: list[int]
+    toff: int
+    nwords: int
+
+
+type ParcelSigns = dict[tuple[int, int], list[SubRecord]]
+
+
 def group_hdr(side, heading):
     """High byte of a group header. side: 1 when the out link runs on to later points of its
     string, 2 to earlier ones. heading: the out link's compass sixteenth, 0 east, counter-clockwise."""
@@ -76,7 +145,7 @@ def exit_word(hops, side):
     return 0x1000 | hops << 5 | side << 3
 
 
-def lane_words(entries, fmt=clarion_format.DEFAULT):
+def lane_words(entries: Sequence[LaneEntry], fmt=clarion_format.DEFAULT):
     """An extended record that holds one lane list. entries = [dict(end, lanes,
     exits=[dict(hops, side, mask)])]: end is 1 when the in node is the last point of its
     string and 2 when the first, mask has bit 15 for the leftmost lane. An exit may carry
@@ -126,28 +195,28 @@ def parcel_code(row, col):
     return w0, w1
 
 
-def text_bytes(text):
+def text_bytes(text: str | bytes) -> bytes:
     """UTF-8, NUL-padded to a word; attr carries this padded length."""
     b = text if isinstance(text, bytes) else text.encode('utf-8')
     return b + b'\0' * (len(b) % 2)
 
 
-def sub_size(sub):
+def sub_size(sub: SubRecord) -> int:
     """Words of one sub-record including its link word."""
     if 'groups' in sub:
         return 17 + ('ext' in sub or 'lanes' in sub) + sum(2 + sum(4 + 1 + 2 * len(e['pairs']) for e in g['entries']) for g in sub['groups'])
     return 18 if 'ext' in sub or 'lanes' in sub else 17
 
 
-def sub_offsets(subs):
+def sub_offsets(subs: Sequence[SubRecord] | None) -> list[int]:
     """Link word L of each sub-record, in the order given; the first is FIRST_L."""
     out = []; L = FIRST_L
-    for s in subs or [{}]:
+    for s in subs or [EmptySub(key=0)]:
         out.append(L); L += sub_size(s)
     return out
 
 
-def encode(rec, fmt=clarion_format.DEFAULT):
+def encode(rec: SignpostRecord | DecodedSignpostRecord, fmt=clarion_format.DEFAULT) -> bytes:
     """Record bytes from a decoded or prepared record: dict(code, country, subs, ext=[words]).
 
     A sub-record is dict(key, groups=[dict(hdr, entries=[dict(dir, pairs=[(flag, ref)], text,
@@ -157,12 +226,12 @@ def encode(rec, fmt=clarion_format.DEFAULT):
     text block, addressed by the E words. A sub-record with lanes=[entries] instead gets
     its extended record from lane_words, after the two zero words the factory puts between
     the chain and the first one. Texts are shared by value, in the format's order."""
-    subs = rec.get('subs') or [dict(key=0)]
+    subs: Sequence[SubRecord] = rec.get('subs') or [EmptySub(key=0)]
     Ls = sub_offsets(subs)
     ext = list(rec.get('ext', ()))
     if any('lanes' in s for s in subs):
         assert not ext, 'raw extended records and lane lists in one record'
-        subs = [dict(s) for s in subs]
+        subs = [s.copy() for s in subs]
         ext = [0, 0]
         for s in subs:
             if 'lanes' not in s: continue
@@ -170,7 +239,8 @@ def encode(rec, fmt=clarion_format.DEFAULT):
             ext += lane_words(s['lanes'], fmt)
     order = []
     for s in subs:
-        for g in s.get('groups', ()):
+        if 'groups' not in s: continue
+        for g in s['groups']:
             for e in g['entries']:
                 b = text_bytes(e['text'])
                 if b not in order: order.append(b)
@@ -206,40 +276,47 @@ def encode(rec, fmt=clarion_format.DEFAULT):
     return out + bytes(-len(out) % fmt.sec4_pad)
 
 
-def decode(plain):
+def decode(plain: bytes) -> DecodedSignpostRecord:
     """The record as encode() takes it, plus toff and nwords. Text per entry is the padded bytes."""
     w = struct.unpack('>%dH' % (len(plain) // 2), plain)
     assert w[2] == 0x0009, 'not a section-4 record: kind %#x' % w[2]
     toff, tlen = w[6], w[7]
     block = plain[2 * toff:2 * (toff + tlen)] if toff != 0xffff else b''
-    subs = []; L = FIRST_L
+    subs: list[EmptySub | ExtendedSub | SignpostSub] = []
+    L = FIRST_L
     while True:
         nxt, size = w[L], w[L + 1]
         pairs = [(w[L + 2 + 2 * i], w[L + 3 + 2 * i]) for i in range(5)]
-        s = dict(key=w[L + size - 1])
+        key = w[L + size - 1]
         if pairs[2][0] != 0xffff:
             assert pairs[2][0] == 16, 'pair-3 offset %d at L=%d' % (pairs[2][0], L)
-            if w[L + 12] & 0x4000: s['key'], s['ext'] = w[L + size - 2], w[L + size - 1]
-            p = L + 16; s['groups'] = []
+            if w[L + 12] & 0x4000:
+                sign = SignpostSub(key=w[L + size - 2], ext=key, groups=[])
+            else:
+                sign = SignpostSub(key=key, groups=[])
+            p = L + 16
             for _ in range(pairs[2][1]):
-                g = dict(hdr=w[p] >> 8, entries=[]); n = w[p] & 0xff; p += 2
+                g = SignGroup(hdr=w[p] >> 8, entries=[]); n = w[p] & 0xff; p += 2
                 for _ in range(n):
                     attr, N, _, d = w[p:p + 4]; p += 4
                     k = (N - 1) // 2
-                    e = dict(dir=d, pairs=[(w[p + 2 * i], w[p + 1 + 2 * i]) for i in range(k)])
+                    refs = [(w[p + 2 * i], w[p + 1 + 2 * i]) for i in range(k)]
                     to = w[p + 2 * k]; p += N
-                    e['text'] = block[2 * to:2 * to + (attr & 0x3fff)]
+                    e = SignEntry(dir=d, pairs=refs, text=block[2 * to:2 * to + (attr & 0x3fff)])
                     if attr & 0xc000 != 0x4000: e['attr_hi'] = attr & 0xc000
                     g['entries'].append(e)
-                s['groups'].append(g)
+                sign['groups'].append(g)
+            subs.append(sign)
         elif w[L + 12] & 0x4000:
-            s['key'] = w[L + 16]; s['ext'] = w[L + 17]
-        subs.append(s)
+            subs.append(ExtendedSub(key=w[L + 16], ext=w[L + 17]))
+        else:
+            subs.append(EmptySub(key=key))
         if nxt == 0xffff: break
         L = nxt
     end = L + size
     ext_end = toff if toff != 0xffff else w[3] + 9   # not len(w): a QY7 record is padded
-    return dict(code=(w[0], w[1]), country=w[8], subs=subs, ext=list(w[end:ext_end]), toff=toff, nwords=len(w))
+    return DecodedSignpostRecord(code=(w[0], w[1]), country=w[8], subs=subs,
+                                 ext=list(w[end:ext_end]), toff=toff, nwords=len(w))
 
 
 def _refs(values):
@@ -273,13 +350,13 @@ def sign_text(dest, upper=False, fmt=clarion_format.DEFAULT):
         (places if len(places) > 1 else refs if len(refs) > 1 else places or refs or exits).pop()
 
 
-def record(row, col, country, subs=None, fmt=clarion_format.DEFAULT):
+def record(row, col, country, subs: Sequence[SubRecord] | None = None, fmt=clarion_format.DEFAULT):
     """(plain, compressed) for one parcel; without subs the 56-byte country-only form."""
-    p = encode(dict(code=parcel_code(row, col), country=country, subs=subs), fmt)
+    p = encode(SignpostRecord(code=parcel_code(row, col), country=country, subs=subs), fmt)
     return p, fmt.deflate(p)
 
 
-def road_parcels(t):
+def road_parcels(t: clarion_tile.Tile):
     """{(mesh y, mesh x): {slot: [column, ...]}} for section 2 level 1."""
     out = {}
     sec2 = [s for s in t['sections'] if s['id'] == 2][0]
@@ -293,28 +370,30 @@ def road_parcels(t):
     return {m: {s: sorted(set(c)) for s, c in rows.items() if c} for m, rows in out.items()}
 
 
-def make_dir(y, x, country, signs, fmt=clarion_format.DEFAULT):
+def make_dir(y, x, country, signs: Mapping[tuple[int, int], Sequence[SubRecord] | None],
+             fmt=clarion_format.DEFAULT) -> clarion_tile.Dir:
     """One level-1 section-4 directory for mesh (y, x), x as a directory stores it;
     signs = {(row, col): subs}."""
-    D = dict(off=0, kind=DIR_KIND, ab=(SLOTS, PAIRS), y=y, x=x, typ=DIR_TYPE,
+    D = clarion_tile.Dir(off=0, kind=DIR_KIND, ab=(SLOTS, PAIRS), y=y, x=x, typ=DIR_TYPE,
              box=(y + 1, y, x, (x + 1) & 0xffff), body=256, slots={}, nslots=SLOTS,
              empty_bodies={i: ABSENT * PAIRS for i in range(SLOTS)})
     add_records(D, country, signs, fmt)
     return D
 
 
-def add_records(D, country, signs, fmt=clarion_format.DEFAULT):
+def add_records(D: clarion_tile.Dir, country, signs: Mapping[tuple[int, int], Sequence[SubRecord] | None],
+                fmt=clarion_format.DEFAULT):
     """Write a record for each parcel in signs = {(slot, col): subs}, replacing one already
     there, and return how many were written."""
     y, x, n = D['y'], (D['x'] + fmt.x_base) & 0xffff, 0
     for slot in sorted({s for s, _ in signs}):
-        s = D['slots'].get(slot) or dict(tag=0, body=ABSENT * PAIRS, recs=[])
+        s = D['slots'].get(slot) or clarion_tile.Slot(tag=0, body=ABSENT * PAIRS, recs=[])
         body, recs = bytearray(s['body']), {r['k']: r for r in s['recs']}
         for col in sorted(c for r, c in signs if r == slot):
             plain, comp = record(y * 32 + slot, x * 32 + col, country, signs[(slot, col)], fmt)
             struct.pack_into('>II', body, 8 * col, len(comp) // 2, len(plain) // 2)
-            recs[col] = dict(k=col, raw=comp, words=len(plain) // 2); n += 1
-        D['slots'][slot] = dict(tag=0, body=bytes(body), recs=[recs[k] for k in sorted(recs)])
+            recs[col] = clarion_tile.Rec(k=col, raw=comp, words=len(plain) // 2); n += 1
+        D['slots'][slot] = clarion_tile.Slot(tag=0, body=bytes(body), recs=[recs[k] for k in sorted(recs)])
         D.get('empty_bodies', {}).pop(slot, None)
     return n
 
@@ -388,7 +467,7 @@ def update_header(hdr, ndirs, box):
 def load_signs(path, fmt=clarion_format.DEFAULT):
     """{(mesh y, mesh x): {(row, col): subs}} from rd_build's sidecar, entry texts as bytes."""
     side = json.load(open(path))
-    out = {}
+    out: dict[tuple[int, int], ParcelSigns] = {}
     for P in side['parcels']:
         subs = P['subs']
         for s in subs:
@@ -397,7 +476,8 @@ def load_signs(path, fmt=clarion_format.DEFAULT):
                 for e in g['entries']:
                     e['pairs'] = [tuple(p) for p in e['pairs']]
                     e['text'] = fmt.text(e['text'])
-        out.setdefault((P['y'], P['x']), {})[(P['row'], P['col'])] = subs
+        # The sidecar's pairs and texts now match the encoder's schema.
+        out.setdefault((P['y'], P['x']), {})[(P['row'], P['col'])] = cast(list[SubRecord], subs)
     return side, out
 
 
@@ -457,8 +537,8 @@ def main(argv):
     else:
         dirs = [make_dir(y, x, country, signs[(y, x)], fmt) for y, x in sorted(signs)]
         nrec = sum(len(s['recs']) for D in dirs for s in D['slots'].values())
-        sec = dict(id=4, count=0, taddr=0,
-                   levels=[dict(level=1, typ=DIR_TYPE, dirs=dirs)], table_words=0)
+        sec = clarion_tile.Section(id=4, count=0, taddr=0,
+                                   levels=[clarion_tile.Level(level=1, typ=DIR_TYPE, dirs=dirs)], table_words=0)
         t['sections'].append(sec)
         t['header'] = patch_header(t['header'], len(dirs), box, fmt)
     nw, _, _ = clarion_tile.table_words(sec)

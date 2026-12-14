@@ -161,7 +161,7 @@ class TestInteriorNodeMerge(unittest.TestCase):
         groups = rd_build.link_groups(P['links'], True)
         found = rd_build.find_signposts(P['links'], list(P['order']), P['index'], groups,
                                         {2: ramp['dest']}, upper=True)
-        self.assertEqual(len(found), 1, 'the ramp is still signed off the road that OSM left unsplit')
+        self.assertEqual(len(found), 2, 'the ramp is still signed off the road that OSM left unsplit, from both sides')
 
 
 class TestFactoryRoundTrip(unittest.TestCase):
@@ -398,7 +398,7 @@ class TestGuidanceWords(unittest.TestCase):
         nodes = [(pt[0], pt[1], pt[2], pt[5]) for pt in S[0]['pts'] if pt[5] is not None]
         self.assertEqual([(x, y) for _, x, y, _ in nodes], [self.NODES[0], self.NODES[1], self.NODES[2]])
         self.assertEqual([n['G'] for _, _, _, n in nodes], [None, 37, None])
-        occ = fa_encode.occurrence_words(fa_encode.build_record.last_index)
+        occ = fa_encode.occurrence_words(fa_encode.LAST.index)
         self.assertEqual(occ[0], [o for o, _, _, _ in nodes], 'occurrence_words names the x words')
         self.assertEqual(sec4_check.key_base(plain), 22)
 
@@ -440,7 +440,7 @@ class TestParcelInvariants(unittest.TestCase):
         gs = {}
         for s in found: gs.setdefault(s['exit'][0], {})[s['exit'][1]] = 0
         fa0, _ = fa_encode.build_record(1, 96, 898, 7, 9, nodes, chains, hws=hws, styles=styles, country=352, dirs=dirs, gs=gs)
-        occ = fa_encode.occurrence_words(fa_encode.build_record.last_index)
+        occ = fa_encode.occurrence_words(fa_encode.LAST.index)
         subs = rd_build.signpost_subs(found, occ, rd_build.ring_hops(fa0))
         for s, Lw in zip(subs, sec4_write.sub_offsets(subs)):
             for i, o in gs.items():
@@ -450,9 +450,9 @@ class TestParcelInvariants(unittest.TestCase):
         s4 = sec4_write.encode(dict(code=struct.unpack_from('>HH', fa, 0), country=352, subs=subs))
         return found, subs, fa, s4
 
-    def test_the_ramp_gets_one_sign_from_the_west(self):
+    def test_the_ramp_is_signed_from_the_west_first(self):
         found, subs, fa, s4 = self.build({20: {'destination': 'Akranes', 'destination:ref': '47'}})
-        self.assertEqual(len(found), 1)
+        self.assertEqual([f['approach'] for f in found], [(0, 0), (2, 0), (2, 2)], 'west at 18 degrees, then the crossing road at 72 and 108')
         s = found[0]
         self.assertEqual(s['text'], '0=AKRANES;2=47')
         self.assertEqual(s['bits'], sec4_write.APPROACH_FWD, 'the road link runs west to east into the junction')
@@ -506,11 +506,11 @@ class TestParcelInvariants(unittest.TestCase):
     def test_a_second_sign_for_one_in_link_is_dropped(self):
         nodes, idx, L, groups, chains = self.parcel()
         found = rd_build.find_signposts(L, nodes, idx, groups, {20: {'destination': 'Akranes'}}, upper=True)
-        rd_build.signpost_subs.dropped.clear()
-        subs = rd_build.signpost_subs(found + [dict(found[0], text='0=BORGARNES')], {i: list(range(0, 400, 20)) for i in range(3)},
+        rd_build.STATE.signpost_dropped.clear()
+        subs = rd_build.signpost_subs(found[:1] + [dict(found[0], text='0=BORGARNES')], {i: list(range(0, 400, 20)) for i in range(3)},
                                       lambda a, b: 1)
         self.assertEqual(len(subs[0]['groups'][0]['entries']), 1)
-        self.assertEqual(rd_build.signpost_subs.dropped['second sign for one in link'], 1)
+        self.assertEqual(rd_build.STATE.signpost_dropped['second sign for one in link'], 1)
 
     def test_rings_survive_the_g_words(self):
         _, _, fa, _ = self.build({20: {'destination': 'Akranes'}})
@@ -550,6 +550,88 @@ class TestParcelInvariants(unittest.TestCase):
         b = fa_encode.build_record(1, 96, 898, 7, 9, nodes, chains, hws=hws, styles=styles, country=352, gs={})
         self.assertEqual(a, b)
         self.assertEqual(sec4_check.check_pair(a[0], None), [])
+
+
+class TestApproachInTrueAngles(unittest.TestCase):
+    """A level-1 parcel unit is about 0.66 as wide as it is tall at 64 N, so the approach
+    is picked on headings scaled by kx. The junctions are from Iceland parcel (96, 902, 5, 6)
+    and (96, 902, 4, 3)."""
+    KX = 0.655
+
+    def found(self, J, ends, ramp_to, kx):
+        nodes = [J, ramp_to] + [e for e, _ in ends]
+        idx = {n: i for i, n in enumerate(nodes)}
+        L = [(J, ramp_to, 100, 20, None, 'trunk_link', None, None, [], 0, 1, None)]
+        L += [(e, J, 30, 30 + i, 'X', 'tertiary', None, None, [], 1 + i, d, None) for i, (e, d) in enumerate(ends)]
+        return L, rd_build.find_signposts(L, nodes, idx, rd_build.link_groups(L, True), {20: {'destination:ref': '49'}}, True, kx)
+
+    def test_the_straighter_approach_is_the_one_in_true_angles(self):
+        # Viðarhöfði, 64.12474 N 21.79749 W: 75 against 86 degrees in parcel units, 87 against 80 on the ground
+        args = (984, 2022), [((993, 2001), 0), ((982, 2047), 0)], (844, 2001)
+        L, f = self.found(*args, 1.0)
+        self.assertEqual(f[0]['approach'][0], 1, 'parcel units pick the arm from the south')
+        L, f = self.found(*args, self.KX)
+        self.assertEqual([x['approach'][0] for x in f], [2, 1], 'the arm from the north turns less; the other is under 110 and signed too')
+
+    def test_no_departure_limit(self):
+        # Fífuhvammsvegur: the ramp's one approach turns 100.2 degrees on the ground
+        args = (1957, 1702), [((1949, 1708), 1)], (1968, 1711)
+        self.assertEqual(len(self.found(*args, self.KX)[1]), 1)
+
+
+class TestFactoryApproach(unittest.TestCase):
+    """The approach the factory signed at four junctions of the 2017 European QY8 card
+    (218-120), points as stored. An arm is (next point, highway, sense, way): sense 'in'
+    arrives one-way, 'out' leaves one-way, 'both' is two-way."""
+    SIGN = {'destination': 'X'}
+
+    def found(self, J, arms, kx, signs):
+        nodes = [J] + [p for p, _, _, _ in arms]
+        idx = {n: i for i, n in enumerate(nodes)}
+        L = [((J, p) if sense == 'out' else (p, J)) + (30, way, None, hw, None, None, [], i, int(sense != 'both'), None)
+             for i, (p, hw, sense, way) in enumerate(arms)]
+        return rd_build.find_signposts(L, nodes, idx, rd_build.link_groups(L, True), signs, True, kx)
+
+    def test_an_exit_signed_at_124_degrees(self):
+        # B38R070R 9f6f ca4d, 0=BENAVENTE;2=A-52: off a roundabout, signed from the ring
+        f = self.found((1693, 1575), [((1703, 1563), 'trunk', 'in', 1), ((1679, 1578), 'trunk', 'out', 2),
+                                      ((1711, 1578), 'trunk_link', 'out', 3)], 1.1164, {3: self.SIGN})
+        self.assertEqual([x['approach'] for x in f], [(0, 0)])
+
+    def test_the_straighter_of_two_arms(self):
+        # B48R060R a45e d11f, 2=N57: 72 degrees from the east, 108 from the west, signed from the east
+        arms = [((1979, 1021), 'tertiary', 'both', 1), ((1920, 1016), 'tertiary', 'both', 2), ((1942, 993), 'tertiary_link', 'out', 3)]
+        f = self.found((1948, 1018), arms, 0.9945, {3: self.SIGN})
+        self.assertEqual(f[0]['approach'], (0, 0))
+        self.assertEqual(len(f), 2, 'the factory left the second arm out here; under 110 degrees it signs it on 2 exits in 3')
+
+    def test_a_second_arm_past_110_degrees_is_not_signed(self):
+        # B48R060R a41d d06d, 0=REIMS;2=A5: 8 degrees from one side, 171 from the other
+        f = self.found((211, 938), [((249, 1006), 'secondary', 'both', 1), ((187, 892), 'secondary', 'both', 2),
+                                    ((173, 887), 'secondary_link', 'out', 3)], 1.0015, {3: self.SIGN})
+        self.assertEqual([x['approach'] for x in f], [(0, 0)])
+
+    def test_a_fork_is_signed_from_the_ramp(self):
+        # B48R060R a43f d00c, 0=LA CHAPELLE-SAINT-LUC: one ramp in, two out
+        arms = [((2047, 1476), 'primary_link', 'in', 1), ((2003, 1477), 'primary_link', 'out', 2), ((2006, 1479), 'primary_link', 'out', 3)]
+        f = self.found((2025, 1477), arms, 0.9974, {2: self.SIGN})
+        self.assertEqual([x['approach'] for x in f], [(0, 0)])
+        self.assertEqual(self.found((2025, 1477), arms, 0.9974, {1: self.SIGN, 2: self.SIGN}), [], 'the sign came with the ramp')
+
+    def test_a_side_road_joining_a_ramp_adds_no_sign(self):
+        # B48R060R a44f d01c: the ramp is signed where it starts; the factory has no sign here
+        arms = [((1310, 1464), 'primary_link', 'in', 1), ((1310, 1585), 'primary_link', 'out', 1), ((1288, 1499), 'service', 'in', 2)]
+        self.assertEqual(self.found((1309, 1513), arms, 0.9958, {1: self.SIGN}), [])
+        arms[1] = ((1310, 1585), 'primary_link', 'out', 3)
+        f = self.found((1309, 1513), arms, 0.9958, {3: self.SIGN})
+        self.assertEqual([x['approach'] for x in f], [(2, 0)], 'a ramp signed from here on takes the side road, not the ramp before it')
+
+    def test_a_ramp_merging_from_the_far_side_does_not_take_the_sign_away(self):
+        # Iceland, 64.09789 N 21.79318 W: two ramps both tagged 2=413 meet the road at one node
+        arms = [((900, 1000), 'secondary', 'both', 1), ((1100, 1000), 'secondary', 'both', 2),
+                ((1090, 1040), 'secondary_link', 'in', 3), ((1100, 1030), 'secondary_link', 'out', 4)]
+        f = self.found((1000, 1000), arms, 0.655, {3: self.SIGN, 4: self.SIGN})
+        self.assertEqual([x['approach'] for x in f], [(0, 0)])
 
 
 if __name__ == '__main__':

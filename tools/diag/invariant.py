@@ -32,7 +32,7 @@ for fn in sys.argv[1:]:
                             cls[('w2=%#x' % w[2], 'raised', type(e).__name__)] = \
                                 cls.get(('w2=%#x' % w[2], 'raised', type(e).__name__), 0) + 1
                             continue
-                        gi, base = rec['gi'], 4 * w[rec['gi']]
+                        gi = rec.get('gi', 9); base = 4 * w[gi]
                         table = [struct.unpack_from('>HH', plain, base + 4 * i) for i in range(rec['nlayers'])]
                         end = max([o + l for o, l in table if o != 0xffff] + [rec['nlayers']]) if rec['nlayers'] else 0
                         k = ('w2=%#x' % w[2], 'byte-exact' if exact else 'rebuild differs',

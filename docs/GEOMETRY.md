@@ -138,8 +138,16 @@ kind and count word and, for all but the last, the word offset where it ends. Sh
 never split a subgroup by count. One polygon subgroup holds up to 676 shapes (QY7 `B48R060R`
 parcel `a75f d062`, layer 9; 581 in the same parcel on QY8) and a point subgroup 4,095.
 The QY7 database keeps one subgroup per kind and mixes types in it. The QY8 ones open a
-subgroup per type, in rising type order except layer 7 (lakes 0x15, then bays 0x14) and 0x25
-last on layer 5. We write one subgroup per layer. The largest level-2 record is 208,744 bytes
+subgroup per type on polygon and line layers, in rising type order except layer 7 (lakes
+0x15, then bays 0x14) and 0x25 last on layer 5; no subgroup there holds two types. Layer 3
+has two or more types in 27,032 level-1 and 7,984 level-2 records of the 2017 European card
+and layer 7 in 1,041 and 1,228, always in that order. `clarion_bg.typed_group` writes this
+when the format has `bg_by_type`, and rebuilds every one-kind group of layers 0 to 11 on the
+2014, 2016 and 2017 European cards from its shapes (9,801,592 groups, 52 tiles a card).
+Three cases are measured and not written: layers 8 and 9 hold one type as polygons and
+lines, polygons first on QY8 and lines first on QY7 (82,021 groups); layer 11 puts 0xcb
+after 0x07 and before 0x09 and 0x0a, with 0xca last (920 groups); and the point layer 25 is
+one subgroup with its types mixed in both databases. The largest level-2 record is 208,744 bytes
 plain (QY7 `B48R068R` parcel `a4af cf22`) and 144,936 on QY8 (`B48R060R` parcel `a62f d022`).
 
 Polygons repeat the first vertex last. Long straight edges are walked in +/-127 steps. A
@@ -321,6 +329,35 @@ record to four bytes and lists no approach for a sign reached over one link. A r
 gets a plate on the junction view only when a letter leads it (`E75`); the factory writes
 Finnish national roads bare and first (`2=4:E75`), and so do we.
 
+The approach `rd_build.find_signposts` writes is the link the ramp turns least from, among
+the links traffic can arrive on, with no limit on the angle, and any other such link that
+turns 110 degrees or less. Measured on every one-way slip exit (link code 3) of the 2014,
+2016 and 2017 European QY8 cards, parcel-edge nodes left out, angles on the ground:
+
+- Off a road, with no ramp arriving, the straightest arm is signed on 23,972 of 25,078 signed exits (95.6%)
+  with two or more arms. 1,238 of the 87,767 signed arms on the 2014 card turn more than 100
+  degrees. A ramp's only arm is signed as often at 100 to 130 degrees (54 of 70) as at 60 to
+  100 (1,589 of 1,998).
+- A second arm is signed too on 3,293 of 4,815 two-arm exits where it turns under 110
+  degrees, on 220 of 727 at 110 to 120, and on 259 of 18,445 past 120 (2014 card). Three in
+  four such pairs carry one text. With the second arm the rule fits 80,771 of 84,238, 84,364
+  of 87,880 and 86,442 of 90,031 signed exits (95.9%, 96.0%, 96.0%); the straightest arm
+  alone fits 94.8%.
+- At a fork, one ramp in and two out, the sign comes from the ramp: 11,871 of 11,909,
+  12,479 of 12,510 and 12,971 of 13,007 signed exits.
+- Where a ramp only goes on and a side road joins, the factory signs from the side road, not
+  the ramp (10,888 of 14,110 signed exits fit the rule on the arms that are not the ramp). It
+  repeats the sign the ramp got where it started on 983 of 87,453 such nodes, and on 164 of
+  11,725 forks, so a ramp that runs on from one with the same sign gets no second one. That
+  holds only when the ramp before it is the straightest arm: OSM signs are often a bare road
+  number, and two ramps that meet a road at one node can carry the same one.
+
+All told the rule gives the factory's set of approaches on 103,530 of 110,257, 107,773 of
+114,548 and 110,639 of 117,570 signed slip exits (93.9%, 94.1%, 94.1%). The rule it
+replaces, the straightest road within 100 degrees and never a ramp, fits 79%. Over every sign
+of the cards, slip or not, 9% of approaches turn more than 100 degrees and the count thins
+out evenly to 160.
+
 Lanes hang on the in link's node record instead. Its sub-record has `0x4000` in word 12
 and, after the key, the offset E of an extended record. Two zero words sit between the
 last sub-record and the first extended record. At E come five (offset, count) pairs, of
@@ -436,14 +473,22 @@ and a stock 2017 QY8 card (B50R068R, B58R060R, B68R050R and its LEV3456R.DAT). `
 holds a rule for each unless noted.
 
 - Link code. The top nibble of shape word 3 and of graph w4 is one code per link: 0 plain,
-  1 carriageway, 3 slip road, 7 roundabout ring, with 2, 5, 6, 8 and 9 seen and not named. At
+  1 carriageway, 2 motorway connector, 3 slip road, 6 loop off a motorway and back (a lay-by
+  or a service area), 7 roundabout ring, with 5, 8 and 9 seen and not named. At
   levels 1 and 2 every link of a shape carries the shape's code in the graph (3,812,205 of
   3,812,205 level-1 links, 187,373 of 187,373 at level 2) and no shape has links of two
   codes. At levels 4 and 5 the same holds (699,090 of 699,120 on QY8, 499,073 of 499,085 on
   QY7), and a level-4 link has the code of its level-2 links (24,373 of 24,373). The writer
   sets 7 from `junction=roundabout|circular`, and 3 on both formats for a `motorway_link` or a
   one-way `*_link` on a connector of 120 m or more. That last rule matches the factory on 87.1% of a
-  UK sample and 88.2% of a Finnish QY7 one; code 1 follows no rule found yet.
+  UK sample and 88.2% of a Finnish QY7 one. A slip is class 6 or 7, never its road's class, and
+  codes 2 and 6 go on the `motorway_link` ways that touch motorways only (ROAD-CLASSES.md).
+  A ring is class 6, 7 or 9 by the levels that carry it, one class for the whole ring
+  (ROAD-CLASSES.md).
+  Code 1 is one carriageway of a divided road, one-way on all 2,608 class 1-2 links that have
+  it on QY7 B58R050R; classes 1 and 2 never have code 0 there or on QY8 B48R060R (0 of 80,634).
+  The writer sets it on every `motorway` way. On classes 3 to 7 it marks the divided roads
+  only (3,231 of 30,635 class-3 links in Finland) and the writer leaves those at 0.
 - Junction field. Bits 11-9 of shape word 3 and of graph w4 say what a link is inside a
   junction: 0 on 98.3% of links, 1 on a link inside a junction (1.1% on QY8 B48R060R, median
   18 units, 97% under 60), 2 on a turning link (0.6%, three in four one-way), 3 rare. Shape and

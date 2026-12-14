@@ -58,9 +58,36 @@ class RepeatedNames(unittest.TestCase):
         rows = [row('Polna', '1', 50.521, 21.441), row('Polna', '2', 53.721, 18.491), row('Lipowa', '2', 53.751, 18.521),
                 row('Kauppakatu', '3', 60.98, 25.66)]
         out, home = S.assign(rows)
-        self.assertEqual(home, {'OSIEK': 1, self.SECOND: 2})
+        self.assertEqual(S.among, {1: ['OSIEK', self.SECOND], 2: ['OSIEK', self.SECOND]}, 'both rows stand for either number')
+        self.assertEqual(home, {}, 'a row whose name is shared is not one merged away')
         self.assertEqual([(k, s) for k, s, _kh, _h in out], [('OSIEK', 0), (self.SECOND, 0), (self.SECOND, 1), ('LAHTI', 0)])
         self.assertEqual([self.TREE[k][0] for k, *_ in out], [(6, 1, 4), (6, 2, 9), (6, 2, 9), (6, 1, 1)])
+
+
+class Gmina(unittest.TestCase):
+    """Poland: the boundary of a rural gmina is `gmina X` in OSM, X (GMINA) or X on the card."""
+    TREE = {'LIPNO': ((6, 1, 1), {'LIPNO': 0}), 'LIPNO (GMINA)': ((6, 1, 2), {'WOLA': 0}), 'OSIEK': ((6, 1, 3), {'OSIEK': 0}),
+            'BRESLAU': ((6, 1, 4), {'WROCLAW': 0})}
+    RECORDS = [('LIPNO', 'POLNA', 0, 52.84, 19.17), ('LIPNO (GMINA)', 'POLNA', 0, 52.80, 19.10), ('OSIEK', 'POLNA', 0, 50.52, 21.44),
+               ('BRESLAU', 'POLNA', 0, 51.11, 17.03)]
+    NAMES = {'Lipno': ['Lipno'], 'gmina Lipno': ['gmina Lipno'], 'gmina Osiek': ['gmina Osiek'], 'Wrocław': ['Wrocław'],
+             'gmina Nowa': ['gmina Nowa']}
+
+    def test_the_card_spelling_of_a_gmina(self):
+        S = settle.Settler(self.TREE, self.RECORDS, self.NAMES, settle.folder(V5))
+        self.assertEqual(S.kunta_of, {'lipno': 'LIPNO', 'gmina lipno': 'LIPNO (GMINA)', 'gmina osiek': 'OSIEK'})
+        out, _ = S.assign([row('Polna', 'gmina Lipno', 52.84, 19.17), row('Polna', 'Lipno', 52.80, 19.10)], boundary_keys=True)
+        self.assertEqual([k for k, *_ in out], ['LIPNO (GMINA)', 'LIPNO'], 'the boundary decides, not the nearer record')
+
+    def test_a_boundary_no_row_is_named_after(self):
+        rows = [row('Polna', 'Wrocław', 51.11, 17.03), row('Polna', 'gmina Nowa', 50.53, 21.45)]
+        with self.assertRaises(SystemExit):
+            settle.Settler(self.TREE, self.RECORDS, {'gmina Nowa': ['gmina Nowa']}, settle.folder(V5)).assign(
+                [row('Polna', 'gmina Nowa', 54.5, 18.5)], boundary_keys=True)
+        S = settle.Settler(self.TREE, self.RECORDS, self.NAMES, settle.folder(V5), town_first=True)
+        out, home = S.assign(rows, boundary_keys=True)
+        self.assertEqual(home, {'BRESLAU': 'wrocław'}, 'a row under another name is found as a merged one is: by its records')
+        self.assertEqual([(k, kh) for k, _s, kh, _h in out], [('BRESLAU', settle.KUNTA_PATHS[0]), ('OSIEK', settle.KUNTA_PATHS[2])])
 
 
 class Rules(unittest.TestCase):
@@ -79,6 +106,12 @@ class Rules(unittest.TestCase):
     def test_one_factory_settlement_wins_over_position(self):
         out, _ = self.assign(row('Hämeenkatu', '837', 61.45, 23.85))
         self.assertEqual(out, [('TAMMERFORS', 0, 'a: municipality number', 'b: one factory settlement')])
+
+    def test_boundary_name_matches_a_stock_alias_before_position(self):
+        municipalities = {398: MUNICIPALITIES[398], 'Tampere': MUNICIPALITIES[837]}
+        S = settle.Settler(TREE, RECORDS, municipalities, self.fold)
+        out, _ = S.assign([row('Hämeenkatu', 'Tampere', *CITY)], boundary_keys=True)
+        self.assertEqual(out[0][:2], ('TAMMERFORS', 0))
 
     def test_several_settlements_take_the_nearest_record_of_the_name(self):
         out, _ = self.assign(row('Salpausseläntie', '398', 61.001, 25.601), row('Salpausseläntie', '398', 60.979, 25.66))

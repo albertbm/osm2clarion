@@ -143,7 +143,7 @@ CLEAN = {'\u2018': "'", '\u2019': "'", '\u00b4': "'", '`': "'", '\u201c': '"', '
          '\xa0': ' ', '\u2013': '-', '\u2014': '-', '\u200b': ''}   # typographic characters the keyboard cannot reach
 
 
-def clean_name(name):
+def clean_name(name: str):
     return ' '.join(''.join(CLEAN.get(c, c) for c in name).split())
 
 

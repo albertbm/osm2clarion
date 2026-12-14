@@ -25,13 +25,28 @@ import lev_roads
 import rd_build
 
 
+def merge_dirs(old, new):
+    """The coarse graph directory of a file that kept its other parcels' graph: ours fills the
+    slots that road_strip emptied. A file with no graph takes ours whole."""
+    if not old:
+        return [new]
+    if len(old) != 1 or any(old[0][k] != new[k] for k in ('box', 'cols', 'y', 'x', 'typ', 'pairs')):
+        raise SystemExit('the coarse graph of the file does not share the grid of ours')
+    D = old[0]
+    for i, row in enumerate(new['rows']):
+        if row is None: continue
+        mine = D['rows'][i] or [None] * len(row)
+        D['rows'][i] = [b if b is not None else a for a, b in zip(mine, row)]
+    return [D]
+
+
 def add(src, out, P, ways, l2_tiles=()):
     with open(src, 'rb') as f:
         lev = lev_file.read(f.read())
     if lev['fmt'] is not P.fmt:
         raise SystemExit('%s is %s, the profile says %s' % (src, lev['fmt'].name, P.fmt.name))
     rd_build.use_profile(P)
-    levels = {L['level']: L['dirs'] for L in lev['sections'][0]['levels']}
+    levels = {L['level']: L['dirs'] for L in lev_file.section(lev, 0)['levels']}
     stats = lev_roads.build(levels, ways, P.mesh_origin, P.country, keep=True,
                             only=(3,) if l2_tiles else (3, 4, 5))
     if l2_tiles:
@@ -39,15 +54,26 @@ def add(src, out, P, ways, l2_tiles=()):
         import lev_graph
         dirs, gstats = lev_graph.build(ways, P, list(l2_tiles))
         # the route line is drawn from the shape of each graph link, so both come from one graph
-        stats.update({k: v[:4] for k, v in lev_roads.graph_build(levels, gstats['shapes'], P.country, keep=True).items()})
-        for L in lev['sections'][1]['levels']:
-            if L['level'] in dirs: L['dirs'] = [dirs[L['level']]]
+        stats.update({k: v[:4] for k, v in lev_roads.graph_build(levels, gstats.shapes, P.country, keep=True).items()})
+        had_graph = any(L['dirs'] for L in lev_file.section(lev, 1)['levels'])
+        for L in lev_file.section(lev, 1)['levels']:
+            if L['level'] in dirs: L['dirs'] = merge_dirs(L['dirs'], dirs[L['level']])
+        if had_graph and P.cells:
+            import road_strip
+            squares = road_strip.cell_squares(P.cells)
+            graph = {L['level']: L['dirs'][0] for L in lev_file.section(lev, 1)['levels'] if L['level'] in dirs and L['dirs']}
+            span = {lv: [(i, c) for i, row in enumerate(D['rows']) for c in range(D['cols'])] for lv, D in graph.items()}
+            cut = {lv: {(i, c) for i, c in span[lv] if road_strip.parcel_in_cells(lv, graph[lv], i, c, squares, lev['fmt'].x_base)} for lv in graph}
+            ours = {lv: {(i, c) for i, row in enumerate(dirs[lv]['rows']) if row for c in range(dirs[lv]['cols'])
+                         if row[2 * c if lev_graph.two_records(lev['fmt'], lv) else c] is not None} for lv in graph}
+            stats.update({'seam %s' % k: v for k, v in lev_graph.seal_seams(graph, ours, cut, lev['fmt']).items()})
         cells = lev_build.arcmin(*lev_build.cells_box(P.cells))
-        fields = dict(lev['fields'])
-        fields['box_rows'] = [(sid, r) for sid, r in fields['box_rows'] if sid != 2] + [
-            (2, [(5, 0, tuple(P.bounds)), (4, 0, cells)])]
-        lev['fields'] = fields
-        stats.update({'graph %d' % k: gstats[k] for k in (4, 5)})
+        if not had_graph:   # a file that kept its graph keeps its boxes
+            fields = lev['fields'].copy()
+            fields['box_rows'] = [(sid, r) for sid, r in fields['box_rows'] if sid != 2] + [
+                (2, [(5, 0, tuple(P.bounds)), (4, 0, cells)])]
+            lev['fields'] = fields
+        stats.update({'graph %d' % k: gstats.counts[k] for k in (4, 5)})
     b = lev_file.write(lev)
     with open(out, 'wb') as f:
         f.write(b)
@@ -69,6 +95,8 @@ if __name__ == '__main__':
     stats, size = add(argv[0], argv[1], P, json.load(open(rpath)), l2_tiles)
     for level in (3, 4, 5):
         print('level %d roads: %d records, %d shapes, %d points, %d route labels' % ((level,) + tuple(stats[level])))
+    for k in sorted(k for k in stats if isinstance(k, str) and k.startswith('seam ')):
+        print('%s: %d' % (k, stats[k]))
     for level in (4, 5):
         if 'graph %d' % level in stats:
             print('level %d graph: %d records, %d nodes, %d links' % ((level,) + tuple(stats['graph %d' % level])))

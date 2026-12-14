@@ -26,10 +26,11 @@ def decode_tile(d):
                     lon0, lat0, w, h = parcel_geo(level, D['y'], (D['x'] + fmt.x_base) & 0xffff, row, col)
                     for li, g in rec['layers'].items():
                         if 'raw' in g: continue
-                        for sh in g['shapes']:
-                            coords = [(lon0 + x / UNITS * w, lat0 + y / UNITS * h) for x, y in sh['pts']]
-                            yield dict(level=level, y0=D['y'], x0=D['x'], row=row, col=col, layer=li,
-                                       type=sh['type'], kind=g['kind'], coords=coords)
+                        for sub in [g] + g.get('more', []):
+                            for sh in sub['shapes']:
+                                coords = [(lon0 + x / UNITS * w, lat0 + y / UNITS * h) for x, y in sh['pts']]
+                                yield dict(level=level, y0=D['y'], x0=D['x'], row=row, col=col, layer=li,
+                                           type=sh['type'], kind=sub['kind'], coords=coords)
 
 def to_geojson(feats):
     out = []

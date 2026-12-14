@@ -4,7 +4,7 @@ and the profile setting that picks one.
 
 osm: addr:street and addr:housenumber (addr:postcode, addr:city where present) on nodes,
 closed building ways and multipolygon relations of a pbf. A building's point is the mean of
-its first outer ring. The municipality is not looked up, so svf is empty.
+its first outer ring. The containing administrative boundary supplies svf.
 
 ryhti: a CSV pulled from the Ryhti open_address service (columns in docs/ADDRESS-IMPORT.md).
 Address data: Syke, Ryhti, CC BY 4.0, https://www.syke.fi/fi/ymparistotieto/kayttolupa-ja-vastuut
@@ -12,6 +12,15 @@ Address data: Syke, Ryhti, CC BY 4.0, https://www.syke.fi/fi/ymparistotieto/kayt
 import csv
 import re
 import sys
+from collections.abc import Iterable, Iterator
+from itertools import islice
+from pathlib import Path
+from typing import NotRequired, TypedDict, cast
+
+import numpy as np
+import shapely
+from shapely.geometry import MultiPolygon, Polygon
+from shapely.geometry.base import BaseGeometry
 
 _NUM = re.compile(r'^\s*(\d+)\s*([^\W\d_])?\s*(?:[-–/].*)?$')
 
@@ -54,10 +63,26 @@ def split_housenumber(text):
     return m.group(1), (m.group(2) or '').upper()
 
 
-def _row(street, num, letter, post, lat, lon, svf='', town='', **more):
-    return dict(street=street, dative='', svf=svf, num=num, letter=letter,
-                post=int(post) if str(post or '').strip().isdigit() else 0,
-                lat=lat, lon=lon, town=town, **more)
+class AddrRow(TypedDict):
+    street: str
+    dative: str
+    svf: str
+    num: str
+    letter: str
+    post: int
+    lat: float
+    lon: float
+    town: NotRequired[str]
+    street_swe: NotRequired[str]
+
+
+def _row(street, num, letter, post, lat, lon, svf='', town='', street_swe=None) -> AddrRow:
+    row = AddrRow(street=street, dative='', svf=svf, num=num, letter=letter,
+                  post=int(post) if str(post or '').strip().isdigit() else 0,
+                  lat=lat, lon=lon, town=town)
+    if street_swe is not None:
+        row['street_swe'] = street_swe
+    return row
 
 
 def _inside(lat, lon, box):
@@ -65,7 +90,7 @@ def _inside(lat, lon, box):
     return lo_lat <= lat <= hi_lat and lo_lon <= lon <= hi_lon
 
 
-def ryhti_addresses(path, box=None, municipalities=None):
+def ryhti_addresses(path, box=None, municipalities=None) -> Iterator[AddrRow]:
     with open(path, encoding='utf-8', newline='') as f:
         for r in csv.DictReader(f):
             street = (r['street'] or '').strip()
@@ -98,6 +123,9 @@ class Row:
         except AttributeError:
             raise KeyError(k) from None
 
+    def __setitem__(self, k, v):
+        setattr(self, k, v)
+
     def get(self, k, default=None):
         return getattr(self, k, default)
 
@@ -113,7 +141,7 @@ class Row:
     __hash__ = object.__hash__
 
 
-def _osm_row(tags, lat, lon, box, places=False):
+def _osm_row(tags, lat, lon, box, places=False) -> AddrRow | None:
     """`places` takes addr:place for the street of an address that has none: a village with no
     street names, where the house numbers run through the whole place."""
     street = (tags.get('addr:street') or '').strip()
@@ -124,8 +152,9 @@ def _osm_row(tags, lat, lon, box, places=False):
     hn = split_housenumber(tags.get('addr:housenumber'))
     if not street or hn is None or not _inside(lat, lon, box):
         return None
-    return Row(**_row(sys.intern(street), sys.intern(hn[0]), sys.intern(hn[1]), (tags.get('addr:postcode') or '').strip(),
-                      lat, lon, '', sys.intern(city)))
+    # a Row reads and writes like the AddrRow it is made of
+    return cast(AddrRow, Row(**_row(sys.intern(street), sys.intern(hn[0]), sys.intern(hn[1]),
+                                    (tags.get('addr:postcode') or '').strip(), lat, lon, '', sys.intern(city))))
 
 
 PLACE_CELL = 0.005      # degrees: the grid osm_place_cells answers in, about 350 by 550 m
@@ -158,16 +187,49 @@ def osm_place_cells(pbf, box):
     return out
 
 
-def osm_addresses(pbf, box, places=False):
+class MunicipalityLookup:
+    def __init__(self, boundaries: Iterable[tuple[str, BaseGeometry]], names: dict[str, list[str]] | None = None):
+        self.names = names if names is not None else {}
+        # Prefer the smaller boundary where two relations cover the same point.
+        ordered = sorted(boundaries, key=lambda b: (b[1].area, b[0]))
+        self.keys = [key for key, _ in ordered]
+        self.tree = shapely.STRtree([geom for _, geom in ordered])
+        shapely.prepare(self.tree.geometries)
+
+    def lookup(self, lats: Iterable[float], lons: Iterable[float]) -> list[str]:
+        points = shapely.points(list(lons), list(lats))
+        point_ids, area_ids = self.tree.query(points)
+        inside = shapely.covers(self.tree.geometries[area_ids], points[point_ids])
+        chosen = np.full(len(points), len(self.keys), dtype=int)
+        np.minimum.at(chosen, point_ids[inside], area_ids[inside])
+        keys = self.keys + ['']
+        return [keys[i] for i in chosen]
+
+
+def osm_addresses(pbf, box, municipalities: MunicipalityLookup | None = None, places=False) -> Iterator[AddrRow]:
+    if municipalities is None:
+        municipalities = osm_municipalities(pbf)
+    rows = _osm_points(pbf, box, places)
+    while batch := list(islice(rows, 4096)):
+        keys = municipalities.lookup((r['lat'] for r in batch), (r['lon'] for r in batch))
+        for row, key in zip(batch, keys):
+            row['svf'] = key
+            yield row
+
+
+def _osm_points(pbf, box, places=False) -> Iterator[AddrRow]:
     import osmium
+    import osmium.filter
+    import osmium.osm
+
     key = osmium.filter.KeyFilter('addr:housenumber')
     fp = osmium.FileProcessor(pbf).with_areas(key).with_filter(key)
     for o in fp:
-        if o.is_node():
+        if isinstance(o, osmium.osm.Node):
             if not o.location.valid():
                 continue
             lat, lon = o.location.lat, o.location.lon
-        elif o.is_area():
+        elif isinstance(o, osmium.osm.Area):
             ring = next(iter(o.outer_rings()), None)
             pts = [(n.lat, n.lon) for n in ring] if ring is not None else []
             if not pts:
@@ -175,20 +237,42 @@ def osm_addresses(pbf, box, places=False):
             lat = sum(p[0] for p in pts) / len(pts)
             lon = sum(p[1] for p in pts) / len(pts)
         else:
+            if isinstance(o, osmium.osm.Changeset):
+                # Keep the original AttributeError for changeset input.
+                getattr(o, 'is_node')()
             continue
         row = _osm_row(o.tags, lat, lon, box, places)
         if row:
             yield row
 
 
-def osm_municipalities(pbf, admin_level='8'):
-    """{ref: [name, name:fi, name:sv]} of the administrative boundary relations at one level
-    that carry a ref; in Finland the ref is the municipality number."""
+def osm_municipalities(pbf: str | Path, admin_level='8') -> MunicipalityLookup:
+    """Index relation geometry and retain all names used to match the card's area tree."""
     import osmium
-    out = {}
-    fp = osmium.FileProcessor(pbf, osmium.osm.RELATION).with_filter(osmium.filter.KeyFilter('admin_level'))
+    import osmium.filter
+    import osmium.geom
+    import osmium.osm
+
+    key_filter = osmium.filter.KeyFilter('admin_level')
+    fp = osmium.FileProcessor(pbf).with_areas(key_filter).with_filter(key_filter)
+    names: dict[str, list[str]] = {}
+    boundaries: list[tuple[str, BaseGeometry]] = []
+    factory = osmium.geom.WKBFactory()
     for o in fp:
-        t = o.tags
-        if t.get('boundary') == 'administrative' and t.get('admin_level') == admin_level and (t.get('ref') or '').isdigit():
-            out.setdefault(int(t['ref']), []).extend(t.get(k) for k in ('name', 'name:fi', 'name:sv') if t.get(k))
-    return out
+        if not isinstance(o, (osmium.osm.Relation, osmium.osm.Area)):
+            continue
+        if o.tags.get('boundary') != 'administrative' or o.tags.get('admin_level') != admin_level:
+            continue
+        aliases = [v for k in ('name', 'name:fi', 'name:sv') if (v := (o.tags.get(k) or '').strip())]
+        key = (o.tags.get('ref') or '').strip() or next(iter(aliases), '')
+        if not key:
+            continue
+        if isinstance(o, osmium.osm.Relation):
+            names.setdefault(key, []).extend(aliases)
+        elif not o.from_way():
+            geom = shapely.from_wkb(factory.create_multipolygon(o))
+            if not geom.is_valid:
+                geom = shapely.make_valid(geom)
+            polygons = (geom,) if isinstance(geom, (Polygon, MultiPolygon)) else shapely.get_parts(geom)
+            boundaries.extend((key, g) for g in polygons if isinstance(g, (Polygon, MultiPolygon)) and not g.is_empty)
+    return MunicipalityLookup(boundaries, names)

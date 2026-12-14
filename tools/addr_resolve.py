@@ -124,8 +124,8 @@ def resolve(card, rec, street, place_streets=frozenset()):
             o['line'] = x in (0, 2047) or y in (0, 2047)
             o['styled'] = bool(struct.unpack_from('>H', recs[code][0], 2 * w + 2)[0] & 0x2000)
         out.append((g, o)); seg.append((g, o))
-        if role is None: bad.append('group %s: word %d is not a point x word' % (g, w)); continue
-        label = o['label']
+        if s is None or role is None: bad.append('group %s: word %d is not a point x word' % (g, w)); continue
+        label = s['label']
         parts = {p.strip().upper() for p in shape_index.label_name(label).split(':')}
         name = shape_index.label_text(street.upper())
         if name not in parts and not (not label and name in place_streets):

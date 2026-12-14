@@ -70,6 +70,57 @@ Layer 7 takes classes 1-2, layer 6 takes 3-7, layer 5 class 8, layer 4 class 9, 
 | `service`, `track` | 4 | 9 | 7, never used | 7 | n/a |
 | anything else | 5 | 8 | 7 | 7 | n/a |
 
+A ramp does not keep the class in this table. The factory has link code 3, the slip road, on
+classes 6 to 9 only: 0 of 49,962 class 0-2 links carry it on QY7 B58R050R and QY8 B48R060R.
+`rd_build.ramp_kinds` sorts the `*_link` ways, and `fa_encode.RAMPS` gives each kind its class:
+
+| kind | what it is | class | code | levels |
+|---|---|---|---|---|
+| slip on level 4 | a `motorway_link`, or a one-way `*_link` on a connector of 120 m or more, that level 4 carries | 6 | 3 | as its road |
+| slip below it | the same, where level 4 leaves it out | 7 | 3 | 1 and 2 |
+| connector | a `motorway_link` whose connector touches motorways only, of more than one `ref` | 2 | 2 | as its road |
+| loop | the same with one `ref`: off the motorway and back on, a lay-by or a service area | 2 | 6 | 1 only |
+
+A factory class-6 slip is on level 4 (937 of 937 on QY7, 21,367 of 21,412 on QY8) and a class-7 slip
+never is (35,011 of 35,011). Found by shape, a one-way arm at a node where a motorway goes through
+that ends on a lower road, the factory's slips are class 6 or 7 with code 3 on 582 of 603 (QY7
+Finland), 9,328 of 9,588 (QY7 Germany) and 9,327 of 9,552 (QY8 Germany). Code 6 has no upper
+link (202 of 202, 11,206 of 11,209). A short or two-way `trunk_link` and the like keeps its
+road's class with code 0.
+
+A roundabout does not keep its road's class either. The factory has link code 7 on classes 6, 7
+and 9: 0 of 4,485 ring links on QY7 B58R050R and 0 of 148,880 on QY8 B40R060R are class 3, 4, 5
+or 8. `rd_build.ring_kinds` gives every ring one kind, from the levels that carry it:
+
+| kind | where the ring is | level-1 class | level-2 class | level-4 and 5 class |
+|---|---|---|---|---|
+| `ring6` | on level 4 | 6 | 6 | 6 |
+| `ring7` | on level 2, not on level 4 | 7 | 7 | n/a |
+| `ring9` | on level 1 only | 9 | n/a | n/a |
+
+Measured on rings joined from their code-7 links, five QY7 tiles (B58R050R, B58R058R, B60R050R,
+B58R048R, B48R060R) and four QY8 tiles of the 2017 card (B58R050R, B48R060R, B40R060R, B50R068R),
+82,244 rings off the tile edges. All the links of a ring have one class on 82,244 of 82,244. The
+class is the level's on every tile at 99.65% or better: 874 of 874 on QY7 B58R050R, 21,645 of
+21,721 on QY8 B48R060R, where 76 class-6 rings are on level 2 only. The other misses are 22
+class-2 and 5 class-12 rings in Germany and Finland on QY7. The two formats have the same rule.
+Levels 4 and 5 of the whole coarse file agree: every ring link is class 6 on QY8 (102,167 at
+level 4, 9,255 at level 5) and 84,413 of 84,555 on QY7.
+
+Which levels carry a ring follows from its roads. A ring is on level 4 where a level-4 road comes
+in at two or more of its nodes, and the same at level 2: 99.9% or better on every tile at both
+levels, so a ring is never the end of a level's road and never a gap in one. A ring with
+residential streets (class 8) on every side is class 9, level 1 only. The writer keeps the levels
+a ring had and reads the kind off them, with two additions from that count: a ring of minor ways
+goes on level 2 when level-2 roads come in at two of its nodes, and a ring whose ways disagree
+about level 4 or 5 goes on the level whole or not at all (`fa_encode.RING_LEVELS`). No factory
+ring is half on a level.
+
+Against the 2014 map the class is the factory's on 651 of 836 Finnish roundabouts that both maps
+have (77.9%; 22.2% with the road's class). Every miss is a ring the two maps put on different
+levels, mostly an OSM `tertiary` the factory has as a class-8 street (77) and an OSM `primary`
+the factory keeps off level 4 (74).
+
 A road that reaches level 2 has the same class at level 1: on the factory tile B30R070R each of the
 36,326 level-2 links steps onto a level-1 link of its own class, the level-1 shape of a link has the
 graph's class (ids pair per class), and classes 8 and 9 hold level-1-only roads. The level-2 layer is 7 for classes 1 and 2, otherwise 6; levels 3 and 4 are always layer 6.

@@ -49,10 +49,13 @@ speed_unit = "km/h"
 level5_share = 0.25
 
 [addr]
-# OSM carries no gmina number, so each address goes to the gmina and settlement its addr:city
-# names in the card's own area tree (nearest by factory record when several share the name),
-# and by the factory street file otherwise.
+# The card's kunta rows are gminas: OSM admin_level 7 (8 is every town and village). An address
+# goes to the gmina whose boundary holds it. A gmina the 2011 card has under another name
+# (WROCLAW is BRESLAU, gminas renamed since) or not at all goes by town_first: the row its
+# addr:city or boundary names, as a kunta or a settlement, else the nearest factory record.
+# The settlement is the one addr:city names, and by the factory street file otherwise.
 source = "osm"
+admin_level = 7
 town_first = true
 place_streets = true    # addr:place is the street of an address with no addr:street (villages)
 # The check wants 90% of a street's neighbouring ranges to join, which holds for a register that

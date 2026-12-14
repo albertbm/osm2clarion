@@ -88,7 +88,9 @@ class Card:
         self.L1, self.L2, self.SH1, self.tile_of = {}, {}, {}, {}
         for t, name in zip(tiles, names or tiles):
             l1, l2, sh1 = card_check.load_road_tiles([t])
-            self.L1.update(l1), self.L2.update(l2), self.SH1.update(sh1)
+            self.L1.update(l1)
+            self.L2.update(l2)
+            self.SH1.update(sh1)
             name = os.path.basename(name)[:-4] if isinstance(name, str) else '?'
             self.tile_of.update((pc, name) for pc in l2)
         self.SH2 = load_level2_shapes(tiles)
@@ -248,7 +250,7 @@ class Graph:
         for pc in sorted(L1):
             for k in range(len(L1[pc]['nodes'])):
                 index[pc, k] = len(index)
-        self.place = [None] * len(index)
+        self.place = [(0.0, 0.0)] * len(index)    # every slot is set below
         self.out = [[] for _ in index]
         self.bars = [None] * len(index)
         self.st = collections.Counter()
@@ -287,7 +289,8 @@ class Graph:
         """Quickest paths from one node over (node, entry arrived by) states, a state packed
         as node << 4 | entry + 1: ({state: time}, {state: (state before, link key)})."""
         s0 = start << 4
-        best, before, heap = {s0: 0}, {s0: (None, None)}, [(0, s0)]
+        best, heap = {s0: 0}, [(0, s0)]
+        before: dict[int, tuple[int | None, tuple | None]] = {s0: (None, None)}
         while heap:
             t, s = heapq.heappop(heap)
             if t > best[s]:
@@ -318,16 +321,22 @@ class Graph:
     def tree(self, start):
         """Quickest-path tree from one node: {node: (node before, link key)}."""
         best, before = self.states(start)
-        return {i: ((before[s][0] >> 4 if before[s][0] is not None else None), before[s][1])
-                for i, s in self.ends(best).items()}
+        out = {}
+        for i, s in self.ends(best).items():
+            prev, link = before[s]
+            out[i] = (prev >> 4 if prev is not None else None, link)
+        return out
 
     def path(self, before, s):
         """[(node the link is left from, link key)] up to state s."""
         out = []
-        while before[s][0] is not None:
-            if before[s][1] is not None:
-                out.append((before[s][0] >> 4, before[s][1]))
-            s = before[s][0]
+        while True:
+            prev, link = before[s]
+            if prev is None:
+                break
+            if link is not None:
+                out.append((prev >> 4, link))
+            s = prev
         return out[::-1]
 
     def routes(self, count, seed=1, per=12):
@@ -434,9 +443,10 @@ def judge(graph, shapes, drawn, walked, nodes, count=300, seed=1):
             if what:
                 misses[level, key] = (what, place)
 
+    driven = 0.0
     for start, end, path in graph.routes(count, seed):
         st['routes'] += 1
-        st['km'] += km(graph.place[start], graph.place[end])
+        driven += km(graph.place[start], graph.place[end])
         on = {}             # level: (the last link of the level, the level-1 links since that named none)
         used = set()
         for i, link in path:
@@ -478,7 +488,7 @@ def judge(graph, shapes, drawn, walked, nodes, count=300, seed=1):
                 use(level, key, graph.place[i])
         for level in (2, 4, 5):
             st['L%d routes with no link' % level] += bool(nodes[level]) and level not in used
-    st['km'] = round(st['km'])
+    st['km'] = round(driven)
     st.update(graph.st)
     notes = ['level %d link class %d id %d in parcel %s at %.4f,%.4f: %s' % (level, key[-2], key[-1], key[:-2] if level > 1 else key[0], *place, what)
              for (level, key), (what, place) in sorted(misses.items(), key=lambda kv: (kv[0][0], kv[1][1]))]

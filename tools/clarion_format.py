@@ -39,6 +39,10 @@ B58R050R and on B60R048R, 983 of 983 on the QY8 tile B68R058R). A level-2 string
 word 3 the 3-bit code its links have in the graph's word 4, 7 for a roundabout (706 strings
 on B58R050R; on the QY8 tiles B68R058R and B48R060R the code is always one its links carry).
 
+A background layer of polygons or lines opens a subgroup per shape type on QY8 (no subgroup
+holds two types in 9.8 million groups on three European cards) and is one subgroup with the
+types mixed on QY7 (2,932 of 52,292 layer-3 groups at level 1 on four tiles mix them).
+
 A tile names its own format in its FORMAT VERSION string, so a reader takes it from the
 header; a writer takes it from the profile's `format`.
 """
@@ -73,10 +77,11 @@ PLAIN = {'Ł': 'L', 'ł': 'l', 'Đ': 'D', 'đ': 'd', 'Ħ': 'H', 'ħ': 'h', 'ı':
 class Format:
     def __init__(self, name, unit, ident, consts, zero, table_fill, sect_slots, levels, zmagic, wbits, pad, x_base,
                  codec, shape_w19, ends_by_link, shape_w3=0x0004, shape_w5=0x8004, twoway=0x1000,
-                 ferry_style=0x001e, ferry_kmh=151.2, tail_runs=True, area_items=False, label_flags=0x2000, coarse_unnamed=(0x3000, 0x4000), l3_points=0, marker_shift=0,
+                 ferry_style=0x001e, ferry_kmh=151.2, tail_runs=True, area_items=False, label_flags=0x2000, coarse_unnamed=(0x3000, 0x4000), l3_points=0,
                  level_count=True, refer_v5=False, style_every_link=False, colon_names=False, slip_code=0x3000,
                  class_flag=0x80, class_plain=10, reg_exit=0, oneway_end_words=True, pairing_by_child=False, next_across=False,
-                 sign_sep='\x1f', sign_sorted=False, sign_bare=False, sec4_pad=2, lane_dist=0, lane_tail=(0x8000, 1), lane_one_exit=False):
+                 sign_sep='\x1f', sign_sorted=False, sign_bare=False, sec4_pad=2, lane_dist=0, lane_tail=(0x8000, 1), lane_one_exit=False,
+                 bg_by_type=True):
         self.name, self.unit = name, unit
         self.ident = ident              # UTF-16BE strings by offset
         self.consts = consts            # raw hex by offset, outside the 0xff fill
@@ -101,7 +106,6 @@ class Format:
         self.label_flags = label_flags  # flags word of a road label entry
         self.coarse_unnamed = coarse_unnamed  # word 3 and the y bits lev_roads gives an unnamed coarse shape
         self.l3_points = l3_points      # bit set beside the point count of a level-3 coarse shape
-        self.marker_shift = marker_shift  # added to the rotating selector of a coarse graph's part B
         self.level_count = level_count  # a link's w4 bits 1-2 and a level-2 node's flag count the levels above; else 1 for any
         self.refer_v5 = refer_v5        # REFER files in the V05 layout: see addre_io
         self.style_every_link = style_every_link  # a level-1 link header repeats an unchanged style word
@@ -120,6 +124,7 @@ class Format:
         self.lane_dist = lane_dist      # word 8 of a lane entry
         self.lane_tail = lane_tail      # last word of a lane exit, and the zero words that end a lane list
         self.lane_one_exit = lane_one_exit  # a lane entry may have a single exit: none of 19,286 on QY8, 7,972 of 17,078 on QY7
+        self.bg_by_type = bg_by_type    # a polygon or line layer opens a subgroup per shape type; else one with types mixed
 
     def text(self, s):
         """Label bytes. A letter outside Latin-1 loses its accent rather than the label."""
@@ -171,10 +176,11 @@ X08_02 = Format(
     table_fill=0x00, sect_slots=341,
     levels={1: _SEC1, 2: [(5, 0x91), (4, 0x91), (2, 0x91), (1, 0x90)], 4: _SEC4},
     zmagic=b'\x78\x9c', wbits=15, pad=4, x_base=1024, codec='latin-1', shape_w19=0, ends_by_link=True,
-    shape_w3=0, shape_w5=0, twoway=0x2000, ferry_style=0x201e, ferry_kmh=150, tail_runs=False, area_items=True, label_flags=0x2800, coarse_unnamed=(0, 0), l3_points=0x8000, marker_shift=1,
+    shape_w3=0, shape_w5=0, twoway=0x2000, ferry_style=0x201e, ferry_kmh=150, tail_runs=False, area_items=True, label_flags=0x2800, coarse_unnamed=(0, 0), l3_points=0x8000,
     level_count=False, refer_v5=True, style_every_link=True, colon_names=True,
     class_flag=0, class_plain=11, reg_exit=3, oneway_end_words=False, pairing_by_child=True, next_across=True,
-    sign_sep=':', sign_sorted=True, sign_bare=True, sec4_pad=4, lane_dist=0x7f00, lane_tail=(0xbfe0, 2), lane_one_exit=True)
+    sign_sep=':', sign_sorted=True, sign_bare=True, sec4_pad=4, lane_dist=0x7f00, lane_tail=(0xbfe0, 2), lane_one_exit=True,
+    bg_by_type=False)
 
 FORMATS = {f.name: f for f in (X08_03, X08_02)}
 DEFAULT = X08_03

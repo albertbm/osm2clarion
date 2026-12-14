@@ -4,7 +4,18 @@
 
     ./build.py --profile NAME --base CARD --out OUT.img [--work DIR] [--osm PBF] [--area NAME,...]
                [--addr-area NAME] [--addresses CSV] [--local FILE] [--what TEXT] [--prev IMG] [--stage DIR]
-               [--write GROUPS] [--map-from CARD | --restamp-from CARD] [--only STEP | --from STEP] [--list]
+               [--write GROUPS] [--map-from CARD | --restamp-from CARD] [--only STEP | --from STEP] [--list] [--no-doctor]
+    ./build.py init [--card IMAGE] [--country CODE] [--yes] [--no-doctor] [...]
+    ./build.py doctor [--profile NAME] [--base CARD] [--out OUT.img] [--work DIR] [--osm PBF] [--area NAME,...]
+              [--local FILE] [--unit NAME[,NAME]] [--max-age DAYS]
+    ./build.py --profile NAME --units ZE1,ZE0,ME0 --out OUT-{unit}-SLUG.img [--base CARD] [--work DIR] [...]
+
+`init` asks about a card image and a country, downloads the extract, and writes a profile and a local
+file under local/ for a country update (see tools/wizard.py, or `build.py init --help`).
+
+`doctor` checks the setup before a build and runs nothing: tools, disk space, the base card, the OSM
+extract and the optional inputs, one OK, WARN or FAIL line each (see tools/doctor.py). A build runs its
+quick checks (tools, base card, a named extract) first and stops on a FAIL; --no-doctor skips them.
 
 Everything specific to a region, a unit or a data source is in profiles/NAME.toml. [build] mode
 picks the chain:
@@ -32,21 +43,31 @@ The card is written as OUT.partial (in generate mode with its manifest as MANIFE
 and renamed, with the cards log row, only once the check step passes. A run that starts the card again
 removes a .partial left by an earlier run and says so; a finished OUT is never overwritten.
 
+--units builds one card per unit with one command (Iceland). The first unit is built in full, from
+--base or its [units.NAME] base in the local file; each later unit is restamped from that card
+(--restamp-from) on its own [units.NAME] base. OUT holds {unit}, or the unit's name in the file name
+(IS-139-ZE1-x.img) is replaced, so each card keeps the number and the slug. --work is then the parent
+of one work dir per card (default build/<name of each OUT>). Each card runs as its own build.py, checks
+included, and the run stops at the first one that fails; rerun with the finished units dropped from the list.
+--map-from, --restamp-from, --from, --only, --stage, --prev and --list belong to one card and are refused.
+
 --work holds everything generated (default build/<name of OUT>). The profile's `local` file, or
 --local, is merged over the profile table by table; it holds paths and values that belong to one
 machine. Each step prints the command it runs, so a step can be repeated by hand. --list names
 the steps, --only runs one and --from resumes at one.
 """
 import glob, hashlib, json, os, re, shlex, shutil, subprocess, sys
+from typing import Any, TypedDict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(HERE, 'tools')
 sys.path.insert(0, TOOLS)
 import buildstamp
 import cardcopy
+import cws_sys
 import clarion_profile
 
-GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'consent', 'check']
+GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'consent', 'cws', 'check']
 AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'addr', 'inter', 'point', 'master', 'card',
               'check']
 
@@ -74,15 +95,8 @@ def pins():
 
 def need_deps():
     """The steps run under this interpreter, so it must have the pinned library versions."""
-    from importlib import metadata
-    off = []
-    for name, want in sorted(pins().items()):
-        try:
-            have = metadata.version(name)
-        except metadata.PackageNotFoundError:
-            have = None
-        if have != want:
-            off.append('%s %s (pinned %s)' % (name, have or 'missing', want))
+    import doctor
+    off = doctor.dep_problems(pins())
     if off:
         raise SystemExit('this interpreter has %s; run this as `uv run build.py ...`, which installs '
                          'the versions in uv.lock' % ', '.join(off))
@@ -183,6 +197,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     if len(addr_cells) != len(areas[addr_area]['cells']):
         raise SystemExit('--addr-area %s has cells outside the roads of area %s' % (addr_area, area))
     has_addr = 'addr' in P.raw and areas[addr_area].get('addr', True)
+    # Local address builds deliberately leave the rest of the country without street rows.
+    country_addr = (addr_area == area and not areas[addr_area].get('municipality')
+                    and (P.name not in areas or addr_area == P.name))
 
     def need_osm():
         path = osm or P.osm
@@ -227,9 +244,13 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         pairs = []
         for n in sorted(os.listdir(fac)):
             if not n.endswith('.DAT') or n == 'MMAIN001.DAT': continue
-            dest = levs if n == 'LEV3456R.DAT' else tile_src.get(n[:-4], os.path.join(outmap, n))
-            pairs += [os.path.join(fac, n), dest]
-        run(tool('road_strip.py'), '--profile', prof, *pairs)
+            if n == 'LEV3456R.DAT':
+                pairs += [os.path.join(fac, n), levs]
+            elif n[:-4] in tile_src:
+                pairs += [os.path.join(fac, n), tile_src[n[:-4]]]
+            else:     # outside the area the card keeps its map, byte for byte
+                shutil.copyfile(os.path.join(fac, n), os.path.join(outmap, n))
+        run(tool('road_strip.py'), '--profile', prof, '--cells', ','.join(cells), *pairs)
 
     def roads_step():
         args = ['--keep-names'] * bool(B.get('keep_names')) + ['--upper-names'] * bool(B.get('upper_names'))
@@ -286,6 +307,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         if not B.get('point'):
             print('the profile sets no [build] point; the card keeps its POI files')
             return
+        if not P.fmt.refer_v5:
+            print('POINT is written for X08-02 cards only; on %s POI search keeps the card\'s old data' % P.fmt.name)
+            return
         same_base()
         os.makedirs(point_dir)
         pois = os.path.join(point_dir, 'pois.json')
@@ -297,7 +321,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         """What the addr, inter and point steps left for the card: {card path: file} and {DIR:NAME: plain size}."""
         files, index = {}, {}
         for d, wanted, step in ((addr_dir, has_addr, 'addr'), (inter_dir, B.get('inter'), 'inter'),
-                                (point_dir, B.get('point'), 'point')):
+                                (point_dir, B.get('point') and P.fmt.refer_v5, 'point')):
             try:
                 with open(os.path.join(d, 'card.json')) as f:
                     m = json.load(f)
@@ -365,8 +389,12 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         print('%d written files read back as built' % len(want))
         # the roads of our own rebuilt cell and coarse file; the factory tiles are never parsed
         ours = [os.path.join(outmap, c + '.DAT') for c in cells]
-        run(tool('card_check.py'), '--tiles', *ours, '--lev', lev_out, '--roads', roads)
-        run(tool('drive_check.py'), '--tiles', *ours, '--lev', lev_out)
+        # the coarse parcels of other countries are factory's and have no level-2 tile here to be held to
+        lev_cells = j('LEV3456R.cells.DAT')
+        run(tool('road_strip.py'), '--profile', prof, '--only-cells', ','.join(cells), lev_out, lev_cells)
+        run(tool('card_check.py'), '--tiles', *ours, '--lev', lev_cells, '--roads', roads)
+        run(tool('card_check.py'), '--card', part, '--base', base, '--cells', ','.join(cells))
+        run(tool('drive_check.py'), '--tiles', *ours, '--lev', lev_cells)
         for name in sorted(addr_card()[1]):
             fn = name.split(':')[1]
             if fn.startswith('ADDRE'):
@@ -375,6 +403,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
                 share = P.raw.get('addr', {}).get('joined')     # [addr] joined: the check's share for this source
                 run(tool('addr_resolve.py'), part, *(['--place-streets', names] if os.path.exists(names) else []),
                     *(['--joined', str(share)] if share is not None else []), '--only', fn)
+                if country_addr:
+                    run(tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country))
             elif fn.startswith('INTER'):
                 # every crossing lands on a node both streets' shapes share
                 run(tool('inter_resolve.py'), part, '--only', fn)
@@ -388,7 +418,11 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
                 for d in iter(lambda: f.read(1 << 22), b''):
                     st.feed(d)
             versions |= st.found
-        run(tool('card_verify.py'), '--card', part, '--version', versions.pop(), '--skip', 'cmp_lst')
+        # a stock card can carry a second stamp in files this build never writes (a QY8 REFER002 at .02)
+        _, info = card_verify.verify(base, min(versions), skip=('index', 'cmp_lst', 'mmain'))
+        also = sorted(set().union(*(i['stamps'] for i in info.values())) - versions)
+        run(tool('card_verify.py'), '--card', part, '--version', min(versions), '--skip', 'cmp_lst',
+            *(['--also', *also] if also else []))
         os.replace(part, out)
         print('checked; card renamed to', out)
 
@@ -417,7 +451,35 @@ def chain_problems(m, card_sha, full):
     return bad
 
 
-def make_config(P, local, cells, base, osm, work):
+class AreaConfig(TypedDict):
+    relations: list[Any]
+    cells: list[str]
+    bbox: list[float]
+
+
+class GenerateConfig(TypedDict):
+    """The JSON the generator tools read; the profile tables stay as parsed from TOML."""
+    units: dict[str, dict[str, Any]]
+    cells: Any
+    sec4_cells: list[str]
+    areas: dict[str, AreaConfig]
+    dealer: Any
+    road_tiles: list[str]
+    data: dict[str, str]
+    cameras: bool
+    speed_unit: str
+    card_naming: dict[str, Any]
+    cards_log: str
+    poicap: dict[str, Any]
+    roads_poc: dict[str, Any]
+    addr: dict[str, Any]
+    allow_leftovers: list[str]
+    cws_url: str | None
+    cws_apn: str | None
+    profile: str
+
+
+def make_config(P, local, cells, base, osm, work) -> GenerateConfig:
     """The JSON config the generator tools read, from the profile and the local file."""
     raw = merge(P.raw, local)
     B = raw.get('build', {})
@@ -452,15 +514,16 @@ def make_config(P, local, cells, base, osm, work):
     units = {}
     for u, c in need('units').items():
         units[u] = dict(c, icode=c.get('icode') or os.path.abspath(base))
-    cfg = dict(
+    cfg = GenerateConfig(
         units=units, cells=cells, sec4_cells=need('build', 'sec4_cells'),
-        areas={n: dict(relations=a['relations'], cells=a['cells'], bbox=a['bbox']) for n, a in need('areas').items()},
+        areas={n: AreaConfig(relations=a['relations'], cells=a['cells'], bbox=a['bbox'])
+               for n, a in need('areas').items()},
         dealer=raw.get('dealer'), road_tiles=need('build', 'road_tiles'), data=data,
         cameras=bool(B.get('cameras', True)), speed_unit=raw.get('roads', {}).get('speed_unit', 'km/h'),
         card_naming=need('card_naming'),
         cards_log=need('build', 'cards_log'), poicap=need('poicap'),
         roads_poc=need('roads_poc'), addr=need('addr'), allow_leftovers=B.get('allow_leftovers', []),
-        profile=P.path)
+        cws_url=raw.get('cws_url'), cws_apn=raw.get('cws_apn'), profile=P.path)
     return cfg
 
 
@@ -565,6 +628,17 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
         stamp('me0_consent', cfg['units'][unit]['consent_cmd'], part)
         buildstamp.set_fields(mpart, consent='ran')
 
+    def cws():
+        """The server URL (and APN) from the local file, written into CWS_SYS; a unit's own value wins."""
+        u = cfg['units'][unit]
+        url, apn = u.get('cws_url', cfg.get('cws_url')), u.get('cws_apn', cfg.get('cws_apn'))
+        if url is None and apn is None:
+            print('no cws_url for %s: CWS_SYS stays as the base has it' % unit)
+            return
+        cws_sys.report(cws_sys.write_card(part, url, apn))
+        # the values stay out of the manifest; it records which fields were set
+        stamp('cws_sys', ' '.join(n for n, v in (('url', url), ('apn', apn)) if v is not None), part)
+
     def map_step():
         prep()
         run(py, tool('build_gen_lev.py'), '--config', conf, '--unit', unit, '--slug', slug, work,
@@ -646,11 +720,30 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
                 print('removed a stale file from an earlier run:', p)
 
     if args.get('map-from'):
-        return [('prep', prep), ('map', map_step), ('consent', consent), ('check', check)], clear_stale
+        return [('prep', prep), ('map', map_step), ('consent', consent), ('cws', cws), ('check', check)], clear_stale
     if args.get('restamp-from'):
-        return [('prep', prep), ('restamp', restamp_step), ('consent', consent), ('check', check)], clear_stale
+        return [('prep', prep), ('restamp', restamp_step), ('consent', consent), ('cws', cws), ('check', check)], clear_stale
     return [('prep', prep), ('cards', cards_step), ('poi', poi), ('icons', icons), ('addr', addr),
-            ('consent', consent), ('check', check)], clear_stale
+            ('consent', consent), ('cws', cws), ('check', check)], clear_stale
+
+
+def start_checks(profile, args):
+    """The quick doctor checks; a failure stops the build before any work is done."""
+    import doctor
+    given = dict(args, **({'profile': profile} if profile else {}))
+    given['no-extract'] = bool(args.get('map-from') or args.get('restamp-from'))
+    text, failed = doctor.quick(given, sys.modules[__name__])
+    if text:
+        print(text)
+    if failed:
+        raise SystemExit('stopped by the checks above; fix them, or pass --no-doctor to build anyway')
+
+
+def untested_note(P):
+    """Say so when the profile is marked untested, as a generated QY8 country update is."""
+    if P.build.get('untested'):
+        print('note: profile %s is untested on this unit series. Check the card on the unit before you rely on it.'
+              % P.name)
 
 
 def build_mode(P):
@@ -664,13 +757,116 @@ def build_mode(P):
     return mode
 
 
+def load_local(P, path):
+    """The local TOML as a table: --local, else the profile's `local`; {} when that file is missing."""
+    lp = path or P.build.get('local')
+    if not lp:
+        return {}
+    lp = expand(lp)
+    lp = lp if os.path.isabs(lp) else os.path.join(os.path.dirname(os.path.dirname(P.path)), lp)
+    if os.path.exists(lp):
+        import tomllib
+        with open(lp, 'rb') as f:
+            return tomllib.load(f)
+    if path:
+        raise SystemExit('no such local file: %s' % lp)
+    return {}
+
+
+FLAGS = ('--base', '--out', '--work', '--osm', '--addresses', '--addr-area', '--area', '--local', '--what', '--prev',
+         '--stage', '--write', '--map-from', '--restamp-from', '--from', '--only', '--units')
+PER_CARD = ('map-from', 'restamp-from', 'from', 'only', 'stage', 'prev')
+
+
+def unit_plan(P, args, units):
+    """(unit, base, out, work, extra arguments) for each unit of --units, or a SystemExit before anything runs."""
+    raw = merge(P.raw, load_local(P, args.get('local')))
+    known = raw.get('card_naming', {}).get('units', [])
+    if not known:
+        raise SystemExit('profile %s has no [card_naming] units, so --units has nothing to name' % P.name)
+    bad = [u for u in units if u not in known]
+    if bad or len(set(units)) != len(units) or not units:
+        raise SystemExit('--units takes distinct names from %s, got %s' % (','.join(known), ','.join(units) or 'none'))
+    out = os.path.abspath(expand(args['out']))
+    stem, ext = os.path.splitext(os.path.basename(out))
+    if '{unit}' in stem:
+        names = {u: stem.replace('{unit}', u) for u in units}
+    else:
+        found = re.findall(r'(?<=-)(%s)(?=-)' % '|'.join(known), stem)
+        if len(found) != 1:
+            raise SystemExit('--out needs {unit}, or one unit name between hyphens, for --units: %s' % stem)
+        names = {u: re.sub(r'(?<=-)%s(?=-)' % found[0], u, stem) for u in units}
+    plan = []
+    for i, u in enumerate(units):
+        base = (args.get('base') if i == 0 else None) or raw.get('units', {}).get(u, {}).get('base')
+        if not base:
+            raise SystemExit('no base card for %s: set [units.%s] base in the local file%s' % (
+                u, u, ' or pass --base' if i == 0 else ''))
+        base = os.path.abspath(expand(base))
+        if not os.path.isfile(base):
+            raise SystemExit('base card for %s is not a file: %s' % (u, base))
+        card = os.path.join(os.path.dirname(out), names[u] + ext)
+        if os.path.exists(card) or os.path.exists(card + '.partial'):
+            raise SystemExit('%s already exists; pick the next number' % card)
+        work = os.path.abspath(expand(args['work'])) if args.get('work') else os.path.abspath('build')
+        plan.append((u, base, card, os.path.join(work, names[u])))
+    return plan
+
+
+def build_units(profile, argv, args, skip_doctor=False):
+    """One build.py per unit: the first in full, the rest restamped from it."""
+    P = clarion_profile.load(profile) if profile else clarion_profile.default()
+    clash = [k for k in PER_CARD if k in args]
+    if clash or '--list' in argv or argv or 'out' not in args:
+        raise SystemExit(('--units cannot take --%s\n\n' % ', --'.join(clash) if clash else '') + (__doc__ or ''))
+    units = [u for u in args['units'].split(',') if u]
+    plan = unit_plan(P, args, units)
+    keep = [(f, args[f[2:]]) for f in ('--osm', '--addresses', '--addr-area', '--area', '--local', '--what', '--write')
+            if f[2:] in args]
+    first = plan[0][2]
+    for u, base, card, work in plan:
+        cmd = [sys.executable, os.path.join(HERE, 'build.py'), *(['--profile', profile] if profile else []),
+               '--base', base, '--out', card, '--work', work]
+        for f, v in keep:
+            cmd += [f, v]
+        if skip_doctor:
+            cmd.append('--no-doctor')
+        if card != first:
+            cmd += ['--restamp-from', first]
+        print('\n######## %s' % u, flush=True)
+        print('+', ' '.join(shlex.quote(c) for c in cmd), flush=True)
+        r = subprocess.run(cmd)
+        if r.returncode:
+            raise SystemExit('unit %s failed (exit %d); nothing after it was built' % (u, r.returncode))
+    print('\nall units done: %s' % ', '.join(c for _, _, c, _ in plan))
+
+
 def main():
     argv = sys.argv[1:]
+    if argv[:1] == ['doctor']:
+        import doctor
+        sys.exit(doctor.main(argv[1:], sys.modules[__name__]))
+    if argv[:1] == ['init']:
+        import wizard
+        sys.exit(wizard.run(argv[1:], sys.modules[__name__]))
+    import cli_help; cli_help.help_exit(__doc__)
+    skip_doctor = '--no-doctor' in argv
+    argv = [a for a in argv if a != '--no-doctor']
+    profile = argv[argv.index('--profile') + 1] if '--profile' in argv else None
+    if '--units' in argv:
+        rest = list(argv)
+        if profile:
+            i = rest.index('--profile'); del rest[i:i + 2]
+        args = {}
+        for flag in FLAGS:
+            if flag in rest:
+                i = rest.index(flag)
+                args[flag[2:]] = rest[i + 1]
+                del rest[i:i + 2]
+        return build_units(profile, rest, args, skip_doctor)
     P = clarion_profile.take_arg(argv)
     args = {}
-    flags = ('--base', '--out', '--work', '--osm', '--addresses', '--addr-area', '--area', '--local', '--what', '--prev', '--stage',
-             '--write', '--map-from', '--restamp-from', '--from', '--only')
-    for flag in flags:
+    for flag in FLAGS[:-1]:
         if flag in argv:
             i = argv.index(flag)
             args[flag[2:]] = argv[i + 1]
@@ -680,12 +876,15 @@ def main():
     if '--list' in argv:
         short = [k for k in ('map-from', 'restamp-from') if k in args]
         if short and mode == 'generate':
-            names = ['prep', short[0].split('-')[0], 'consent', 'check']
+            names = ['prep', short[0].split('-')[0], 'consent', 'cws', 'check']
         print('\n'.join(names))
         return
     if argv or 'base' not in args or 'out' not in args:
-        raise SystemExit(__doc__)
+        raise SystemExit(__doc__ or '')
     need_deps()
+    if not skip_doctor:
+        start_checks(profile, args)
+    untested_note(P)
     base, out = os.path.abspath(expand(args['base'])), os.path.abspath(expand(args['out']))
     work = os.path.abspath(expand(args.get('work') or os.path.join('build', os.path.basename(out)[:-4])))
     os.makedirs(work, exist_ok=True)
@@ -696,17 +895,7 @@ def main():
                           args.get('addresses') and os.path.abspath(expand(args['addresses'])),
                           args.get('addr-area'))
     else:
-        local = {}
-        lp = args.get('local') or P.build.get('local')
-        if lp:
-            lp = expand(lp)
-            lp = lp if os.path.isabs(lp) else os.path.join(os.path.dirname(os.path.dirname(P.path)), lp)
-            if os.path.exists(lp):
-                import tomllib
-                with open(lp, 'rb') as f:
-                    local = tomllib.load(f)
-            elif args.get('local'):
-                raise SystemExit('no such local file: %s' % lp)
+        local = load_local(P, args.get('local'))
         plan, before = generate_steps(P, prof, base, out, work, args.get('area'), args.get('osm'), local, args)
     names = [n for n, _ in plan]    # --map-from and --restamp-from run a shorter chain
     if 'only' in args:

@@ -12,10 +12,12 @@ import csv
 import json
 import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import addr_sources  # noqa: E402
+from addr_sources import AddrRow  # noqa: E402
 
 
 def _config():
@@ -42,9 +44,10 @@ def towns(path=None):
         # no postcode register: the town most often written next to each postcode
         count = {}
         for r in addresses():
-            if r['post'] and r.get('town'):
+            town = r.get('town')
+            if r['post'] and town:
                 c = count.setdefault(r['post'], {})
-                c[r['town']] = c.get(r['town'], 0) + 1
+                c[town] = c.get(town, 0) + 1
         return {k: max(v, key=v.get) for k, v in count.items()}
     p = path or os.path.expanduser(_config_data()['postcodes'])
     out = {}
@@ -56,7 +59,7 @@ def towns(path=None):
     return out
 
 
-def addresses(path=None, box=None, municipalities=None):
+def addresses(path=None, box=None, municipalities=None) -> Iterator[AddrRow]:
     """Yield dicts for rows inside the box, or with municipalities (SVFNR strings) for
     the rows of those municipalities wherever they lie."""
     fmt = _format()
@@ -72,6 +75,7 @@ def addresses(path=None, box=None, municipalities=None):
     if fmt != 'stadfangaskra':
         raise SystemExit('no reader for [addr] register %r' % fmt)
     p = path or os.path.expanduser(_config_data()['addresses'])
+    lo_lat = hi_lat = lo_lon = hi_lon = 0.0
     if municipalities is None:
         lo_lat, hi_lat, lo_lon, hi_lon = box or _box()
     with open(p, encoding='utf-8', newline='') as f:
@@ -89,7 +93,7 @@ def addresses(path=None, box=None, municipalities=None):
             street = (row['HEITI_NF'] or '').strip()
             if not street:
                 continue
-            yield dict(street=street, dative=(row['HEITI_TGF'] or '').strip(), svf=row['SVFNR'],
+            yield AddrRow(street=street, dative=(row['HEITI_TGF'] or '').strip(), svf=row['SVFNR'],
                        num=(row['HUSNR'] or '').strip(), letter=(row['BOKST'] or '').strip(),
                        post=int(row['POSTNR']) if (row['POSTNR'] or '').strip().isdigit() else 0,
                        lat=lat, lon=lon)

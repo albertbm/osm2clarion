@@ -45,9 +45,9 @@ def bg_labels(bg, codec='utf-8'):
     return out
 
 
-def tile_records(d):
+def tile_records(d) -> dict[tuple[int, int], tuple[bytes, bytes | None]]:
     t = clarion_tile.read_tile(d)
-    out = {}
+    out: dict[tuple[int, int], tuple[bytes, bytes | None]] = {}
     for sec in t['sections']:
         if sec['id'] != 1: continue
         for L in sec['levels']:

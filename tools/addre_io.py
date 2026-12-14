@@ -23,6 +23,7 @@ import struct
 import sys
 import unicodedata
 import zlib
+from typing import TypedDict, TypeGuard
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_bg  # noqa: E402
@@ -108,7 +109,7 @@ def deflate_block(b):
     return co.compress(b) + co.flush()
 
 
-def _v5(fmt):
+def _v5(fmt: clarion_format.Format | None) -> TypeGuard[clarion_format.Format]:
     return fmt is not None and fmt.refer_v5
 
 
@@ -486,7 +487,7 @@ def street_refs(k, i, k_node=True, i_node=True):
 
 
 def name_record(name, lat, lon, levels, items=b'', refs=((2, 0x40, 0), (3, 0x40, 0)),
-                flags=0x18, fmt=None):
+                flags=0x18, fmt: clarion_format.Format | None = None):
     """One ADDRE name record. `lat`, `lon` are the parcel code of the level-1 shape
     record the references point into (parcel_words), not a linear coordinate.
 
@@ -518,7 +519,26 @@ def name_record(name, lat, lon, levels, items=b'', refs=((2, 0x40, 0), (3, 0x40,
     return struct.pack('>H', flags << 11 | total // 2) + body
 
 
-def parse_name_record(r, fmt=None):
+class AddrName(TypedDict):
+    flags: int
+    lat: int
+    lon: int
+    refs: list[tuple[int, int, int]]
+    items: bytes
+    levels: tuple[int, ...]
+    name: str | None
+
+
+class RangeRec(TypedDict):
+    rel: int
+    flags: int
+    lo: int
+    hi: int
+    name_idx: int
+    levels: tuple[int, ...]
+
+
+def parse_name_record(r, fmt: clarion_format.Format | None = None) -> AddrName:
     """name_record read back: dict(flags, lat, lon, refs [(tag, flag, v)], items, levels,
     name). A record with no ladder continues the previous street; name is None then."""
     refw, itw = r[2], r[3]
@@ -528,7 +548,7 @@ def parse_name_record(r, fmt=None):
     p = 8 + len(refb)
     items = r[p:p + itw * 2]; p += itw * 2
     nl = r[p]
-    out = dict(flags=u16(r, 0) >> 11, lat=lat, lon=lon, refs=refs, items=items, levels=(), name=None)
+    out = AddrName(flags=u16(r, 0) >> 11, lat=lat, lon=lon, refs=refs, items=items, levels=(), name=None)
     if _v5(fmt):
         if nl:
             out['levels'] = struct.unpack_from('>%dH' % nl, r, p + 4)
@@ -571,9 +591,9 @@ def range_record(flags, lo, hi, name_idx, levels, rel=0):
     return out + b'\xff' * (SREC - len(out))
 
 
-def parse_range_record(r):
+def parse_range_record(r) -> RangeRec:
     """range_record read back: dict(rel, flags, lo, hi, name_idx, levels)."""
     assert len(r) == SREC, len(r)
     rel, flags, lo, hi, name_idx = struct.unpack_from('>HHHHI', r)
-    return dict(rel=rel, flags=flags, lo=lo, hi=hi, name_idx=name_idx,
+    return RangeRec(rel=rel, flags=flags, lo=lo, hi=hi, name_idx=name_idx,
                 levels=struct.unpack_from('>5H', r, 12))
