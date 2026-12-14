@@ -5,12 +5,12 @@ import struct
 import sys
 import tempfile
 import unittest
-import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools'))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools' / 'addr'))
 
+import clarion_format
 import drstr_add
 import drstr_refresh
 import ev_point
@@ -18,7 +18,6 @@ import extract_ev
 import fatedit
 import fatread
 from addr import build_ev
-
 
 class TestRecords(unittest.TestCase):
     def test_station_record_round_trip(self):
@@ -163,8 +162,7 @@ def template():
     return c
 
 
-def deflate(b):
-    return zlib.compress(b, 9)
+deflate = clarion_format.FORMATS['x08-02'].deflate
 
 
 def content(stations, area=20):
@@ -222,8 +220,8 @@ class TestBuild(unittest.TestCase):
         lat, lon = build_ev.point_ll(*self.road, x, 1900)
         return dict(id=sid, lat=lat + 1e-9, lon=lon + 1e-9, name=sid, quick=0, normal=1, **more)
 
-    def build(self, stations, old=None):
-        return build_ev.build(template(), lambda lat, lon: (20, 3, 7), stations, {}, 20, old)
+    def build(self, stations, old=None, boxes=()):
+        return build_ev.build(template(), lambda lat, lon: (20, 3, 7), stations, {}, 20, old, boxes)
 
     def test_a_station_beside_the_road_is_written_and_one_far_from_it_is_not(self):
         # x 110 is some 10 m from the road at this latitude, x 1500 over a kilometre
@@ -232,22 +230,23 @@ class TestBuild(unittest.TestCase):
         self.assertEqual([k['id'] for k in skipped], ['FAR'])
         self.assertEqual(st['stations'], 1)
 
-    def test_the_cards_stations_outside_the_rebuilt_area_stay(self):
+    def test_the_cards_stations_outside_the_rebuilt_cells_stay(self):
         old = ev_point.Stations(ev_point.assemble(content(STATIONS), deflate))
-        new, st, _skipped = self.build([self.station('NEW', 110)], old)
+        lat0, lon0 = build_ev.point_ll(*self.road, 0, 0)
+        new, st, _skipped = self.build([self.station('NEW', 110)], old, [(lon0, lat0, lon0 + 1 / 32, lat0 + 1 / 48)])
         got = [ev_point.parse_station(r) for r in new.names]
-        # QWELLO (x 77, y 1900) is beside the rebuilt road and goes; RYNEK, 1.3 km of latitude
-        # from it, and the station in another parcel stay as the card has them
-        self.assertEqual(sorted(f['name'] for f in got), [b'', b'NEW', b'RYNEK'])
-        self.assertEqual([f['info'] for f in got], [0, 1, 2])
+        # QWELLO and RYNEK are in the rebuilt parcel and go; the station in another parcel
+        # stays as the card has it
+        self.assertEqual(sorted(f['name'] for f in got), [b'', b'NEW'])
+        self.assertEqual([f['info'] for f in got], [0, 1])
         kept = {ev_point.parse_station(r)['name']: (r, old.infos[ev_point.parse_station(r)['info']]) for r in old.names}
         for f, r, info in zip(got, new.names, new.infos):
             if f['name'] != b'NEW':
                 self.assertEqual(ev_point.station_record(**ev_point.with_info(f, ev_point.parse_station(kept[f['name']][0])['info'])),
                                  kept[f['name']][0])
                 self.assertEqual(info, kept[f['name']][1])
-        self.assertEqual(st["the card's stations outside the rebuilt area, kept"], 2)
-        self.assertEqual(st["the card's stations in the rebuilt area, replaced"], 1)
+        self.assertEqual(st["the card's stations outside the rebuilt cells, kept"], 1)
+        self.assertEqual(st["the card's stations in the rebuilt cells, replaced"], 2)
         d = ev_point.assemble(new, deflate)
         self.assertEqual(ev_point.Stations(d).names, new.names)
 

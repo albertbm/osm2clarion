@@ -14,10 +14,11 @@ rebuilt. Its ladder is that of the nearest record in the card's POI file of the 
 The header, the nearby table's head and the definition region are those of the card's
 first REFER002 POINT file.
 
-Where the card has the country's file already, the stations of it that have no rebuilt
-road within ROAD_M stay as the card has them: an area build of one region replaces the
-stations of that region and keeps the rest of the country's. extract_ev.py --relations
-keeps a station across the border out.
+Where the card has the country's file already, the stations of it outside the rebuilt
+cells (--tiles) stay as the card has them; those inside a rebuilt cell go, because the
+strip step took their roads, and the OSM stations stand in. So an area build of one region
+keeps the rest of the country's stations. extract_ev.py --relations keeps a station across
+the border out.
 
     build_ev.py OUTDIR --profile NAME --card CARD.img --stations STATIONS.json --tiles TILE.DAT ...
 
@@ -53,7 +54,7 @@ NAME_MAX, STREET_MAX = 46, 40
 PLUG_NORMAL, PLUG_QUICK = 0x8698, 0x0601
 FEE = {False: 1, True: 2, None: 3}      # Charge-free, Charged, not said
 COORD_AT, COORD_HEAD, COORD_ENTRY = 0x1000, 10, 14
-ROAD_M = 300        # a station further than this from every rebuilt road is not in the rebuilt area
+ROAD_M = 300        # a station further than this from every rebuilt road is left out
 # ITU calling codes of one and of two digits; every other is three
 CALLING_1 = '17'
 CALLING_2 = frozenset('20 27 30 31 32 33 34 36 39 40 41 43 44 45 46 47 48 49 51 52 53 54 55 56 57 58 60 61 62 63 64 65 '
@@ -110,20 +111,20 @@ def plug_words(quick, normal):
     return struct.pack('>H', len(groups)) + b''.join(struct.pack('>HH', code, n) for code, n in groups)
 
 
-def build(template, ladder, stations, tile_recs, area, old=None):
+def build(template, ladder, stations, tile_recs, area, old=None, boxes=()):
     """(the new content, the stats, the stations skipped). old is the card's own file of the
-    country, where it has one: its stations with no rebuilt road within ROAD_M are kept."""
+    country, where it has one: its stations outside the rebuilt cells' (lon0, lat0, lon1, lat1)
+    boxes are kept."""
     st, skipped, recs = collections.Counter(), [], []
     for r in (old.names if old is not None else ()):
         f = ev_point.parse_station(r)
-        lat, _lon = point_ll(f['lat'], f['lon'], f['xw'] & 0x7ff, f['y'])
-        got = near_road(tile_recs, f['lat'], f['lon'], f['xw'] & 0x7ff, f['y'], lat)
-        if got is not None and got[0] <= ROAD_M:
-            st["the card's stations in the rebuilt area, replaced"] += 1
+        lat, lon = point_ll(f['lat'], f['lon'], f['xw'] & 0x7ff, f['y'])
+        if any(a <= lon < c and b <= lat < d for a, b, c, d in boxes):
+            st["the card's stations in the rebuilt cells, replaced"] += 1
             continue
         if old is not None:
             recs.append((f, old.infos[f['info']]))
-        st["the card's stations outside the rebuilt area, kept"] += 1
+        st["the card's stations outside the rebuilt cells, kept"] += 1
     for s in stations:
         la, lo, y, x = addre_io.parcel_point(s['lat'], s['lon'])
         got = near_road(tile_recs, la, lo, x, y, s['lat'])
@@ -196,7 +197,7 @@ def main():
     ap.add_argument('--profile', required=True)
     ap.add_argument('--card', required=True, help='the base card image')
     ap.add_argument('--stations', required=True, help="extract_ev.py's output")
-    ap.add_argument('--tiles', nargs='+', required=True)
+    ap.add_argument('--tiles', nargs='+', required=True, help='the rebuilt level-1 tiles, named by their cell')
     a = ap.parse_args()
     P = clarion_profile.load(a.profile)
     if not P.fmt.refer_v5:
@@ -216,7 +217,8 @@ def main():
     stations = json.load(open(a.stations))
     tile_recs = poi_point.road_tile_records(a.tiles)
     new, st, skipped = build(ev_point.Stations(template), Ladders(fields), stations, tile_recs, ordinal,
-                             ev_point.Stations(own) if own is not None else None)
+                             ev_point.Stations(own) if own is not None else None,
+                             [clarion_profile.cell_box(Path(t).name.split('.')[0]) for t in a.tiles])
     if not new.names:
         raise SystemExit('no station lands on a road of these tiles')
     out = ev_point.assemble(new, P.fmt.deflate)
