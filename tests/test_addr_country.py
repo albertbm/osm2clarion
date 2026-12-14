@@ -4,6 +4,7 @@
 import struct
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -545,6 +546,27 @@ class Resolve(unittest.TestCase):
         code, plain, v = self.record(5, chain, clarion_format.X08_02)
         self.assertEqual(v[2] - v[1], 5, 'a QY7 tile repeats it')
         self.assertNotIn('style word', ' '.join(self.bad({code: (plain, None)}, code, [(2, 0x40, v[1]), (3, 0x40, v[2])], styled=True)))
+
+    def test_a_place_street_may_lie_on_a_road_without_a_label_and_on_no_other(self):
+        # the standard check wants a street's name in the road's own label; a village filed under
+        # its place name ([addr] place_streets) lies on roads that have none
+        code, plain, v = self.record(5, [[(1, 0, 1, [])]])
+        recs = {code: (plain, None)}
+        rec = dict(lat=code[0], lon=code[1], refs=[(2, 0x40, v[0]), (3, 0x40, v[1])])
+
+        def label_failures(street, places=frozenset()):
+            return [b for b in addr_resolve.resolve(self.Card(recs, False), rec, street, places)[1] if 'shape label' in b]
+        self.assertEqual(len(label_failures('WOLA')), 2, 'without the list the check is as strict as it was')
+        self.assertEqual(label_failures('WOLA', frozenset({'WOLA'})), [])
+        self.assertEqual(len(label_failures('KATU', frozenset({'WOLA'}))), 2, 'a name that is no place')
+        named = addr_resolve.shape_index.shapes_of
+
+        def labelled(plain, bg, codec='utf-8'):
+            code_, unit, shapes = named(plain, bg, codec)
+            return code_, unit, [dict(s, label='1=POLNA') for s in shapes]
+        with unittest.mock.patch.object(addr_resolve.shape_index, 'shapes_of', labelled):
+            self.assertEqual(len(label_failures('WOLA', frozenset({'WOLA'}))), 2, 'a place name on another street')
+            self.assertEqual(label_failures('POLNA', frozenset({'WOLA'})), [])
 
     def test_a_record_that_ends_on_a_parcel_line(self):
         west, pw, vw = self.record(5, [[(1, 1, 2, [])]])

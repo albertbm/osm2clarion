@@ -371,7 +371,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             fn = name.split(':')[1]
             if fn.startswith('ADDRE'):
                 # every street record of the rewritten file lands on a point of its own road
-                run(tool('addr_resolve.py'), part, '--only', fn)
+                names = os.path.join(addr_dir, 'place_streets.json')
+                run(tool('addr_resolve.py'), part, *(['--place-streets', names] if os.path.exists(names) else []),
+                    '--only', fn)
             elif fn.startswith('INTER'):
                 # every crossing lands on a node both streets' shapes share
                 run(tool('inter_resolve.py'), part, '--only', fn)

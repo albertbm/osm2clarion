@@ -94,6 +94,9 @@ def classify_eu2011(tags):
 
 
 GENRES = {'eu2011': classify_eu2011}
+# every key classify_base() and classify_eu2011() can say yes on: an object with none of them is
+# never a facility, so the reader leaves it out before Python sees it (None: no filter)
+KEYS = ('amenity', 'tourism', 'healthcare', 'highway', 'railway', 'shop')
 _more = None
 
 
@@ -177,6 +180,8 @@ def dedupe(pois):
 
 def main(argv):
     import osmium
+    import osmium.filter
+    import osmium.geom
     from shapely import wkb
     verbose = '-v' in argv
     if verbose:
@@ -234,8 +239,7 @@ def main(argv):
             take('w' if a.from_way() else 'r', a.orig_id(), tags, c.x, c.y)
 
     # only objects with a key classify() reads reach Python: a country has 200 million bare nodes
-    keys = osmium.filter.KeyFilter('amenity', 'tourism', 'healthcare', 'highway', 'railway', 'shop')
-    H().apply_file(src, locations=True, filters=[keys])
+    H().apply_file(src, locations=True, filters=[osmium.filter.KeyFilter(*KEYS)] if KEYS else [])
     out, twins = dedupe(out)
     out.sort(key=lambda p: (p['cat'], p['lat'], p['lon'], p['id']))
     with open(dest, 'w') as f:

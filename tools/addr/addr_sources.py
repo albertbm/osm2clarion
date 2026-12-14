@@ -136,9 +136,13 @@ def osm_place_cells(pbf, box):
     place names have a house in each PLACE_CELL cell. Nodes and ways only, a way at its first
     node: near enough to say which roads run through the place."""
     import osmium
+    import osmium.filter
+    import osmium.osm
+    from typing import Any
     out = {}
     fp = (osmium.FileProcessor(pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations()
           .with_filter(osmium.filter.KeyFilter('addr:place')))
+    o: Any          # a node or a way, as the entity mask above asks for
     for o in fp:
         t = o.tags
         name = (t.get('addr:place') or '').strip()

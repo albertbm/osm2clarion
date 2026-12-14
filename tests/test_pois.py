@@ -1079,5 +1079,79 @@ class TestPoiCheckFactoryTolerance(unittest.TestCase):
         self.assertEqual(stats[(1, 'wrong code')], 0, 'nothing should sit closer by code mismatch at level 1')
 
 
+
+OSM = """<?xml version='1.0' encoding='UTF-8'?>
+<osm version="0.6" generator="test">
+ <node id="1" version="1" lat="51.10" lon="17.03"><tag k="amenity" v="restaurant"/><tag k="name" v="Pod Papugami"/><tag k="cuisine" v="pizza"/></node>
+ <node id="2" version="1" lat="51.11" lon="17.04"><tag k="healthcare" v="hospital"/><tag k="name" v="Szpital"/></node>
+ <node id="3" version="1" lat="51.12" lon="17.05"><tag k="tourism" v="hotel"/><tag k="name" v="Monopol"/></node>
+ <node id="4" version="1" lat="51.13" lon="17.06"><tag k="amenity" v="fast_food"/></node>
+ <node id="5" version="1" lat="51.14" lon="17.07"><tag k="name" v="Nothing a card lists"/><tag k="natural" v="tree"/></node>
+ <node id="6" version="1" lat="51.15" lon="17.08"><tag k="shop" v="supermarket"/><tag k="name" v="Sklep"/></node>
+ <node id="7" version="1" lat="51.16" lon="17.09"><tag k="amenity" v="fuel"/><tag k="brand" v="Orlen"/></node>
+ <node id="10" version="1" lat="51.200" lon="17.100"/>
+ <node id="11" version="1" lat="51.200" lon="17.101"/>
+ <node id="12" version="1" lat="51.201" lon="17.101"/>
+ <node id="13" version="1" lat="51.201" lon="17.100"/>
+ <node id="20" version="1" lat="51.300" lon="17.200"/>
+ <node id="21" version="1" lat="51.300" lon="17.201"/>
+ <node id="22" version="1" lat="51.301" lon="17.201"/>
+ <way id="100" version="1"><nd ref="10"/><nd ref="11"/><nd ref="12"/><nd ref="13"/><nd ref="10"/>
+  <tag k="highway" v="rest_area"/><tag k="name" v="MOP Krajkow"/></way>
+ <way id="101" version="1"><nd ref="20"/><nd ref="21"/><nd ref="22"/><nd ref="20"/>
+  <tag k="building" v="yes"/><tag k="name" v="A house"/></way>
+ <way id="102" version="1"><nd ref="20"/><nd ref="21"/><nd ref="22"/><nd ref="20"/>
+  <tag k="amenity" v="hospital"/><tag k="name" v="Klinika"/></way>
+</osm>
+"""
+
+
+class TestExtractFilter(unittest.TestCase):
+    """The reader hands Python only the objects with one of KEYS; what comes out must be what
+    reading every object gives."""
+
+    def run_extract(self, tmp, name, *args):
+        import contextlib, io, json
+        dest = os.path.join(tmp, name)
+        with contextlib.redirect_stdout(io.StringIO()):
+            extract_pois.main([os.path.join(tmp, 'in.osm'), dest, *args])
+        with open(dest) as f:
+            return json.load(f)
+
+    def setUp(self):
+        try:
+            import osmium, shapely  # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest('needs osmium and shapely')
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(setattr, extract_pois, '_more', None)
+        Path(self.tmp.name, 'in.osm').write_text(OSM)
+
+    def test_the_default_output_is_the_same_with_and_without_the_key_filter(self):
+        fast = self.run_extract(self.tmp.name, 'fast.json')
+        with unittest.mock.patch.object(extract_pois, 'KEYS', None):
+            slow = self.run_extract(self.tmp.name, 'slow.json')
+        self.assertEqual(fast, slow)
+        self.assertEqual(sorted(p['name'] for p in fast), ['Klinika', 'MOP Krajkow', 'Monopol', 'Pod Papugami', 'Szpital'])
+
+    def test_the_wider_genres_are_the_same_too_and_only_on_request(self):
+        fast = self.run_extract(self.tmp.name, 'fast.json', '--genres', 'eu2011')
+        with unittest.mock.patch.object(extract_pois, 'KEYS', None):
+            slow = self.run_extract(self.tmp.name, 'slow.json', '--genres', 'eu2011')
+        self.assertEqual(fast, slow)
+        self.assertEqual(sorted(p['name'] for p in fast),
+                         ['Klinika', 'MOP Krajkow', 'Monopol', 'Orlen', 'Pod Papugami', 'Sklep', 'Szpital'])
+
+    def test_every_key_the_rules_read_is_a_key_the_reader_lets_through(self):
+        yes = [{'amenity': 'restaurant'}, {'amenity': 'cafe'}, {'amenity': 'fast_food'}, {'tourism': 'hotel'},
+               {'amenity': 'hospital'}, {'healthcare': 'hospital'}, {'highway': 'rest_area'}, {'highway': 'services'},
+               {'amenity': 'fuel'}, {'amenity': 'bank'}, {'shop': 'mall'}, {'tourism': 'museum'}, {'railway': 'station'}]
+        for tags in yes:
+            self.assertIsNotNone(extract_pois.classify_base(tags) or extract_pois.classify_eu2011(tags), tags)
+            self.assertTrue(set(tags) & set(extract_pois.KEYS), tags)
+
+
 if __name__ == '__main__':
     unittest.main()

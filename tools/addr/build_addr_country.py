@@ -61,6 +61,8 @@ import settle  # noqa: E402
 MAX_NUMBER = 9999      # a longer house number is a mistagged postcode or phone number
 
 
+PLACE_STREETS = 'place_streets.json'
+
 def card_file(fs, path):
     """(plain bytes, stored packed) of a card file that may be a .cmp/.ind pair."""
     try:
@@ -336,6 +338,7 @@ def main():
     def text(s):
         s = fmt.text(s).decode(fmt.codec)
         return s if fmt.colon_names else shape_index.label_text(s)
+    place_names = []
     if not municipality:
         # the shape indexes first: read whole they outweigh a country's addresses, kept they are small
         places = None
@@ -344,7 +347,8 @@ def main():
             # street of its place's name, which is every unlabelled road by its houses
             places = {c: {shape_index.label_text(text(n.upper())) for n in ns}
                       for c, ns in addr_sources.osm_place_cells(a.pbf, tuple(P.raw['addr']['box'])).items()}
-            print('place streets: %d place names in %d cells' % (len(set().union(*places.values())) if places else 0, len(places)))
+            place_names = sorted(set().union(*places.values())) if places else []
+            print('place streets: %d place names in %d cells' % (len(place_names), len(places)))
         reach, links = addr_links.NAME_REACH, addr_links.Links([], named_only=True, places=places,
                                                              place_cell=addr_sources.PLACE_CELL)
         for p in a.shapes:
@@ -395,6 +399,8 @@ def main():
         (od / (name + '.ind')).write_bytes(i)
         files = {'REFER001/%s.%s' % (name, x): '%s.%s' % (name, x) for x in ('cmp', 'ind')}
     (od / 'card.json').write_text(json.dumps(dict(files=files, index={'REFER001:' + name: len(out)}), indent=1))
+    # the names a road with no label may carry in this file: addr_resolve.py --place-streets
+    (od / PLACE_STREETS).write_text(json.dumps(place_names, ensure_ascii=False, indent=0))
     with open(od / 'addr_records.json', 'w') as f:      # row by row: a country's rows do not fit in one string
         f.write('[')
         for n, e in enumerate(ents):

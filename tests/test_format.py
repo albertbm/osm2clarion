@@ -13,6 +13,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zlib
 from pathlib import Path
 
@@ -90,8 +91,26 @@ class TestFormats(unittest.TestCase):
         self.assertIs(clarion_format.of_header(b'\xff' * 0x1000), QY8)
 
     def test_a_letter_with_a_stroke_keeps_its_base_letter(self):
-        self.assertEqual(clarion_format.X08_02.text('GENERAŁA ŻÓŁKIEWSKIEGO'), 'GENERALA ZÓLKIEWSKIEGO'.encode('latin-1'))
-        self.assertEqual(clarion_format.X08_03.text('ŁÓDŹ'), 'ŁÓDŹ'.encode('utf-8'))
+        with mock.patch.object(clarion_format, 'PLAIN_LETTERS', True):
+            self.assertEqual(clarion_format.X08_02.text('GENERAŁA ŻÓŁKIEWSKIEGO'), 'GENERALA ZÓLKIEWSKIEGO'.encode('latin-1'))
+            self.assertEqual(clarion_format.X08_02.text('STRŒGET'), b'STROEGET')
+            self.assertEqual(clarion_format.X08_03.text('ŁÓDŹ'), 'ŁÓDŹ'.encode('utf-8'))
+
+    def test_without_the_option_a_latin1_card_spells_as_before(self):
+        self.assertFalse(clarion_format.PLAIN_LETTERS)
+        self.assertEqual(clarion_format.X08_02.text('STRŒGET'), b'STR?GET')
+        self.assertEqual(clarion_format.X08_02.text('GENERAŁA'), b'GENERA?A')
+        self.assertEqual(clarion_format.X08_02.text('ŻÓŁKIEWSKIEGO'), 'ZÓ?KIEWSKIEGO'.encode('latin-1'))
+
+    def test_the_option_is_the_profiles(self):
+        try:
+            clarion_profile.load('poland')
+            self.assertTrue(clarion_format.PLAIN_LETTERS)
+            clarion_profile.load('finland')
+            self.assertFalse(clarion_format.PLAIN_LETTERS)
+            self.assertNotIn(clarion_format.PLAIN_ENV, os.environ)
+        finally:
+            clarion_format.plain_letters(False)
 
     def test_deflate(self):
         for fmt, magic, pad in ((QY7, b'\x78\x9c', 4), (QY8, b'\x58\x85', 2)):

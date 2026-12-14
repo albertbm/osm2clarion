@@ -81,6 +81,8 @@ class Profile:
         self.l2_classes = l2_classes(rd.get('l2_classes', 'wide'))
         self.coarse_classes = set(rd.get('coarse_classes', COARSE_CLASSES))
         self.coarse_simplify_metres = float(rd.get('coarse_simplify_metres', 20))
+        # [build] plain_letters: Ł, Đ, Œ and the like as L, D, OE on a Latin-1 card, not ?
+        clarion_format.plain_letters(data.get('build', {}).get('plain_letters', False))
         l5 = rd.get('level5_share')               # level-5 km as a share of level-4 km; fa_encode's when unset
         self.level5_share = float(l5) if l5 is not None else None
         self.lift_secondary = bool(rd.get('lift_secondary', False))    # numbered secondary roads on level 4

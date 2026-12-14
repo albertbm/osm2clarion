@@ -18,6 +18,7 @@ coarse_graph = true
 sec4 = true
 inter = true
 point = true
+plain_letters = true    # GENERAŁA is GENERALA on this Latin-1 card, not GENERA?A
 poi_genres = "eu2011"   # petrol stations, shops, banks and the like under this card's own codes
 
 [source]

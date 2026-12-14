@@ -165,7 +165,10 @@ class Settler:
                 self.by_town[fold(name)].add(k)
                 self.town_idx.setdefault((k, fold(name)), idx)
         self.none = {k: len(s) for k, (_, s) in tree.items()}
-        bykey = {fold(k): k for k in tree if KUNTA_SEP not in k}
+        # a name several rows carry says nothing about which of them a number means: those
+        # numbers find their row by position (merged_home), as a merged kunta's do
+        rows_named = collections.Counter(fold(kunta_name(k)) for k in tree)
+        bykey = {fold(k): k for k in tree if rows_named[fold(kunta_name(k))] == 1}
         self.kunta_of = {}
         for num, names in municipalities.items():
             hit = {bykey[fold(n)] for n in names if n and fold(n) in bykey}
@@ -214,7 +217,8 @@ class Settler:
         lon = np.array([r['lon'] for r in rows], float)
         num = np.array([int(r['svf']) if str(r['svf']).strip().isdigit() else -1 for r in rows])
         home = self.merged_home(lat, lon, num)
-        kunta, khow, how = [None] * n, [KUNTA_PATHS[0]] * n, [None] * n
+        kunta, khow = [None] * n, [KUNTA_PATHS[0]] * n
+        how: list[str | None] = [None] * n
         everyone = None
         for c in sorted(set(num.tolist())):
             idx = np.nonzero(num == c)[0]

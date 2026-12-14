@@ -43,6 +43,26 @@ def row(street, svf, lat, lon, swe=''):
     return dict(street=street, street_swe=swe, svf=svf, lat=lat, lon=lon)
 
 
+class RepeatedNames(unittest.TestCase):
+    """Two rows of one name (Poland has OSIEK four times): the second's key carries its ladder."""
+    SECOND = 'OSIEK' + settle.KUNTA_SEP + '6.2.9'
+    TREE = {'OSIEK': ((6, 1, 4), {'OSIEK': 0}), SECOND: ((6, 2, 9), {'OSIEK': 0, 'LIPA': 1}),
+            'LAHTI': ((6, 1, 1), {'LAHTI': 0})}
+    RECORDS = [('OSIEK', 'POLNA', 0, 50.52, 21.44), (SECOND, 'POLNA', 0, 53.72, 18.49), (SECOND, 'LIPOWA', 1, 53.75, 18.52),
+               ('LAHTI', 'KAUPPAKATU', 0, 60.98, 25.66)]
+    NUMBERS = {1: ['Osiek'], 2: ['Osiek'], 3: ['Lahti']}
+
+    def test_a_number_finds_its_own_row_of_the_name_by_position(self):
+        S = settle.Settler(self.TREE, self.RECORDS, self.NUMBERS, settle.folder(V5))
+        self.assertEqual(S.kunta_of, {3: 'LAHTI'}, 'the name alone does not say which OSIEK a number means')
+        rows = [row('Polna', '1', 50.521, 21.441), row('Polna', '2', 53.721, 18.491), row('Lipowa', '2', 53.751, 18.521),
+                row('Kauppakatu', '3', 60.98, 25.66)]
+        out, home = S.assign(rows)
+        self.assertEqual(home, {'OSIEK': 1, self.SECOND: 2})
+        self.assertEqual([(k, s) for k, s, _kh, _h in out], [('OSIEK', 0), (self.SECOND, 0), (self.SECOND, 1), ('LAHTI', 0)])
+        self.assertEqual([self.TREE[k][0] for k, *_ in out], [(6, 1, 4), (6, 2, 9), (6, 2, 9), (6, 1, 1)])
+
+
 class Rules(unittest.TestCase):
     def setUp(self):
         self.fold = settle.folder(V5)
