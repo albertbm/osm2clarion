@@ -25,6 +25,7 @@ info, image info) and the fields.
 """
 import struct
 import zlib
+from typing import TypedDict
 
 from addre_io import ALIGN, addr, unaddr
 from point_io import _read_frame
@@ -44,6 +45,45 @@ FAC_FIELDS = ('area code', 'category', 'sub-category', 'detailed code', 'index',
               'dndc-id', 'xy-coordinates', 'point of arrival', 'tie-up parking')
 INF_FIELDS = ('postcode', 'telephone number', 'extended string', 'installed facility', 'user limitation id',
               'parking capacity', 'plug info', 'image info')
+
+
+class Station(TypedDict):
+    """A FACILITY record's fields: station_record's arguments, and what parse_station returns."""
+    name: bytes
+    levels: tuple[int, ...]
+    detail: int
+    lat: int
+    lon: int
+    xw: int
+    y: int
+    glat: int
+    glon: int
+    refs: tuple[tuple[int, int, int], ...]
+    info: int
+    address: bytes
+    items: bytes
+    arrival: int
+    parking: int
+    flags: int
+
+
+def with_info(f: Station, info: int) -> Station:
+    """The station's fields with another INFORMATION index."""
+    g = f.copy()
+    g['info'] = info
+    return g
+
+
+class Content:
+    """What assemble needs of a file: a Stations read from a card, or one built from new records."""
+    prefix: bytes
+    near_head: bytes
+    df: bytes
+    area: int
+    rows: list[bytes]
+    names: list[bytes]
+    infos: list[bytes]
+    near: list[tuple[int, int, int, int, int, int]]
 
 
 def row(levels, name_idx, detail):
@@ -75,12 +115,12 @@ def station_record(name, levels, detail, lat, lon, xw, y, glat, glon, refs, info
     return struct.pack('>H', flags << 11 | total // 2) + body
 
 
-def parse_station(r):
+def parse_station(r) -> Station:
     """station_record's arguments back."""
     lat, lon, xw, y = struct.unpack_from('>4H', r, 2)
     nref = (r[10] * 2 - 4) // 4
     glat, glon = struct.unpack_from('>HH', r, 12)
-    refs = tuple(struct.unpack_from('>BBH', r, 16 + 4 * i) for i in range(nref))
+    refs = tuple((r[16 + 4 * i], r[17 + 4 * i], u16(r, 18 + 4 * i)) for i in range(nref))
     o = 16 + 4 * nref
     items = r[o:o + r[11] * 2]
     o += r[11] * 2
@@ -98,9 +138,9 @@ def parse_station(r):
     o += 2 * (nmw + adw)
     arrival, parking = struct.unpack_from('>HH', r, o)
     assert o + 4 == len(r)
-    return dict(name=_strip(name, name), levels=levels, detail=detail, lat=lat, lon=lon, xw=xw, y=y, glat=glat,
-                glon=glon, refs=refs, info=info, address=_strip(address, address), items=items, arrival=arrival,
-                parking=parking, flags=r[0] >> 3)
+    return Station(name=_strip(name, name), levels=levels, detail=detail, lat=lat, lon=lon, xw=xw, y=y, glat=glat,
+                   glon=glon, refs=refs, info=info, address=_strip(address, address), items=items, arrival=arrival,
+                   parking=parking, flags=r[0] >> 3)
 
 
 def info_record(postcode=b'', phone=b'', extended=b'', installed=b'', limitation=b'', capacity=b'\0\0',
@@ -190,7 +230,7 @@ def parse_nearby(d, base, nl1):
     return walk(base, nl1, 1)
 
 
-class Stations:
+class Stations(Content):
     """Parsed file: every frame as content, enough for assemble to give the file back."""
 
     def __init__(self, d):

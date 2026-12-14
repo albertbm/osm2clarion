@@ -9,9 +9,15 @@ frames laid out as ev_point reads the factory's, and its entry in COORD001.
 
 A station keeps its own position. Its references are the nearest link in its level-1
 parcel or the eight around it, as a settlement's are in build_point; one with no road
-there is left out. Its ladder is that of the nearest record in the card's POI file of the
-country. The header, the nearby table's head and the definition region are those of the
-card's first REFER002 POINT file.
+within ROAD_M of it is left out, so a station is written only where the tiles were
+rebuilt. Its ladder is that of the nearest record in the card's POI file of the country.
+The header, the nearby table's head and the definition region are those of the card's
+first REFER002 POINT file.
+
+Where the card has the country's file already, the stations of it that have no rebuilt
+road within ROAD_M stay as the card has them: an area build of one region replaces the
+stations of that region and keeps the rest of the country's. extract_ev.py --relations
+keeps a station across the border out.
 
     build_ev.py OUTDIR --profile NAME --card CARD.img --stations STATIONS.json --tiles TILE.DAT ...
 
@@ -20,6 +26,7 @@ Writes POINT<ordinal + 1>.DAT, COORD001.DAT and card.json naming what goes on th
 import argparse
 import collections
 import json
+import math
 import struct
 import sys
 from pathlib import Path
@@ -35,7 +42,8 @@ import icode_io  # noqa: E402
 import point_v5  # noqa: E402
 import poi_point  # noqa: E402
 from build_inter import card_file  # noqa: E402
-from build_point import Ladders, link_refs  # noqa: E402
+from addr_resolve import code_rc  # noqa: E402
+from build_point import Ladders, link_refs, point_ll  # noqa: E402
 
 NAME_MAX, STREET_MAX = 46, 40
 # Plug codes as the unit names them (leaf-hu-emulator, Charging Station Info): 0x0601 Quick
@@ -45,6 +53,11 @@ NAME_MAX, STREET_MAX = 46, 40
 PLUG_NORMAL, PLUG_QUICK = 0x8698, 0x0601
 FEE = {False: 1, True: 2, None: 3}      # Charge-free, Charged, not said
 COORD_AT, COORD_HEAD, COORD_ENTRY = 0x1000, 10, 14
+ROAD_M = 300        # a station further than this from every rebuilt road is not in the rebuilt area
+# ITU calling codes of one and of two digits; every other is three
+CALLING_1 = '17'
+CALLING_2 = frozenset('20 27 30 31 32 33 34 36 39 40 41 43 44 45 46 47 48 49 51 52 53 54 55 56 57 58 60 61 62 63 64 65 '
+                      '66 81 82 84 86 90 91 92 93 94 95 98'.split())
 
 
 def extended(quick, normal, fee, always):
@@ -67,11 +80,29 @@ def latin(s, limit):
 
 
 def phone_text(s):
-    """+48 22 123 45 67 as the factory writes one: +(48)-221234567; None when it is no number."""
-    digits = ''.join(c for c in s if c.isdigit())
+    """+48 22 123 45 67 as the factory writes one: +(48)-221234567; None when it is no number.
+    Only ASCII digits count (str.isdigit takes full-width ones too), and the country code is
+    as long as the ITU makes it: +1 212 555 0100 is +(1)-2125550100."""
+    digits = ''.join(c for c in s if c in '0123456789')
     if not s.strip().startswith('+') or not 9 <= len(digits) <= 13:
         return None
-    return ('+(%s)-%s' % (digits[:2], digits[2:])).encode('ascii')
+    n = 1 if digits[0] in CALLING_1 else 2 if digits[:2] in CALLING_2 else 3
+    return ('+(%s)-%s' % (digits[:n], digits[n:])).encode('ascii')
+
+
+def near_road(tile_recs, la, lo, x, y, lat):
+    """(metres, refs, parcel code of the link) of the nearest link in the point's parcel or the
+    eight around it; None when none has a road."""
+    got = link_refs(tile_recs, la, lo, x, y, lat, around=True)
+    if got is None:
+        return None
+    refs, fx, fy, code = got
+    here, there = code_rc(la, lo), code_rc(*code)
+    if here is None or there is None:
+        return None
+    (row, col), (frow, fcol) = here, there
+    mx, my = poi_point.parcel_metres(lat)
+    return math.hypot(((fcol - col) * 2048 + fx - x) * mx, ((frow - row) * 2048 + fy - y) * my), refs, code
 
 
 def plug_words(quick, normal):
@@ -79,17 +110,28 @@ def plug_words(quick, normal):
     return struct.pack('>H', len(groups)) + b''.join(struct.pack('>HH', code, n) for code, n in groups)
 
 
-def build(template, ladder, stations, tile_recs, area):
-    """An ev_point.Stations-shaped object with the new content, the stats and the skipped."""
+def build(template, ladder, stations, tile_recs, area, old=None):
+    """(the new content, the stats, the stations skipped). old is the card's own file of the
+    country, where it has one: its stations with no rebuilt road within ROAD_M are kept."""
     st, skipped, recs = collections.Counter(), [], []
+    for r in (old.names if old is not None else ()):
+        f = ev_point.parse_station(r)
+        lat, _lon = point_ll(f['lat'], f['lon'], f['xw'] & 0x7ff, f['y'])
+        got = near_road(tile_recs, f['lat'], f['lon'], f['xw'] & 0x7ff, f['y'], lat)
+        if got is not None and got[0] <= ROAD_M:
+            st["the card's stations in the rebuilt area, replaced"] += 1
+            continue
+        if old is not None:
+            recs.append((f, old.infos[f['info']]))
+        st["the card's stations outside the rebuilt area, kept"] += 1
     for s in stations:
         la, lo, y, x = addre_io.parcel_point(s['lat'], s['lon'])
-        got = link_refs(tile_recs, la, lo, x, y, s['lat'], around=True)
-        if got is None:
-            skipped.append(dict(id=s['id'], name=s['name'], why='no road in or around its parcel'))
-            st['stations without a road'] += 1
+        got = near_road(tile_recs, la, lo, x, y, s['lat'])
+        if got is None or got[0] > ROAD_M:
+            skipped.append(dict(id=s['id'], name=s['name'], why='no road within %d m' % ROAD_M))
+            st['stations without a road within %d m' % ROAD_M] += 1
             continue
-        refs, _fx, _fy, (gla, glo) = got
+        _dist, refs, (gla, glo) = got
         name = latin(s['name'], NAME_MAX)
         street = latin(s.get('street', ''), STREET_MAX)
         if name is None:
@@ -105,15 +147,16 @@ def build(template, ladder, stations, tile_recs, area):
         phone = phone_text(s.get('phone') or '') or b''
         info = ev_point.info_record(postcode=post, phone=phone, installed=name, plug=plug_words(quick, normal),
                                     extended=extended(quick, normal, s.get('fee'), s.get('always')))
-        recs.append((dict(name=name, levels=ladder(s['lat'], s['lon']), detail=detail, lat=la, lon=lo, xw=0x800 | x,
-                          y=y, glat=gla, glon=glo, refs=refs, address=address), info))
+        recs.append((ev_point.Station(name=name, levels=tuple(ladder(s['lat'], s['lon'])), detail=detail, lat=la, lon=lo,
+                                      xw=0x800 | x, y=y, glat=gla, glon=glo, refs=tuple(refs), info=0, address=address,
+                                      items=b'', arrival=0, parking=0, flags=0x0c), info))
         st['stations'] += 1
         st['with quick charging'] += bool(quick)
         st['named'] += bool(name)
     recs.sort(key=lambda t: (t[0]['levels'], t[0]['name'], t[0]['lat'], t[0]['lon'], t[0]['xw'], t[0]['y']))
-    out = type('Content', (), {})()
+    out = ev_point.Content()
     out.prefix, out.near_head, out.df, out.area = template.prefix, template.near_head, template.df, area
-    out.names = [ev_point.station_record(info=i, **f) for i, (f, _info) in enumerate(recs)]
+    out.names = [ev_point.station_record(**ev_point.with_info(f, i)) for i, (f, _info) in enumerate(recs)]
     out.infos = [info for _f, info in recs]
     out.rows = [ev_point.row(f['levels'], i, f['detail']) for i, (f, _info) in enumerate(recs)]
     out.near = [(i, f['lat'], f['lon'], f['xw'], f['y'], f['detail']) for i, (f, _info) in enumerate(recs)]
@@ -168,10 +211,12 @@ def main():
         if not have:
             raise SystemExit('the card has no REFER002 POINT file to take the frame layout from')
         template, _ = card_file(fs, have[0])
+        own = card_file(fs, '/REFER002/' + name)[0] if '/REFER002/' + name in have else None
     fields = [point_v5.parse_name_record(r) for r in point_v5.Point(poi).names]
     stations = json.load(open(a.stations))
     tile_recs = poi_point.road_tile_records(a.tiles)
-    new, st, skipped = build(ev_point.Stations(template), Ladders(fields), stations, tile_recs, ordinal)
+    new, st, skipped = build(ev_point.Stations(template), Ladders(fields), stations, tile_recs, ordinal,
+                             ev_point.Stations(own) if own is not None else None)
     if not new.names:
         raise SystemExit('no station lands on a road of these tiles')
     out = ev_point.assemble(new, P.fmt.deflate)

@@ -303,15 +303,20 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         same_base()
         os.makedirs(ev_dir)
         stations = os.path.join(ev_dir, 'stations.json')
-        run(tool('extract_ev.py'), need_osm(), stations, *(['--plugs', B['ev_plugs']] if B.get('ev_plugs') else []))
+        run(tool('extract_ev.py'), need_osm(), stations, '--relations', ','.join(map(str, A['relations'])),
+            *(['--plugs', B['ev_plugs']] if B.get('ev_plugs') else []))
         run(tool('addr/build_ev.py'), ev_dir, '--profile', prof, '--card', base, '--stations', stations,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells])
 
     def addr_card():
-        """What the addr, inter and point steps left for the card: {card path: file} and {DIR:NAME: plain size}."""
+        """What the addr, inter, point and ev steps left for the card: {card path: file} and {DIR:NAME: plain size}.
+        Only of the steps the profile has on: what an earlier run with ev on left in the work
+        folder does not go onto a card resumed with it off."""
         files, index = {}, {}
         for d, wanted, step in ((addr_dir, has_addr, 'addr'), (inter_dir, B.get('inter'), 'inter'),
                                 (point_dir, B.get('point'), 'point'), (ev_dir, B.get('ev'), 'ev')):
+            if step == 'ev' and not wanted:
+                continue
             try:
                 with open(os.path.join(d, 'card.json')) as f:
                     m = json.load(f)
