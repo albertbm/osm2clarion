@@ -21,7 +21,8 @@ own tile, finds that record, and checks every group:
     plain      a record with no numbers has plain rows and is its street's only record
     alike      a link listed under two settlements holds the same numbers under each
     joined     a street's ranges of one parity run on, each starting two above the one
-               before: 98.1% of the factory's, pass at 90% of a file's
+               before: 98.1% of the factory's, pass at 90% of a file's (--joined SHARE
+               for a source that does not know every house, such as OSM)
 
 Reads tiles with clarion_tile.read_tile, so it is for our own cards: whole parcels only.
 --only checks the named files, for a card that keeps factory address files beside ours.
@@ -29,7 +30,7 @@ Reads tiles with clarion_tile.read_tile, so it is for our own cards: whole parce
 addresses under ([addr] place_streets): a record of one of those names may lie on a road
 that has no label at all, and nowhere else but on a road of its own name.
 
-    addr_resolve.py CARD.img [--verbose] [--place-streets FILE] [--only ADDRE007.DAT ...]
+    addr_resolve.py CARD.img [--verbose] [--place-streets FILE] [--joined 0.9] [--only ADDRE007.DAT ...]
 """
 import json, os, struct, sys, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -208,9 +209,9 @@ class Streets:
             self.joined += sum(b[0] - a[1] == 2 for a, b in zip(run, run[1:]))
         self.runs = {}
 
-    def ok(self):
+    def ok(self, share=JOINED):
         self.close()
-        return self.joined >= JOINED * self.pairs
+        return self.joined >= share * self.pairs
 
 
 def main(argv):
@@ -220,6 +221,11 @@ def main(argv):
         i = argv.index('--place-streets')
         with open(argv[i + 1]) as f:
             place_streets = frozenset(json.load(f))
+        del argv[i:i + 2]
+    share = JOINED
+    if '--joined' in argv:
+        i = argv.index('--joined')
+        share = float(argv[i + 1])
         del argv[i:i + 2]
     card = Card(argv[0]); verbose = '--verbose' in argv
     only = argv[argv.index('--only') + 1:] if '--only' in argv else ()
@@ -245,8 +251,8 @@ def main(argv):
                           % (g, o['tile'], *o['code'], o['word'], o['role'], o['link'], o['shape'], o['label']))
                 for b in bad: print('      FAIL ' + b)
         print('%s: %d of %d street records resolve' % (fn, good, n))
-        joined = streets.ok()
-        print('%s: %d of %d same-parity neighbours join (%s at %d%%)' % (fn, streets.joined, streets.pairs, 'PASS' if joined else 'FAIL', 100 * JOINED))
+        joined = streets.ok(share)
+        print('%s: %d of %d same-parity neighbours join (%s at %d%%)' % (fn, streets.joined, streets.pairs, 'PASS' if joined else 'FAIL', 100 * share))
         total += n; ok += good; whole &= joined
     good = total and ok == total and whole
     print('all: %d of %d (%s)' % (ok, total, 'PASS' if good else 'FAIL'))

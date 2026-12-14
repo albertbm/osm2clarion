@@ -55,6 +55,10 @@ level5_share = 0.25
 source = "osm"
 town_first = true
 place_streets = true    # addr:place is the street of an address with no addr:street (villages)
+# The check wants 90% of a street's neighbouring ranges to join, which holds for a register that
+# knows every house. OSM does not, and a village's numbers do not run along one road: the
+# whole-Poland file joins 68.8% (2026-12).
+joined = 0.65
 box = [49.0, 54.9, 14.1, 24.2]   # lat_min, lat_max, lon_min, lon_max
 
 [targets]

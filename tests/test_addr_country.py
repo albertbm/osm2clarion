@@ -581,6 +581,23 @@ class Resolve(unittest.TestCase):
                                         [(2, 0x40, vw[1]), (2, 0x40, vw[2]), (0x50, 0x40, vo[5]), (3, 0x40, vo[4])])))
 
 
+class Joined(unittest.TestCase):
+    """The share of same-parity neighbours that must join is 90% unless the caller names another."""
+
+    def streets(self, runs):
+        s = addr_resolve.Streets()
+        for first, last in runs:
+            s.runs.setdefault(first % 2, []).append((first, last))
+        return s
+
+    def test_the_default_share_and_a_lower_one(self):
+        gaps = [(1, 5), (7, 9), (13, 15), (19, 21)]          # one join of three pairs
+        self.assertFalse(self.streets(gaps).ok())
+        self.assertFalse(self.streets(gaps).ok(0.5))
+        self.assertTrue(self.streets(gaps).ok(0.3))
+        self.assertTrue(self.streets([(1, 5), (7, 9), (11, 15)]).ok())
+
+
 class Layout(unittest.TestCase):
     """addr_resolve's checks of a record's items and rows."""
 
