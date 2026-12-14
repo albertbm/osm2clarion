@@ -14,10 +14,23 @@ step prints its command, so any of them can be run again by hand.
 | `icons` | `build_poicap.py`: POI icons and POINT search records from the OSM extract |
 | `addr` | `build_poicap.py --house-ranges ALL --all-streets`: the address database with house-number ranges |
 | `consent` | the unit's `consent_cmd` from the local file, if it has one; a unit with `consent = "required"` in the profile fails without one |
+| `cws` | writes `cws_url` (and `cws_apn`) from the local file into profile 1 of `PRIVATE/CWS/AP/CWS_SYS` on the card; skipped when neither is set |
 | `check` | needs every step of the chain in the manifest and the card to be the image the last one wrote, then runs `card_check.py` (road graph, coarse file, and every road drawn whole at each level against the work dir's `roads.json`), `drive_check.py` (300 long routes, every link looked up the way the unit does) and `card_verify.py` (DATA VERSION, index, CMP.LST, MMAIN, towns, inventory); renames the card on a pass and prints the cameras, dealer and consent the manifest records |
 
 With `--map-from` or `--restamp-from` the chain is `prep`, `map` or `restamp`, `consent`,
-`check`.
+`cws`, `check`.
+
+The `cws` step sets the CARWINGS server URL the unit calls. Put `cws_url = "http://..."` in the local
+file, above its first table for every unit or inside `[units.NAME]` for one (a unit's own value wins);
+`cws_apn` sets the APN the same way. `tools/cws_sys.py` finds the card's second partition (exFAT on a
+ZE1, FAT32 on a ZE0 or ME0, extended or not), overwrites the 0x84-byte URL field and the 0x34-byte APN
+field of profile 1 in place, and prints old and new. It fails if `CWS_SYS` is missing or is not 16352
+bytes, or if a value is longer than its field less the NUL (131 characters for the URL, 51 for the APN).
+The URL is not written to the manifest, which records only `cws_sys url`.
+
+`--units ZE1,ZE0,ME0` runs this chain once per unit as separate `build.py` processes: the first
+in full, each later one with `--restamp-from` the first card and its own `[units.NAME] base`
+from the local file. It adds no step; every card gets its own work dir, manifest and check.
 
 Known limit: the check proves a card's structure, not where each file came from. A well-formed
 tile or ADDRE of another build of the same unit, written after the `cards` step, would pass;
@@ -29,7 +42,7 @@ today only the emptied stage dirs keep one out.
 |---|---|
 | `factory` | copies the base card's map files into `--work`, clearing those of an earlier base |
 | `osm` | turn restrictions and the area's roads from the OSM extract |
-| `strip` | `road_strip.py`: removes the roads from every tile and from the coarse file |
+| `strip` | `road_strip.py`: removes the roads from the area's tiles and from the coarse parcels over them; every other tile is copied as it is |
 | `roads` | `rd_build.py`: the area's roads into each of its cells, from one `roads.json` so roads meet at cell edges |
 | `coarse` | `lev_add_roads.py`: coarse roads, and the level-2 graph when `coarse_graph` is set |
 | `sec4` | `sec4_write.py` when `[build] sec4` is set: a section-4 record for each parcel with a direction sign or a lane list the `roads` step found (`[build] signposts`), as the factory writes them, then `sec4_check.py`; records `strip` kept stay, and without `sec4` the tile is copied as is |
@@ -39,7 +52,7 @@ today only the emptied stage dirs keep one out.
 | `ev` | with `[build] ev`: `extract_ev.py` reads the OSM charging stations a car with the `ev_plugs` sockets can use (default: a 2011 Leaf's), then `addr/build_ev.py` writes the country's `REFER002/POINT<nnn>.DAT` and its entry in `REFER002/COORD001.DAT`; a country the card had no stations for gets a new file and index row. Only stations inside the area's relations and within 300 m of a rebuilt road are written; the card's own stations of that country outside the rebuilt cells are kept as they are. A node and the area drawn around it within 25 m are one station |
 | `master` | `make_mmain.py`: MMAIN001.DAT from the tile headers |
 | `card` | a copy of the base card with the tiles, the coarse file, MMAIN and the street, intersection and POI search files written on |
-| `check` | reads every written file back off the image, runs `card_check.py` on the rebuilt cells, the coarse file and the area's `roads.json` (never on a factory tile), `drive_check.py` on the same files, `addr_resolve.py` on the rewritten street-search file (every record must land on a point of its own road), `inter_resolve.py` on the intersection file (every crossing on a node both streets share) and `point_resolve.py` on the POI file (every place on a link of the rebuilt roads), then `card_verify.py`'s version, index and MMAIN checks; renames the card on a pass |
+| `check` | reads every written file back off the image, runs `card_check.py` on the rebuilt cells, the coarse file and the area's `roads.json` (never on a factory tile), `card_check.py --base` (the coarse selectors equal the base card's, and no tile or coarse parcel outside the cells differs from it), `drive_check.py` on the same files, `addr_resolve.py` on the rewritten street-search file (every record must land on a point of its own road), `inter_resolve.py` on the intersection file (every crossing on a node both streets share) and `point_resolve.py` on the POI file (every place on a link of the rebuilt roads), then `card_verify.py`'s version, index and MMAIN checks; renames the card on a pass |
 
 ## build_gen_lev.py
 

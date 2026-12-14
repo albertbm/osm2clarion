@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Section-2 level-1 records for every parcel of a tile cell, from OSM ways. Ways are cut at parcel edges into edge nodes linked through a pseudo-entry across parcels."""
-import collections, json, math, os, struct, sys
+import collections, collections.abc, dataclasses, json, math, os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_tile, clarion_bg, clarion_format, clarion_profile, rd_encode, fa_encode, shape_index, osm_roads, sec4_write
 from clarion_bg import tile_cell, mesh_to_lon, mesh_to_lat, parcel_geo
@@ -20,6 +20,55 @@ FMT = clarion_format.DEFAULT
 KEEP_BASE = None
 # QY7: (level, y, x, row, col) -> the three area codes the source tile's own names items carry there
 AREA_BASE = None
+
+
+@dataclasses.dataclass
+class EncodeState:
+    """What encode_parcels counted and produced on its last call."""
+    regs_written: int = 0
+    regs_dropped: int = 0
+    regs_covered: int = 0
+    no_twin: int = 0
+    l1_missing: int = 0
+    l1_mismatch: int = 0
+    l1_near: int = 0
+    l1_next_missing: int = 0
+    l1_next_across: int = 0
+    unpaired: list = dataclasses.field(default_factory=list)
+    index: dict = dataclasses.field(default_factory=dict)
+    signposts: dict = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass
+class BuildState:
+    """Tallies and caches the passes keep between calls."""
+    signpost_dropped: collections.Counter = dataclasses.field(default_factory=collections.Counter)
+    lane_dropped: collections.Counter = dataclasses.field(default_factory=collections.Counter)
+    find_dropped: collections.Counter = dataclasses.field(default_factory=collections.Counter)
+    near_cache: dict = dataclasses.field(default_factory=dict)
+    near_max_m: float = 0.0
+    near_other_way: int = 0
+    by_heading: int = 0
+    stats: collections.Counter = dataclasses.field(default_factory=collections.Counter)   # upper_links, last call
+    against: dict = dataclasses.field(default_factory=dict)
+    stale_replaced: int = 0
+    area_grid: dict | None = None
+    blank_header: dict = dataclasses.field(default_factory=dict)
+    untouched: int = 0
+    blank: int = 0
+    lost: int = 0
+
+
+@dataclasses.dataclass
+class Fold:
+    l1: dict
+    upper: dict
+    turned: int
+    new: dict = dataclasses.field(default_factory=dict)
+
+
+ENC = EncodeState()
+STATE = BuildState()
 
 
 def use_profile(P):
@@ -133,7 +182,7 @@ def off_parcel_lines(ways):
     for w in ways: w['nodes'] = [moved.get(tuple(q), q) for q in w['nodes']]
     return moved
 
-def split_keys(runs, force=frozenset()):
+def split_keys(runs, force: collections.abc.Set = frozenset()):
     """{(key, point): free key next to it} for the junctions of one parcel that round to a
     key another junction has. Two or three metres apart they are one level-2 unit, and merged
     into one node the links from the second have no level-1 shape at the node's level-1
@@ -154,7 +203,7 @@ def split_keys(runs, force=frozenset()):
             if nk: used.add(nk); out[key, p] = nk
     return out
 
-def build_graphs(ways, cell, level=1, chain=True, force=frozenset(), only=None):
+def build_graphs(ways, cell, level=1, chain=True, force: collections.abc.Set = frozenset(), only: collections.abc.Set | None = None):
     """Per parcel: nodes {key: ...} and links [(from, to, length, way id, name, hw, ref, maxspeed, inner points, chain id, one-way)].
     force: points that become nodes wherever a way passes them (level 1: the level-2 nodes).
     only: the points a node may be made at where no junction asks for one (the folded level 2:
@@ -326,7 +375,7 @@ def build_graphs(ways, cell, level=1, chain=True, force=frozenset(), only=None):
                 P['links'].append((piece[0][0], piece[-1][0], max(1.0, length(piece)), wy['id'], wy.get('name'),
                                    wy['hw'], wy.get('ref'), wy.get('maxspeed'), [k for k, _ in piece[1:-1]], rid,
                                    wy.get('dir', 0), wy.get('junction'),
-                                   frozenset((tuple(piece[0][1]), tuple(piece[-1][1]))) in INSIDE))
+                                   inside_piece(tuple(piece[0][1]), tuple(piece[-1][1]), wy)))
         if chain: P['links'] = chain_links(P['links'])
         P['links'] = layer_order(P['links'], level)
     for pc, P in parcels.items():
@@ -407,10 +456,82 @@ def slip_ways(ways):
         for p in map(tuple, w['nodes']):
             if p in first: top[find(w['id'])] = find(first[p])
             else: first[p] = w['id']
-    length = collections.Counter()
+    length = collections.defaultdict(float)
     for w in links: length[find(w['id'])] += sum(dist(a, b) for a, b in zip(w['nodes'], w['nodes'][1:]))
     return frozenset(w['id'] for w in links if w['hw'] == 'motorway_link'
                      or w['dir'] != 0 and length[find(w['id'])] >= SLIP_METRES)
+
+def ramp_kinds(ways, slips):
+    """{way id: kind} for the ways whose class is not their road's (fa_encode.RAMPS). A
+    motorway_link whose connector touches motorways only is a loop back onto the one road, or
+    a connector between two. Factory Finland has code 6 on 98 of 105 such loops, and code 2 on
+    34 of 34 connectors where its map has motorways at both ends too (51 of 78 over all). Any
+    other way in `slips` is a slip, of the class level 4 gives it."""
+    links = [w for w in ways if w['hw'].endswith('_link')]
+    at = collections.defaultdict(list)
+    for w in ways:
+        for p in map(tuple, w['nodes']): at[p].append(w)
+    top = {}
+    def find(i):
+        while top.setdefault(i, i) != i: top[i] = top[top[i]]; i = top[i]
+        return i
+    for w in links:
+        for p in map(tuple, w['nodes']):
+            for v in at[p]:
+                if v['hw'].endswith('_link'): top[find(w['id'])] = find(v['id'])
+    touched = collections.defaultdict(set)
+    for w in links:
+        for p in map(tuple, w['nodes']):
+            touched[find(w['id'])].update((v['hw'], v.get('ref')) for v in at[p] if not v['hw'].endswith('_link'))
+    out = {}
+    for w in links:
+        roads = touched[find(w['id'])]
+        if w['hw'] == 'motorway_link' and roads and all(hw == 'motorway' for hw, _ in roads):
+            out[w['id']] = 'loop' if len(roads) == 1 else 'connector'
+        elif w['id'] in slips:
+            out[w['id']] = 'slip6' if fa_encode.coarse_levels(w['hw'], w.get('ref'), w.get('junction'), w['id']) else 'slip'
+    return out
+
+def ring_kinds(ways, l2):
+    """{way id: kind} for the ways of a roundabout (fa_encode.RAMPS): 'ring6' where level 4
+    has the ring, 'ring7' where only level 2 does, 'ring9' for a level-1 ring. A factory ring
+    is on the levels its roads are on: a road of the level comes in at two or more of its
+    nodes on 99.9% of 82,244 rings, at level 2 and at level 4. That count puts a ring of
+    minor ways on level 2, and settles the ways of a ring that disagree about level 4 or 5
+    (fa_encode.RING_LEVELS). No factory ring is half on a level. l2 is the level-2 road kinds."""
+    def levels(w): return fa_encode.coarse_levels(w['hw'], w.get('ref'), w.get('junction'), w['id'])
+    rings = [w for w in ways if w.get('junction') in fa_encode.JUNCTIONS]
+    top = {}
+    def find(i):
+        while top.setdefault(i, i) != i: top[i] = top[top[i]]; i = top[i]
+        return i
+    first = {}
+    for w in rings:
+        for p in map(tuple, w['nodes']):
+            if p in first: top[find(w['id'])] = find(first[p])
+            else: first[p] = w['id']
+    arms = collections.defaultdict(set)     # ring point: the levels of the roads that meet the ring there
+    for w in ways:
+        if w.get('junction') in fa_encode.JUNCTIONS: continue
+        on = None
+        for p in map(tuple, w['nodes']):
+            if p not in first: continue
+            if on is None: on = set(levels(w)) | ({2} if w['hw'] in l2 else set())
+            arms[p] |= on
+    parts = collections.defaultdict(list)
+    for w in rings: parts[find(w['id'])].append(w)
+    out = {}
+    for part in parts.values():
+        pts = {p for w in part for p in map(tuple, w['nodes'])}
+        def joined(lv): return sum(lv in arms[p] for p in pts if p in arms) >= 2
+        had = {levels(w) for w in part}
+        coarse = next(iter(had))
+        if len(had) > 1:
+            coarse = tuple(lv for lv in (5, 4) if joined(lv))
+            for w in part: fa_encode.RING_LEVELS[w['id']] = coarse
+        kind = 'ring6' if coarse else 'ring7' if joined(2) or any(w['hw'] in l2 for w in part) else 'ring9'
+        for w in part: out[w['id']] = kind
+    return out
 
 INSIDE = frozenset()
 INSIDE_METRES = 34    # 30 parcel units; past that the factory's share of marked links falls under 2 in 3
@@ -608,6 +729,29 @@ def turn_to_level1(l2_parcels, parcels, upper, against):
             was = l[9]; L[k] = l[:9] + (cid,) + l[10:]
     return turned, mixed, turns
 
+_RUNS: tuple[frozenset | None, frozenset, dict] = (None, frozenset(), {})   # INSIDE as last seen, its end points, {id of a way: (the way, its points, marked runs)}
+
+def inside_piece(a, b, wy):
+    """Whether the link from a to b on way wy takes the junction mark: it is a stretch of
+    INSIDE, or a piece a parcel line cut out of one. A level-1 line can cut a link that
+    level 2 has whole, and a level-2 link has the mark of every level-1 link under it."""
+    global _RUNS
+    if _RUNS[0] is not INSIDE: _RUNS = (INSIDE, frozenset(p for pair in INSIDE for p in pair), {})
+    _, ends, runs = _RUNS
+    hit = runs.get(id(wy))
+    if hit is None or hit[0] is not wy:
+        pts = [tuple(p) for p in wy['nodes']]
+        at = [i for i, p in enumerate(pts) if p in ends]
+        # a longer way round between the two points is another road
+        found = [(i, j) for n, i in enumerate(at) for j in at[n + 1:] if frozenset((pts[i], pts[j])) in INSIDE
+                 and sum(dist(u, v) for u, v in zip(pts[i:j], pts[i + 1:j + 1])) < INSIDE_METRES + 3]   # ends may have moved off a parcel line
+        if not found: return False
+        hit = runs[id(wy)] = (wy, pts, found)
+    _, pts, found = hit
+    def on(p, i, j):
+        return any(p == pts[k] or k < j and dist(pts[k], p) + dist(p, pts[k + 1]) - dist(pts[k], pts[k + 1]) < 0.05 for k in range(i, j + 1))
+    return any(on(a, i, j) and on(b, i, j) for i, j in found)
+
 def is_slip(l):
     """The link's way is one of SLIP_WAYS: the factory's link code 3."""
     return l[3] in SLIP_WAYS
@@ -616,10 +760,19 @@ def is_inside(l):
     """The link is one of INSIDE: the factory's mark on a link inside a junction."""
     return len(l) > 12 and l[12]
 
+RAMP_CODES = {'connector': 0x2000, 'loop': 0x6000}
+CARRIAGEWAY = 0x1000    # every factory class-1 link that is no ramp has code 1: 2,355 of 2,355 on QY7 B58R050R, 59,552 of 59,552 on QY8 B48R060R
+
+def ramp_code(l):
+    """The link code of a ramp: 2 on a connector, 6 on a loop, the format's slip code on any other
+    slip. A motorway carriageway has 1."""
+    if l[5] == 'motorway': return CARRIAGEWAY
+    return RAMP_CODES.get(l[5].partition(':')[0], FMT.slip_code if is_slip(l) else 0)
+
 def link_code(l):
-    """The link code in graph w4 and in shape word 3: 7 on a ring, the format's slip code, else 0,
+    """The link code in graph w4 and in shape word 3: 7 on a ring, the ramp's code, else 0,
     with the junction mark beside it."""
-    code = 0x7000 if l[11] in ('roundabout', 'circular') else FMT.slip_code if is_slip(l) else 0
+    code = 0x7000 if l[11] in ('roundabout', 'circular') else ramp_code(l)
     return code | (fa_encode.INSIDE if is_inside(l) else 0)
 
 def chain_links(links):
@@ -756,7 +909,7 @@ def upper_links(ways, l2_parcels, parcels, l2_hw, ways2=None):
     """Per level-1 parcel, per link: the id of the level-2 link it is part of, or None. That
     is the link of the same way, in the level-2 parcel over it, whose stretch of the way
     holds the level-1 link's middle. The unit pairs the two by class and id, so a road
-    whose class differs between the levels gets None. upper_links.against marks the links
+    whose class differs between the levels gets None. STATE.against marks the links
     that run against their level-2 link, for follow_upper."""
     lines = collections.defaultdict(list)
     for w in ways: lines[w['id']].append(WayLine(w['nodes']))
@@ -786,7 +939,7 @@ def upper_links(ways, l2_parcels, parcels, l2_hw, ways2=None):
             elif near[0][1] != fa_encode.layer_class(l[5], 1)[1]: stats['class differs'] += 1; found.append(None)
             else: stats['found'] += 1; found.append(near[0][2]); turned[-1] = fwd != near[0][3]
     bridge_dropped(l2_parcels, parcels, l2_hw, out, against, stats)
-    upper_links.stats = stats; upper_links.against = against
+    STATE.stats = stats; STATE.against = against
     return out
 
 BRIDGE_HOPS = 4     # level-1 links of dropped ways between a level-2 node and its link's own way
@@ -876,8 +1029,8 @@ def chains_of(links, idx, chain=True, ids=None, groups=None):
     if groups is None: groups = link_groups(links, chain)
     return [[(ids[k] if ids else k + 1, idx[links[k][0]], idx[links[k][1]], links[k][8]) for k in g] for g in groups]
 
-def heading(a, b):
-    return math.atan2(b[1] - a[1], b[0] - a[0])
+def heading(a, b, kx=1.0):
+    return math.atan2(b[1] - a[1], (b[0] - a[0]) * kx)
 
 def turn_deg(h_in, h_out):
     """Signed turn from one heading to the next, -180..180, left positive."""
@@ -890,14 +1043,18 @@ def next_point(l, node, idx):
     if idx[l[0]] == node: return inner[0] if inner else l[1]
     return inner[-1] if inner else l[0]
 
-MAX_DEPARTURE = 100   # degrees: a ramp leaving at more than this is not an exit from that approach
+SECOND_ARM_MAX = 110   # degrees: under it the factory signs a second approach on 2 exits in 3, past 120 on 1 in 70
 
 def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0):
     """Signposts of one level-1 parcel, before the record is laid out.
 
-    A sign hangs on a ramp (any *_link way with destination tags) at the node where it leaves
-    a road that is not a ramp; the approach is the incoming road link whose heading the ramp
-    departs from by the smallest turn. Returns [dict(exit=(chain, occurrence),
+    A sign hangs on a ramp (any *_link way with destination tags) at the node where it
+    leaves. The approach is the link the ramp turns least from, among those traffic can
+    arrive on, at any angle; other links that turn SECOND_ARM_MAX or less get the sign too.
+    A one-way ramp that arrives counts only at a fork, where a second ramp leaves, and is
+    then the one approach. A ramp that runs on from one with the same sign gets no second one. On three
+    factory QY8 cards that is the factory's set of approaches on 94% of signed slip exits
+    (docs/GEOMETRY.md). Returns [dict(exit=(chain, occurrence),
     approach=(chain, occurrence), in_occ=(chain, occurrence), side, heading, bits, text)],
     where occurrence n of a chain is the start node of its link n and len(chain) its last
     node (fa_encode.shape_words). approach is the node before the junction, in_occ the
@@ -907,10 +1064,15 @@ def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0):
     for k, l in enumerate(L):
         inc[idx[l[0]]].append(k); inc[idx[l[1]]].append(k)
     def roads_at(n, k): return [kk for kk in inc[n] if kk != k and not L[kk][5].endswith('_link')]
+    def one_way_ramp(kk): return L[kk][10] != 0 and L[kk][5].endswith('_link')
+    def arrives(kk, n): return L[kk][10] == 0 or idx[L[kk][1] if L[kk][10] > 0 else L[kk][0]] == n
+    def text_of(kk):
+        dest = signs.get(L[kk][3])
+        return sec4_write.sign_text(dest, upper, FMT) if dest else None
     out = []
     for k, l in enumerate(L):
-        if not l[5].endswith('_link') or not signs.get(l[3]): continue
-        text = sec4_write.sign_text(signs[l[3]], upper, FMT)
+        if not l[5].endswith('_link'): continue
+        text = text_of(k)
         if text is None: continue   # blank destination tags name nothing; skip at the source
         a, b = idx[l[0]], idx[l[1]]
         if l[10] > 0: J, fwd = a, True
@@ -920,24 +1082,24 @@ def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0):
             ends = [(n, f) for n, f in ((a, True), (b, False)) if roads_at(n, k)]
             if len(ends) != 1: continue
             J, fwd = ends[0]
-        p_out = next_point(l, J, idx)
-        h_out = heading(nodes[J], p_out)
-        east = math.atan2(p_out[1] - nodes[J][1], (p_out[0] - nodes[J][0]) * kx)
-        best = None
-        for kk in roads_at(J, k):
-            la = L[kk]
-            if la[10] > 0 and idx[la[1]] != J: continue
-            if la[10] < 0 and idx[la[0]] != J: continue
-            into_fwd = idx[la[1]] == J           # travelling la in storage order ends at J
-            t = abs(turn_deg(heading(next_point(la, J, idx), nodes[J]), h_out))
-            if t <= MAX_DEPARTURE and (best is None or t < best[0]): best = (t, kk, into_fwd)
-        if best is None: continue
-        _, kk, into_fwd = best
-        ie, ne = pos[k]; ia, na = pos[kk]
-        out.append(dict(exit=(ie, ne if fwd else ne + 1), approach=(ia, na if into_fwd else na + 1),
-                        in_occ=(ia, na + 1 if into_fwd else na), side=1 if fwd else 2,
-                        heading=round(east / (math.pi / 8)) % 16,
-                        bits=sec4_write.APPROACH_FWD if into_fwd else sec4_write.APPROACH_BWD, text=text))
+        arms = [kk for kk in inc[J] if kk != k and arrives(kk, J)]
+        if not arms: continue
+        h_out = heading(nodes[J], next_point(l, J, idx), kx)
+        turn = {kk: abs(turn_deg(heading(next_point(L[kk], J, idx), nodes[J], kx), h_out)) for kk in arms}
+        arms.sort(key=lambda kk: turn[kk])
+        ramps_in = [kk for kk in arms if one_way_ramp(kk)]
+        if arms[0] in ramps_in and text_of(arms[0]) == text: continue   # the factory repeats a ramp's sign on 1% of the nodes along it
+        fork = bool(ramps_in) and any(one_way_ramp(kk) and not arrives(kk, J) for kk in inc[J] if kk != k)
+        if not fork: arms = [kk for kk in arms if kk not in ramps_in]   # staying on the one ramp is no turn to sign
+        if not arms: continue
+        ie, ne = pos[k]
+        for kk in arms[:1] + ([] if fork else [kk for kk in arms[1:] if turn[kk] <= SECOND_ARM_MAX]):
+            into_fwd = idx[L[kk][1]] == J           # travelling the approach in storage order ends at J
+            ia, na = pos[kk]
+            out.append(dict(exit=(ie, ne if fwd else ne + 1), approach=(ia, na if into_fwd else na + 1),
+                            in_occ=(ia, na + 1 if into_fwd else na), side=1 if fwd else 2,
+                            heading=round(h_out / (math.pi / 8)) % 16,
+                            bits=sec4_write.APPROACH_FWD if into_fwd else sec4_write.APPROACH_BWD, text=text))
     return out
 
 def ring_hops(plain):
@@ -961,7 +1123,7 @@ def signpost_subs(found, occ_words, hops):
     on. An entry's dir names the in link by its ring distance from the exit's node record;
     hops is ring_hops of the record. The unit returns the first entry of a group whose dir
     fits and reads three entries at most, so a later sign with the same dir is dropped and
-    counted in signpost_subs.dropped, as is one whose in link is not on the ring."""
+    counted in STATE.signpost_dropped, as is one whose in link is not on the ring."""
     per_node = collections.defaultdict(list)
     for s in found: per_node[s['exit']].append(s)
     subs = []
@@ -970,18 +1132,17 @@ def signpost_subs(found, occ_words, hops):
         for s in lst:
             ia, na = s['approach']
             h = hops(occ_words[ie][ne], occ_words[s['in_occ'][0]][s['in_occ'][1]])
-            if h is None: signpost_subs.dropped['in link not on the ring'] += 1; continue
+            if h is None: STATE.signpost_dropped['in link not on the ring'] += 1; continue
             g = groups.setdefault(s['side'], dict(hdr=sec4_write.group_hdr(s['side'], s['heading']), entries=[]))
             d = sec4_write.dir_word(h, s['bits'])
-            if any(e['dir'] == d for e in g['entries']): signpost_subs.dropped['second sign for one in link'] += 1; continue
-            if len(g['entries']) == sec4_write.MAX_ENTRIES: signpost_subs.dropped['fourth sign of a group'] += 1; continue
+            if any(e['dir'] == d for e in g['entries']): STATE.signpost_dropped['second sign for one in link'] += 1; continue
+            if len(g['entries']) == sec4_write.MAX_ENTRIES: STATE.signpost_dropped['fourth sign of a group'] += 1; continue
             g['entries'].append(dict(dir=d, text=s['text'],
                                      pairs=[] if FMT.sign_bare else [(sec4_write.FLAG, occ_words[ia][na] - 22)]))
         if groups:
             subs.append(dict(key=occ_words[ie][ne] - 22, exit=(ie, ne), groups=[groups[k] for k in sorted(groups)]))
     subs.sort(key=lambda s: s['key'])
     return subs
-signpost_subs.dropped = collections.Counter()
 
 # turn:lanes values and the turn each one stands for, in degrees, left positive
 LANE_TURNS = {'through': 0, 'merge_to_left': 0, 'merge_to_right': 0, 'slight_left': 45, 'left': 90, 'sharp_left': 135,
@@ -991,10 +1152,10 @@ LANE_THROUGH_MAX = 45   # our choice: and a through lane only if it turns no fur
 LANE_ON_MAX = 45        # parcel units, about 50 m: how far past the node a lane's turn may lie (99% of factory junction links are shorter)
 LANE_FORK_MAX = 60      # degrees: the unit takes arms within this of ahead as a fork, and so do 3,360 of 3,367 factory motorway entries
 
-def lane_exit(value, turns):
+def lane_exit(value, turns, ahead=None):
     """Which exit a turn:lanes value points down, as an index into turns (degrees, left
-    positive), or None. `none` and a blank field take the straightest exit."""
-    ahead = min(range(len(turns)), key=lambda i: abs(turns[i]))
+    positive), or None. `none` and a blank field take the exit ahead, the straightest unless given."""
+    if ahead is None: ahead = min(range(len(turns)), key=lambda i: abs(turns[i]))
     if value in ('', 'none'): return ahead
     want = LANE_TURNS.get(value)
     if want is None: return None
@@ -1003,7 +1164,7 @@ def lane_exit(value, turns):
     else: side = [i for i, t in enumerate(turns) if (t >= LANE_SIDE_MIN if want > 0 else t <= -LANE_SIDE_MIN)]
     return min(side, key=lambda i: abs(abs(turns[i]) - abs(want))) if side else None
 
-def lane_tags(l, geo, lanes):
+def lane_tags(l, geo, lanes) -> tuple[str | None, str | None]:
     """(turn:lanes value for travel in storage order, value for travel against it) of a
     link, each None unless the link reaches that end of its OSM way: the tag describes the
     lanes where the way ends. lanes is {way id: [(tags, WayLine)]}, geo the parcel's nodes."""
@@ -1030,7 +1191,9 @@ def find_lanes(L, nodes, idx, groups, geo, lanes, kx=1.0):
     ahead, as the factory writes it on a link it does not mark as inside the junction. At
     a fork, two or three arms within LANE_FORK_MAX of ahead, a left or right lane takes the
     outer arm on its side however little it turns, and on a motorway every arm needs a lane:
-    the unit shows lanes only there and only when the entry lists each arm. An exit no lane
+    the unit shows lanes only there and only when the entry lists each arm. Where a motorway
+    carriageway forks into one carriageway and slips, the carriageway is the arm ahead even
+    when a slip leaves straighter. An exit no lane
     points down is left out, and the entry too when a lane is left with no
     exit, since the factory's masks cover every lane, or when one exit takes them all and
     the format has no such entry. Returns [dict(in_occ=(chain,
@@ -1070,21 +1233,26 @@ def find_lanes(L, nodes, idx, groups, geo, lanes, kx=1.0):
         for into_fwd, value in zip((True, False), lane_tags(l, geo, lanes)):
             if not value: continue
             fields = [f.strip() for f in value.split('|')]
-            if len(fields) > sec4_write.MAX_LANES: find_lanes.dropped['more than %d lanes' % sec4_write.MAX_LANES] += 1; continue
+            if len(fields) > sec4_write.MAX_LANES: STATE.find_dropped['more than %d lanes' % sec4_write.MAX_LANES] += 1; continue
             J = idx[l[1]] if into_fwd else idx[l[0]]
             h_in = head(next_point(l, J, idx), nodes[J])
             outs = leaving(J, k, h_in)
             if len(outs) < 2:
-                find_lanes.dropped['the way ends with one link on' if len(inc[J]) < 3 else 'the other links are one-way against'] += 1
+                STATE.find_dropped['the way ends with one link on' if len(inc[J]) < 3 else 'the other links are one-way against'] += 1
                 continue
             outs.sort(key=lambda o: -o[0])
             turns = [o[0] for o in outs]; masks = [0] * len(outs); covered = 0
             ahead = min(range(len(turns)), key=lambda i: abs(turns[i]))
             fork = len(outs) < 4 and all(abs(t) <= LANE_FORK_MAX for t in turns)
+            motorway = fa_encode.layer_class(l[5], 1)[1] < 3
+            if fork and motorway and not is_slip(l):
+                # the unit takes the carriageway as the way on and a slip as the arm, whatever their angles (Navi.exe 0x5ed5bc)
+                on = [i for i, o in enumerate(outs) if not is_slip(L[o[1]])]
+                if len(on) == 1: ahead = on[0]
             picks = []; sided = set()   # (lane, value, exit), and the exits a left or right value took
             for n, f in enumerate(fields):
                 for v in map(str.strip, f.split(';')):
-                    i = lane_exit(v, turns); want = LANE_TURNS.get(v)
+                    i = lane_exit(v, turns, ahead); want = LANE_TURNS.get(v)
                     if want and i is None and fork and abs(want) < 180:
                         # a slip leaves a fork at a few degrees: the arm on that side, unless it is the one ahead
                         i = 0 if want > 0 else len(outs) - 1
@@ -1096,17 +1264,16 @@ def find_lanes(L, nodes, idx, groups, geo, lanes, kx=1.0):
                 # at a two-way fork the lanes not signed to one arm take the other
                 if v in ('', 'none', 'through') and fork and len(outs) == 2 and len(sided) == 1: i = 1 - min(sided)
                 if i is not None: masks[i] |= 0x8000 >> n; covered |= 0x8000 >> n
-            if covered != 0xffff << 16 - len(fields) & 0xffff: find_lanes.dropped['a lane with no exit'] += 1; continue
-            if fork and not all(masks) and fa_encode.CLASSES.get(l[5], fa_encode.DEFAULT)[0][1] < 3:
-                find_lanes.dropped['a motorway fork arm with no lane'] += 1; continue
+            if covered != 0xffff << 16 - len(fields) & 0xffff: STATE.find_dropped['a lane with no exit'] += 1; continue
+            if fork and not all(masks) and motorway:
+                STATE.find_dropped['a motorway fork arm with no lane'] += 1; continue
             ia, na = pos[k]
             exits = [dict(occ=(pos[kk][0], pos[kk][1] if away else pos[kk][1] + 1), side=1 if away else 2, mask=m)
                      for (_, kk, away), m in zip(outs, masks) if m]
-            if len(exits) < 2 and not FMT.lane_one_exit: find_lanes.dropped['one exit takes every lane'] += 1; continue
-            if len(exits) > sec4_write.MAX_EXITS: find_lanes.dropped['more than %d exits' % sec4_write.MAX_EXITS] += 1; continue
+            if len(exits) < 2 and not FMT.lane_one_exit: STATE.find_dropped['one exit takes every lane'] += 1; continue
+            if len(exits) > sec4_write.MAX_EXITS: STATE.find_dropped['more than %d exits' % sec4_write.MAX_EXITS] += 1; continue
             out.append(dict(in_occ=(ia, na + 1 if into_fwd else na), end=1 if into_fwd else 2, lanes=len(fields), exits=exits))
     return out
-find_lanes.dropped = collections.Counter()
 
 def lane_subs(found, occ_words, hops):
     """{in occurrence: [lane entries for sec4_write.lane_words]} from find_lanes' list once
@@ -1115,12 +1282,11 @@ def lane_subs(found, occ_words, hops):
     out = {}
     for s in found:
         hs = [hops(occ_words[s['in_occ'][0]][s['in_occ'][1]], occ_words[x['occ'][0]][x['occ'][1]]) for x in s['exits']]
-        if None in hs: lane_subs.dropped['exit not on the ring'] += 1; continue
+        if None in hs: STATE.lane_dropped['exit not on the ring'] += 1; continue
         out.setdefault(s['in_occ'], []).append(dict(end=s['end'], lanes=s['lanes'], exits=[
             dict(hops=h, side=x['side'], mask=x['mask']) for h, x in zip(hs, s['exits'])]))
     for entries in out.values(): entries.sort(key=lambda e: e['end'])
     return out
-lane_subs.dropped = collections.Counter()
 
 def node_ways(P):
     """{node key: way ids of its links}, cached on the parcel."""
@@ -1154,12 +1320,12 @@ def l1_nearest(geo, side, pc, l1_index, ways=frozenset(), limit=None):
     node sits at exactly geo. A parcel-edge node must pair with an edge node on the same side: the
     firmware reads the border test's x,y off that L1 node (0x3545dc), so an inner one loses the
     border mode that keeps edge triples away from the own record's table."""
-    near = l1_nearest.cache.get(id(l1_index))
+    near = STATE.near_cache.get(id(l1_index))
     if near is None:
         near = {}
         for g, infos in l1_index.items():
             for pc1, idx, key, w in infos: near.setdefault(pc1, []).append((g, idx, key, w))
-        l1_nearest.cache = {id(l1_index): near}
+        STATE.near_cache = {id(l1_index): near}
     y2, x2, row2, col2 = pc
     base_row, base_col = y2 * 32 + row2 * 4, x2 * 32 + col2 * 4
     rows = {'bottom': (0,), 'top': (3,)}.get(side, range(4))
@@ -1177,10 +1343,9 @@ def l1_nearest(geo, side, pc, l1_index, ways=frozenset(), limit=None):
                 rank = (not (w & ways), d)   # same road first, then distance
                 if best is None or rank < best[0]: best = (rank, (r << 14) | (c << 6), idx)
     if best is None: return None
-    l1_nearest.max_m = max(l1_nearest.max_m, best[0][1])
-    l1_nearest.other_way += best[0][0]
+    STATE.near_max_m = max(STATE.near_max_m, best[0][1])
+    STATE.near_other_way += best[0][0]
     return best[1], best[2]
-l1_nearest.cache = {}; l1_nearest.max_m = 0.0; l1_nearest.other_way = 0
 
 def l1_next_node(pair, pc, l1_adj, geo_from, geo_to, link=None):
     """The L1 node next along an L2 link from its end's L1 twin: the far end of the twin's L1
@@ -1204,7 +1369,7 @@ def l1_next_node(pair, pc, l1_adj, geo_from, geo_to, link=None):
             row, col = npc[0] * 32 + npc[2] - pc[0] * 32 - pc[2] * 4, npc[1] * 32 + npc[3] - pc[1] * 32 - pc[3] * 4
             if 0 <= row < 4 and 0 <= col < 4 and any(m[2] == link for m in l1_adj.get(npc, {}).get(twin, ())):
                 return (row << 14) | (col << 6), twin
-    if not own and link is not None: l1_next_node.by_heading += 1
+    if not own and link is not None: STATE.by_heading += 1
     k = math.cos(math.radians(geo_from[1]))
     dx, dy = (geo_to[0] - geo_from[0]) * k, geo_to[1] - geo_from[1]
     def cosine(g):
@@ -1212,16 +1377,13 @@ def l1_next_node(pair, pc, l1_adj, geo_from, geo_to, link=None):
         n = math.hypot(dx, dy) * math.hypot(ex, ey)
         return (dx * ex + dy * ey) / n if n else -2
     return max(own or nbrs, key=lambda n: cosine(n[1]))[0]
-l1_next_node.by_heading = 0
 
 def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, oneway_regs=True, l2_geo=None,
-                   l1_index=None, signs=None, lanes=None, l1_adj=None, l2_hw=None, upper=None, coarse=False, l2_keys=frozenset(),
-                   l2_skip=frozenset(), upper_was=None):
-    out = {}; encode_parcels.regs_written = encode_parcels.regs_dropped = encode_parcels.regs_covered = encode_parcels.no_twin = 0
-    encode_parcels.l1_missing = encode_parcels.l1_mismatch = encode_parcels.l1_near = encode_parcels.l1_next_missing = 0
-    encode_parcels.l1_next_across = 0
-    encode_parcels.unpaired = []
-    encode_parcels.index = {}; encode_parcels.signposts = {}
+                   l1_index=None, signs=None, lanes=None, l1_adj=None, l2_hw=None, upper=None, coarse=False, l2_keys: collections.abc.Set = frozenset(),
+                   l2_skip: collections.abc.Set = frozenset(), upper_was=None):
+    global ENC
+    ENC = EncodeState()
+    out = {}
     for pc, P in parcels.items():
         if P.get('ring'): continue
         keys = P['order']; idx = P['index']
@@ -1231,12 +1393,12 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
         edges = {}
         for key, nd in P['nodes'].items():
             if not nd['edge']: continue
-            npc = neighbour(pc, nd['edge'], level); twin = None
+            npc = neighbour(pc, nd['edge'], level); twin = None; tw = key   # tw is reset below when the neighbour exists
             if npc in parcels:
                 gx, gy = key
                 tw = (0 if nd['edge'] == 'right' else 2047 if nd['edge'] == 'left' else gx, 0 if nd['edge'] == 'top' else 2047 if nd['edge'] == 'bottom' else gy)
                 twin = parcels[npc]['index'].get(tw)   # a run that only grazes the neighbour leaves no twin
-            if twin is None: encode_parcels.no_twin += 1
+            if twin is None: ENC.no_twin += 1
             twin_child = None
             if twin is not None and level == 2 and l1_index is not None:
                 tgeo = parcels[npc]['nodes'][tw]['geo']
@@ -1255,15 +1417,15 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
                 if pair is None:
                     pair = l1_nearest(P['nodes'][key]['geo'], P['nodes'][key]['edge'], pc, l1_index,
                                       node_ways(P).get(key, frozenset()))
-                    if pair is not None: encode_parcels.l1_near += 1
+                    if pair is not None: ENC.l1_near += 1
                     elif l1_index.get(tuple(P['nodes'][key]['geo'])) is None:
-                        encode_parcels.l1_missing += 1
-                        encode_parcels.unpaired.append((pc, key, P['nodes'][key]['edge'], P['nodes'][key]['geo']))
+                        ENC.l1_missing += 1
+                        ENC.unpaired.append((pc, key, P['nodes'][key]['edge'], P['nodes'][key]['geo']))
                         # no L1 node near: the block must still name a real L1 node, since the
                         # descent dereferences whatever it names; take the nearest at any distance
                         pair = l1_nearest(P['nodes'][key]['geo'], None, pc, l1_index, limit=1e9)
                     else:
-                        encode_parcels.l1_mismatch += 1
+                        ENC.l1_mismatch += 1
                         pair = l1_nearest(P['nodes'][key]['geo'], None, pc, l1_index, limit=1e9)
                 l1_pair.append(pair)
         l1_next = None
@@ -1274,8 +1436,8 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
                 link = (fa_encode.layer_class(l[5], 2)[1], lid)
                 l1_next.append((l1_next_node(l1_pair[idx[a]], pc, l1_adj, ga, gb, link),
                                 l1_next_node(l1_pair[idx[b]], pc, l1_adj, gb, ga, link)))
-            encode_parcels.l1_next_missing += sum(x is None for pair in l1_next for x in pair)
-            encode_parcels.l1_next_across += sum(isinstance(x, tuple) for pair in l1_next for x in pair)
+            ENC.l1_next_missing += sum(x is None for pair in l1_next for x in pair)
+            ENC.l1_next_across += sum(isinstance(x, tuple) for pair in l1_next for x in pair)
         # the factory marks a roundabout ring's own links (not its approach/exit spokes) with
         # w4's top 3 bits all set, both ends alike, at both L1 and L2, measured on the Koln
         # and UK factory tiles, never on a plain one-way link's entries
@@ -1305,9 +1467,9 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
                                                dirs=[l[10] for l in P['links']], ids=ids, link_w4=link_w4,
                                                oneway_regs=oneway_regs, l2_twin=l2_flags, l1_pair=l1_pair,
                                                l1_next=l1_next)
-        encode_parcels.regs_written += rd_encode.build_record_edges.regs_written
-        encode_parcels.regs_dropped += rd_encode.build_record_edges.regs_dropped
-        encode_parcels.regs_covered += rd_encode.build_record_edges.regs_covered
+        ENC.regs_written += rd_encode.edge_regs.written
+        ENC.regs_dropped += rd_encode.edge_regs.dropped
+        ENC.regs_covered += rd_encode.edge_regs.covered
         groups = link_groups(P['links'], chain, up, upper_was.get(pc) if upper_was else None)
         chains = chains_of(P['links'], idx, chain, ids, groups)
         L = P['links']
@@ -1330,7 +1492,7 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
                   for g in groups]
         dirs = [[L[k][10] for k in g] for g in groups]
         rings = [all(L[k][11] in ('roundabout', 'circular') for k in g) for g in groups]
-        slips = [all(is_slip(L[k]) for k in g) for g in groups]
+        slips = [ramp_code(L[g[0]]) if len({ramp_code(L[k]) for k in g}) == 1 else 0 for g in groups]
         insides = [all(is_inside(L[k]) for k in g) for g in groups]
         area = area_of(level, pc) if AREA_BASE is not None else None
         # a level-1 parcel is 1.875' by 1.25' in 2048 units each way
@@ -1347,14 +1509,14 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
             for i, n in [s['exit'] for s in found] + [s['in_occ'] for s in laned]: gs.setdefault(i, {})[n] = 0
             fa0, _ = fa_encode.build_record(level, pc[0], pc[1], pc[2], pc[3], nodes, chains, name_offs=name_offs, hws=hws,
                                             styles=styles, country=COUNTRY, dirs=dirs, gs=gs, rings=rings, area=area, uppers=uppers, slips=slips, insides=insides)
-            occ = fa_encode.occurrence_words(fa_encode.build_record.last_index)
-            before = signpost_subs.dropped.copy(), lane_subs.dropped.copy()
+            occ = fa_encode.occurrence_words(fa_encode.LAST.index)
+            before = STATE.signpost_dropped.copy(), STATE.lane_dropped.copy()
             hops = ring_hops(fa0)
             subs = signpost_subs(found, occ, hops)
             lsubs = lane_subs(laned, occ, hops)
             kept = {s['exit'] for s in subs}
             if len(kept) < len({s['exit'] for s in found}) or len(lsubs) < len({s['in_occ'] for s in laned}):
-                signpost_subs.dropped, lane_subs.dropped = before   # counted again on the next pass
+                STATE.signpost_dropped, STATE.lane_dropped = before   # counted again on the next pass
                 found = [s for s in found if s['exit'] in kept]; laned = [s for s in laned if s['in_occ'] in lsubs]; gs = None
                 continue
             at = {s['exit']: s for s in subs}
@@ -1365,24 +1527,24 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
             for s in subs: del s['exit']
             L_of_key = dict(zip((s['key'] for s in subs), sec4_write.sub_offsets(subs)))
             gs = {i: {n: L_of_key[occ[i][n] - 22] for n in o} for i, o in gs.items()}
-            encode_parcels.signposts[pc] = subs
+            ENC.signposts[pc] = subs
             break
         fa = fa_encode.build_record(level, pc[0], pc[1], pc[2], pc[3], nodes, chains, name_offs=name_offs, hws=hws,
                                     styles=styles, country=COUNTRY, dirs=dirs, gs=gs, rings=rings, area=area, uppers=uppers, slips=slips, insides=insides)
-        encode_parcels.index[pc] = shape_index_record(level, pc, fa_encode.build_record.last_index, groups, ids, L,
+        ENC.index[pc] = shape_index_record(level, pc, fa_encode.LAST.index, groups, ids, L,
                                                       label_of, no_names)
-        section, _ = fa_encode.names_section(labels, fa_encode.build_record.last_items, base)
+        section, _ = fa_encode.names_section(labels, fa_encode.LAST.items, base)
         out[pc] = out[pc] + fa + (None if no_names else section,)
     return out
 
 def pairing_fault():
     """Why the level-2 records cannot ship, or None: nodes with no level-1 node at their
     place, paired with the nearest one at any distance. The descent follows what they name."""
-    n = encode_parcels.l1_missing + encode_parcels.l1_mismatch
+    n = ENC.l1_missing + ENC.l1_mismatch
     if not n: return None
-    first = '; '.join(f'{pc} key {key} at {g[1]:.6f},{g[0]:.6f}' for pc, key, side, g in encode_parcels.unpaired[:3])
-    return (f'level 2: {n} nodes have no level-1 node at their place ({encode_parcels.l1_missing} with none near, '
-            f'{encode_parcels.l1_mismatch} with theirs outside the parcel){": " + first if first else ""}')
+    first = '; '.join(f'{pc} key {key} at {g[1]:.6f},{g[0]:.6f}' for pc, key, side, g in ENC.unpaired[:3])
+    return (f'level 2: {n} nodes have no level-1 node at their place ({ENC.l1_missing} with none near, '
+            f'{ENC.l1_mismatch} with theirs outside the parcel){": " + first if first else ""}')
 
 def shape_index_record(level, pc, ix, groups, ids, links, label_of, no_names):
     """One record of the shape index (shape_index.py): where each chain's points landed."""
@@ -1403,7 +1565,7 @@ def shape_index_record(level, pc, ix, groups, ids, links, label_of, no_names):
     return dict(code=list(ix['code']), unit=ix['unit'], mesh=[y, x], row=row, col=col,
                 box=[lon0, lat0, w, h], shapes=shapes)
 
-def simplify(pts, tol, junctions=frozenset()):
+def simplify(pts, tol, junctions: collections.abc.Set = frozenset()):
     """Douglas-Peucker in metres; endpoints and every shared-way junction point are kept."""
     if len(pts) < 3: return pts
     lat = math.radians(pts[0][1]); kx, ky = 111320 * math.cos(lat), 111320
@@ -1525,6 +1687,18 @@ def main():
         report.append(f'level 5: {len(fa_encode.LEVEL5_ROUTES)} routes, {km5:.0f} of {km4:.0f} level-4 km; '
                       f'{len(fa_encode.PIECES)} unnumbered pieces between numbered roads')
     l2 = set(l2) | {fa_encode.UNNUMBERED[h] for h in l2 if h in fa_encode.UNNUMBERED}
+    kinds = ramp_kinds(ways, SLIP_WAYS)     # after pick_level5: a slip's class says whether level 4 has it
+    fa_encode.RING_LEVELS.clear()
+    kinds.update(ring_kinds(ways, l2))      # a ring on a ramp is a ring
+    hws = {w['hw'] for w in ways}
+    for w in ways:
+        if w['id'] in kinds: w['hw'] = kinds[w['id']] + ':' + w['hw']
+    l2 |= {k + ':' + h for h in l2 if h.endswith('_link') for k in ('slip', 'slip6', 'connector')}   # a loop is a level-1 road: 11,206 of 11,209
+    l2 |= {k + ':' + h for h in hws for k in ('ring6', 'ring7')}   # a ring's kind says whether level 2 has it
+    tally = collections.Counter(kinds.values())
+    report.append('ramps: %d slips on level 4, %d below it, %d connectors, %d loops' % (tally['slip6'], tally['slip'], tally['connector'], tally['loop']))
+    report.append('rings: %d ways on level 4, %d on level 2, %d on level 1; %d ways of rings whose ways disagreed about a level' % (
+        tally['ring6'], tally['ring7'], tally['ring9'], len(fa_encode.RING_LEVELS)))
     signs = {w['id']: w['dest'] for w in ways if w.get('dest')} if signs_path else None
     lanes = collections.defaultdict(list)
     if signs_path:
@@ -1552,7 +1726,9 @@ def main():
             if tol2: w['nodes'] = simplify(w['nodes'], tol2, keep)
         return ws
     JOINED.clear()
-    fold = None
+    was_geo: set = set(); capped: set = set()   # read only when the fold ran
+    l2_parcels = {}
+    fold: Fold | None = None
     if FOLD:
         # level 1 is built on the level 2 of before the fold and stays as it was; the fold
         # then only takes nodes away, or cuts where level 1 has a node already
@@ -1560,7 +1736,7 @@ def main():
         was_geo = {tuple(nd['geo']) for Q in was2.values() for nd in Q['nodes'].values()}
         l1 = build_graphs(ways, cell, 1, not no_chain, force=was_geo)
         upper_was = upper_links(ways, was2, l1, set(l2))
-        fold = dict(l1=l1, upper=upper_was, stats=upper_links.stats, turned=follow_upper(l1, upper_was, upper_links.against))
+        fold = Fold(l1=l1, upper=upper_was, turned=follow_upper(l1, upper_was, STATE.against))
         keep = turning_points(was2)
         breaks = shape_breaks(l1, upper_was, not no_chain)
         n = len(ways2); ways2 = join_ways(ways2)
@@ -1576,10 +1752,11 @@ def main():
         # the points of before the fold, so every node of then is still a point to cut at
         simplified(ways2, junctions | capped | ends)
         forced = capped | keep | ends
+        flipped = mixed = 0
         for _ in range(4):
             l2_parcels = build_graphs(ways2, cell, 2, not no_chain, force=frozenset(forced), only=was_geo | capped)
-            fold['new'] = upper_links(ways, l2_parcels, l1, set(l2), ways2)
-            flipped, mixed, more = turn_to_level1(l2_parcels, l1, fold['new'], upper_links.against)
+            fold.new = upper_links(ways, l2_parcels, l1, set(l2), ways2)
+            flipped, mixed, more = turn_to_level1(l2_parcels, l1, fold.new, STATE.against)
             if more <= forced: break
             forced |= more
         report.append(f'level 2: {flipped} links turned to run as level 1 does, {mixed} over level-1 links running both ways')
@@ -1587,7 +1764,9 @@ def main():
         simplified(ways2, junctions | ends)
         l2_parcels = build_graphs(ways2, cell, 2, not no_chain, force=ends)
     d = open(src, 'rb').read(); t = clarion_tile.read_tile(d)
-    sec1 = [s for s in t['sections'] if s['id'] == 1][0]; sec2 = [s for s in t['sections'] if s['id'] == 2][0]
+    sec1, sec2 = (next((s for s in t['sections'] if s['id'] == i), None) for i in (1, 2))
+    if sec1 is None or sec2 is None:
+        raise SystemExit(f'{src} has no section {1 if sec1 is None else 2}; the road build needs both (was it made with --no-road-section?)')
     if FMT.area_items:
         global AREA_BASE
         AREA_BASE = factory_areas(sec1)
@@ -1601,11 +1780,11 @@ def main():
     l2_geo = {tuple(nd['geo']) for P in l2_parcels.values() for nd in P['nodes'].values()}
     # the same nodes by level-1 key, for one that shares its key with a nearer point of the line
     l2_keys = {(pc, tuple(min(2046, max(1, v)) for v in quant(g, pc))) for g in l2_geo for pc in [parcel_of(*g)]}
-    boxes = {}; l1_index = None; l1_adj = None
+    boxes = {}; l1_index = {}; l1_adj = {}; signposts = []; index = []
     for level, subset in ((1, ways), (2, ways2)):
         chain = not no_chain
         # every level-2 node is a level-1 node too: a level-2 link is whole level-1 links
-        parcels = l2_parcels if level == 2 else fold['l1'] if fold else build_graphs(subset, cell, level, chain, force=l2_geo)
+        parcels = l2_parcels if level == 2 else fold.l1 if fold else build_graphs(subset, cell, level, chain, force=l2_geo)
         l2_skip = set()
         if level == 1:
             # the level-1 node an L2 node pairs with, by exact geo match: (parcel, index in that record)
@@ -1624,14 +1803,15 @@ def main():
                     y0, x0 = pc2[0] * 32 + pc2[2] * 4, pc2[1] * 32 + pc2[3] * 4
                     twin = next((i for i in at if 0 <= i[0][0] * 32 + i[0][2] - y0 < 4 and 0 <= i[0][1] * 32 + i[0][3] - x0 < 4), None)
                     if twin: l2_skip |= {(i[0], i[2]) for i in at if i is not twin}
-        upper = (fold['new'] if fold and level == 1 else upper_links(ways, l2_parcels, parcels, set(l2), ways2) if level == 1
+        upper = (fold.new if fold and level == 1 else upper_links(ways, l2_parcels, parcels, set(l2), ways2) if level == 1
                  else coarse_runs(parcels) if coarse else None)
         if level == 1 and fold:
-            turned = fold['turned']
+            turned = fold.turned
             report.append(f'level 2: {len(l2_geo - was_geo - capped)} nodes where level 1 had none')
-        else: turned = follow_upper(parcels, upper, upper_links.against) if level == 1 else 0
-        upper_was = fold['upper'] if fold and level == 1 else None
+        else: turned = follow_upper(parcels, upper, STATE.against) if level == 1 else 0
+        upper_was = fold.upper if fold and level == 1 else None
         if level == 1:
+            assert upper is not None   # level 1 always gets the upper table above
             # per node: (neighbour, its place, the (class, id) of the level-2 link over the link between, None),
             # and for the twin across a parcel line (twin, its place, None, its parcel)
             for pc, P in parcels.items():
@@ -1659,16 +1839,16 @@ def main():
                               l2_skip=l2_skip, upper_was=upper_was)
         if level == 2 and not no_l2_graph and pairing_fault(): raise SystemExit(pairing_fault())
         if level == 1:
-            index = [encode_parcels.index[pc] for pc in sorted(encode_parcels.index)]
+            index = [ENC.index[pc] for pc in sorted(ENC.index)]
             signposts = [dict(y=pc[0], x=pc[1], row=pc[2], col=pc[3], subs=subs)
-                         for pc, subs in sorted(encode_parcels.signposts.items())]
+                         for pc, subs in sorted(ENC.signposts.items())]
         parcels = own(parcels)
         shapes = [c for pc, P in parcels.items()
                   for c in chains_of(P['links'], P['index'], chain,
                                      groups=link_groups(P['links'], chain, upper.get(pc) if upper else None,
                                                         upper_was.get(pc) if upper_was else None))]
         if level == 1:
-            st = upper_links.stats
+            st = STATE.stats
             report.append(f"level 1: links named in a shape's level-2 word {st['found']}, on a level-2 road with "
                           f"no level-2 link found {st['no level-2 link']} ({st['through a dropped way']} of them named through a dropped way), class differs between the levels {st['class differs']}, "
                           f"turned to run the way their level-2 link runs {turned}")
@@ -1681,18 +1861,18 @@ def main():
         if not lv['dirs'] and not (level == 2 and no_l2_graph):
             lv['dirs'].append(rd_encode.make_dir(level, *tile_cell(cell), {}, FMT))   # a tile declaring none hangs the first draw
         bydir = {(D['y'], (D['x'] + FMT.x_base) & 0xffff): D for L in sec1['levels'] if L['level'] == level for D in L['dirs']}
-        was_stale = merge_names.stale_replaced
-        was_untouched = place_shapes.untouched
-        was_blank, was_lost = place_shapes.blank, place_shapes.lost
+        was_stale = STATE.stale_replaced
+        was_untouched = STATE.untouched
+        was_blank, was_lost = STATE.blank, STATE.lost
         placed = place_shapes(recs, bydir, level)
-        if place_shapes.blank > was_blank or place_shapes.lost > was_lost:
-            report.append(f'level {level}: {place_shapes.blank - was_blank} parcels with no background record given a blank one, '
-                          f'{place_shapes.lost - was_lost} with no directory slot left without roads')
-        if place_shapes.untouched > was_untouched:
-            report.append(f'level {level}: {place_shapes.untouched - was_untouched} background records with an '
+        if STATE.blank > was_blank or STATE.lost > was_lost:
+            report.append(f'level {level}: {STATE.blank - was_blank} parcels with no background record given a blank one, '
+                          f'{STATE.lost - was_lost} with no directory slot left without roads')
+        if STATE.untouched > was_untouched:
+            report.append(f'level {level}: {STATE.untouched - was_untouched} background records with an '
                           f'unreferenced block left whole, no road labels there')
-        if merge_names.stale_replaced > was_stale:
-            report.append(f'level {level}: {merge_names.stale_replaced - was_stale} stale road labels '
+        if STATE.stale_replaced > was_stale:
+            report.append(f'level {level}: {STATE.stale_replaced - was_stale} stale road labels '
                           f'from an earlier pass replaced, not kept')
         PW, PH = PSIZE[level]
         if recs and lv['dirs']:
@@ -1703,17 +1883,17 @@ def main():
         counts = sorted(len(Q['nodes']) for Q in parcels.values()) or [0]
         if level == 1 and moved:
             report.append(f'level 1: {len(moved)} junctions on a parcel line moved one level-2 unit inside the parcel east/north of it')
-        if encode_parcels.no_twin:
-            report.append(f'level {level}: {encode_parcels.no_twin} edge nodes with no node at the mirrored point '
+        if ENC.no_twin:
+            report.append(f'level {level}: {ENC.no_twin} edge nodes with no node at the mirrored point '
                           f'across the edge, left without an edge entry')
         if level == 2:
-            report.append(f'level 2: link ends without an L1 next node {encode_parcels.l1_next_missing}, '
-                          f'named across a level-1 parcel line {encode_parcels.l1_next_across}, '
-                          f'named by heading for want of a level-1 link of theirs at the twin {l1_next_node.by_heading}')
-            report.append(f'level 2: L1 twins by nearest node {encode_parcels.l1_near} (max {l1_nearest.max_m:.1f} m, '
-                          f'{l1_nearest.other_way} on another road), '
-                          f'no L1 node at all {encode_parcels.l1_missing}, exact twin outside the parcel {encode_parcels.l1_mismatch}')
-            for pc, key, side, g in encode_parcels.unpaired[:12]:
+            report.append(f'level 2: link ends without an L1 next node {ENC.l1_next_missing}, '
+                          f'named across a level-1 parcel line {ENC.l1_next_across}, '
+                          f'named by heading for want of a level-1 link of theirs at the twin {STATE.by_heading}')
+            report.append(f'level 2: L1 twins by nearest node {ENC.l1_near} (max {STATE.near_max_m:.1f} m, '
+                          f'{STATE.near_other_way} on another road), '
+                          f'no L1 node at all {ENC.l1_missing}, exact twin outside the parcel {ENC.l1_mismatch}')
+            for pc, key, side, g in ENC.unpaired[:12]:
                 report.append(f'  unpaired L2 node {pc} key {key} side {side} at {g[1]:.6f},{g[0]:.6f}')
         report.append(f'level {level}: {len(recs)} parcels in {len(lv["dirs"])} dirs, '
                       f'{sum(len(Q["nodes"]) for Q in parcels.values())} nodes, shapes placed {placed}, '
@@ -1726,7 +1906,7 @@ def main():
                           f'multi-link {100 * multi / len(shapes):.1f}%')
         if tstats is not None:
             report.append('  turn restrictions: %d of %d written, %d already barred by a one-way or a twin, %d dropped in the encoder; %s'
-                          % (encode_parcels.regs_written, len(turns), encode_parcels.regs_covered, encode_parcels.regs_dropped,
+                          % (ENC.regs_written, len(turns), ENC.regs_covered, ENC.regs_dropped,
                              ', '.join('%s %d' % kv for kv in tstats.most_common()) or 'none mapped'))
     nw, _, _ = clarion_tile.table_words(sec2); sec2['count'] = -(-2 * nw // 256)
     hdr = bytearray(t['header'])
@@ -1761,7 +1941,7 @@ def main():
         n = sum(len(g['entries']) for P in signposts for s in P['subs'] for g in s.get('groups', ()))
         nl = sum(len(s.get('lanes', ())) for P in signposts for s in P['subs'])
         print(f'  signposts {signs_path}: {n} signs and {nl} lane entries in {sum(len(P["subs"]) for P in signposts)} sub-records, '
-              f'{len(signposts)} parcels; dropped {dict(signpost_subs.dropped + find_lanes.dropped + lane_subs.dropped) or "none"}; '
+              f'{len(signposts)} parcels; dropped {dict(STATE.signpost_dropped + STATE.find_dropped + STATE.lane_dropped) or "none"}; '
               f'now run sec4_write.py --signposts {signs_path}')
     if index_path:
         side = dict(cell=cell, level=1, records=index)
@@ -1785,11 +1965,10 @@ def merge_names(plain, section):
         was = labels_unpadded(old[24:4 * sub_off] if sub_off != 0xffff else old[24:])
         kept, nkept = other_labels(was)
         n = count_labels(was) - nkept
-        if n: merge_names.stale_replaced += n
+        if n: STATE.stale_replaced += n
         if nkept: section = append_labels(section, kept, nkept)
     r['sections']['names'] = section
     return clarion_bg.build_record(r)
-merge_names.stale_replaced = 0
 
 
 def append_labels(section, labels, n):
@@ -1855,18 +2034,18 @@ def area_of(level, pc, reach=8):
     """A parcel's area codes: its own, else those of most parcels on the nearest ring within
     reach that has any, else zeros, which the factory writes too."""
     per = 32 // DIRM[level]   # parcels to a mesh
-    if area_of.grid is None:
-        area_of.grid = {(lv, y * (32 // DIRM[lv]) + row, x * (32 // DIRM[lv]) + col): a
+    if STATE.area_grid is None:
+        assert AREA_BASE is not None
+        STATE.area_grid = {(lv, y * (32 // DIRM[lv]) + row, x * (32 // DIRM[lv]) + col): a
                         for (lv, y, x, row, col), a in AREA_BASE.items()}
     y, x, row, col = pc
     R, C = y * per + row, x * per + col
     for d in range(reach + 1):
-        ring = collections.Counter(area_of.grid[(level, R + dr, C + dc)]
+        ring = collections.Counter(STATE.area_grid[(level, R + dr, C + dc)]
                                    for dr in range(-d, d + 1) for dc in range(-d, d + 1)
-                                   if max(abs(dr), abs(dc)) == d and (level, R + dr, C + dc) in area_of.grid)
+                                   if max(abs(dr), abs(dc)) == d and (level, R + dr, C + dc) in STATE.area_grid)
         if ring: return ring.most_common(1)[0][0]
     return (0, 0, 0)
-area_of.grid = None
 
 
 def sections_start(plain):
@@ -1915,8 +2094,9 @@ def replace_names(plain, section):
     place, water and POI names (--keep-names)."""
     w = list(struct.unpack_from('>22H', plain))
     secs = section_spans(plain)
-    p = start = sections_start(plain)
+    start = sections_start(plain)
     assert start is not None, 'units 11 to %s hold no country list: %s' % (secs[0][0], w[7:22])
+    p = start
     for off, ln, i in secs:
         assert off == p, 'sections are not back to back: %s' % w[7:19]
         p += ln
@@ -1944,24 +2124,23 @@ def blank_background(level, y, x, row, col, bydir):
     it): the header of a factory record of our country, sections cleared, this parcel's code.
     The header's other words are one value per level on every QY7 record. None where the
     tile has no record of ours to copy."""
-    if level not in blank_background.header:
-        blank_background.header[level] = None
+    if level not in STATE.blank_header:
+        STATE.blank_header[level] = None
         for D in bydir.values():
             for s in D['slots'].values():
                 for r in s['recs']:
-                    if r['k'] % 2 == 0 or blank_background.header[level]: continue
+                    if r['k'] % 2 == 0 or STATE.blank_header[level]: continue
                     pl = FMT.inflate(r['raw'])
                     if len(pl) < 44: continue
                     w = list(struct.unpack_from('>22H', pl))
                     if w[20] == COUNTRY and w[21] == 0:
                         for i in (7, 9, 11, 13, 15, 17): w[i], w[i + 1] = 0xffff, 0
-                        blank_background.header[level] = w
-    w = blank_background.header[level]
+                        STATE.blank_header[level] = w
+    w = STATE.blank_header[level]
     if w is None: return None
     per = 32 // DIRM[level]
     w = list(w); w[0], w[1] = clarion_bg.parcel_code(level, y * per + row, x * per + col)
     return struct.pack('>22H', *w)
-blank_background.header = {}
 
 def place_shapes(recs, bydir, level=1):
     """Road-shape records into the even pairs of the background directories, names merged in.
@@ -1969,15 +2148,15 @@ def place_shapes(recs, bydir, level=1):
     placed = 0
     for (y, x, row, col), (plain, comp, fplain, fcomp, section) in recs.items():
         D = bydir.get((y, x))
-        if D is None or row not in D['slots']: place_shapes.lost += 1; continue
+        if D is None or row not in D['slots']: STATE.lost += 1; continue
         s = D['slots'][row]
         if not any(r['k'] == 2 * col + 1 for r in s['recs']):
             blank = blank_background(level, y, x, row, col, bydir)
-            if blank is None: place_shapes.lost += 1; continue
+            if blank is None: STATE.lost += 1; continue
             raw = FMT.deflate(blank)
             s['recs'] = sorted(s['recs'] + [dict(k=2 * col + 1, raw=raw, words=len(blank) // 2)], key=lambda r: r['k'])
             body2 = bytearray(s['body']); struct.pack_into('>II', body2, 8 * (2 * col + 1), len(raw) // 2, len(blank) // 2); s['body'] = bytes(body2)
-            place_shapes.blank += 1
+            STATE.blank += 1
         s['recs'] = [r for r in s['recs'] if r['k'] != 2 * col]
         bi = [i for i, r in enumerate(s['recs']) if r['k'] == 2 * col + 1][0]
         if section is None:   # shapes only, background record untouched
@@ -1988,7 +2167,7 @@ def place_shapes(recs, bydir, level=1):
         old = FMT.inflate(bgrec['raw'])
         if KEEP_BASE is not None and not sections_back_to_back(old):
             # a block no header word points at: keep the record whole, and the shapes unnamed
-            place_shapes.untouched += 1
+            STATE.untouched += 1
             fplain = unnamed(fplain, level); fcomp = FMT.deflate(fplain)
             s['recs'].insert(bi, dict(k=2 * col, raw=fcomp, words=len(fplain) // 2))
             body2 = bytearray(s['body']); struct.pack_into('>II', body2, 8 * (2 * col), len(fcomp) // 2, len(fplain) // 2); s['body'] = bytes(body2); placed += 1
@@ -2000,7 +2179,6 @@ def place_shapes(recs, bydir, level=1):
         body2 = bytearray(s['body']); struct.pack_into('>II', body2, 8 * (2 * col), len(fcomp) // 2, len(fplain) // 2)
         struct.pack_into('>II', body2, 8 * (2 * col + 1), len(newc) // 2, len(newpl) // 2); s['body'] = bytes(body2); placed += 1
     return placed
-place_shapes.untouched = place_shapes.blank = place_shapes.lost = 0
 
 if __name__ == '__main__':
     import cli_help; cli_help.help_exit(__doc__)

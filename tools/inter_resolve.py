@@ -61,10 +61,10 @@ class Nodes:
         return out
 
 
-def check_file(card, nodes, d, verbose):
+def check_file(card, nodes, d, verbose, codec='latin-1'):
     """(records, good records, structural failures) of one INTER file."""
     I = inter_io.Inter(d)
-    firsts = [inter_io.parse_first(r) for r in I.first]
+    firsts = [inter_io.parse_first(r, codec) for r in I.first]
     bad = []
     at = 0
     n = good = 0
@@ -72,7 +72,7 @@ def check_file(card, nodes, d, verbose):
         if f['second_at'] != at: bad.append('%s: crossings start at %d, not %d' % (f['name'], f['second_at'], at))
         at = f['second_at'] + f['count']
         for j, r in enumerate(I.second[f['second_at']:at]):
-            s = inter_io.parse_second(r)
+            s = inter_io.parse_second(r, codec)
             n += 1
             why = []
             if s['more'] != (j > 0): why.append('run flag 0x%02x' % (r[0] >> 3))
@@ -97,7 +97,7 @@ def check_file(card, nodes, d, verbose):
             if p['levels'][:len(lv)] != tuple(lv): bad.append('row of %s carries ladder %s, not %s' % (firsts[i]['name'], p['levels'], lv))
             if not p['later']:
                 whole[i] += 1
-                if not inter_io.search_key(firsts[i]['name']).encode('latin-1').startswith(u):
+                if not inter_io.search_key(firsts[i]['name']).encode(codec).startswith(u):
                     bad.append('key %r does not start %s' % (u, firsts[i]['name']))
     bad += ['%s: %d whole-name rows' % (f['name'], c) for f, c in zip(firsts, whole) if c != 1]
     return n, good, bad
@@ -110,7 +110,7 @@ def main(argv):
     nodes = Nodes(card)
     total = ok = 0; fails = 0
     for fn, d in inter_files(card, only).items():
-        n, good, bad = check_file(card, nodes, d, verbose)
+        n, good, bad = check_file(card, nodes, d, verbose, 'latin-1' if inter_io.Inter(d).packed else 'utf-8')
         for b in bad[:20]: print('  FAIL ' + b)
         print('%s: %d of %d crossings land on a junction of both streets; %d structural problems' % (fn, good, n, len(bad)))
         total += n; ok += good; fails += len(bad)

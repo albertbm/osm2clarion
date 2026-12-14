@@ -66,6 +66,48 @@ cd osm2clarion
 uv run python -m unittest discover -s tests
 ```
 
+## Check your setup
+
+Run this before a first build. It reads your files and runs nothing else:
+
+```
+uv run build.py doctor --profile iceland --base BASE-CARD.img --out cards/builds/IS-001-ZE1-iceland.img
+```
+
+Each check prints one line: OK, WARN or FAIL. A WARN is a build that runs but loses
+something. A FAIL is a build that stops, or makes a card the unit refuses. Every WARN and FAIL
+comes with a line saying what to do, and the exit code is 1 when anything fails. It checks:
+
+- the tools: Python, the pinned libraries, `uv`, and the consent tool a unit's local file names;
+- free space in the work and output directories, against the card size and the profile's work
+  files;
+- the base card: it is a whole-card copy, from the right series (QY7 or QY8), the right
+  generation of unit, and carries the map version the profile builds for;
+- the OSM extract: it is a readable `.osm.pbf`, how many days old it is, and whether its
+  bounding box covers the profile's areas;
+- the address, postcode, coastline and turns files, and whether `cws_url` is set. Without
+  `cws_url` the card's CARWINGS and charging-station update still points at Nissan's server,
+  which is gone.
+
+It takes the flags a build takes, with the same profile and local file: `--profile`, `--base`,
+`--out`, `--work`, `--osm`, `--area` and `--local`. `--unit ZE1` names the unit when `--out` does
+not (`--unit ZE1,ZE0` checks each unit's base from the local file). `--max-age DAYS` sets when an
+extract counts as old (90 by default). A profile can set `[build] work_gb` for what its work
+directory needs, and `app = "G214ELNI.062"` under a `[units.NAME]` table to check the base
+card's app version too.
+
+To see what one card image is, without a profile:
+
+```
+uv run tools/cardinfo.py BASE-CARD.img
+```
+
+It prints the series, the generation (G214 for ZE0, AZE0 and e-NV200, G218 for ZE1), the
+app version the unit prints on a mismatch, the market, the map database and DATA VERSION,
+whether it is a stock-size card and how much room is free on it. Add `--profile NAME` to see
+which of the profile's units the card can be the base of. Japanese cards are named as such
+and are not supported.
+
 ## The base card
 
 Every build starts from a full image of a card that runs in your unit. The build reads it and
@@ -94,6 +136,47 @@ uv run tools/card_verify.py --card IS-000-ZE1-base.img --version 17/09/01/01
 
 Only the `version` line matters for a base card; it passes when every stamp matches.
 
+## Quickstart: update a country
+
+You need a dump of your unit's card (see [The base card](#the-base-card) for `dd if=`, and
+keep the image read-only), a QY7 card ideally, and a country that has its own Geofabrik
+extract.
+
+1. Dump the card to an image: `sudo dd if=/dev/rdisk4 of=my-card.img bs=4m` (macOS) or
+   `sudo dd if=/dev/sdb of=my-card.img bs=4M` (Linux).
+2. `uv run build.py init`. It reads the image, asks for the country, offers to download
+   the extract, lists the cells it will rebuild and writes `local/COUNTRY.profile.toml` and
+   `local/COUNTRY.toml`. Every question has a flag; `--yes` takes the defaults.
+3. `uv run build.py doctor --profile local/COUNTRY.profile.toml --base my-card.img --out
+   out/COUNTRY.img --local local/COUNTRY.toml --osm EXTRACT`. `init` runs these checks once
+   at its end, and every build runs the quick ones at its start; `--no-doctor` skips both.
+4. Run the build command `init` prints. It takes hours for a country the size of Finland.
+5. Write the finished image to an SD card with a card tool such as the
+   LeafSDTools companion. osm2clarion does not
+   write cards.
+
+Everything `init` writes goes in `local/`, which git ignores. `profiles/` holds only profiles
+that were driven. To use an extract you have, pass `--osm FILE`; to see what `init` would do
+without a download, pass `--index` with a saved Geofabrik `index-v1.json`.
+
+Limits, as they stand:
+
+- A rebuilt cell loses every road in it, the neighbour's too. When a country shares cells
+  with another, `init` refuses and names the neighbours. `--allow-neighbour CODE` goes on
+  anyway, and the neighbour's land in those cells has no roads until extract merging exists.
+  The check compares areas, not roads, so a sea overlap counts too.
+- Only QY7 updates have been driven, and only Finland. A QY8 update is marked untested and the
+  build says so.
+- Addresses come from the extract's `addr:*` tags. `init` prints how many buildings have
+  one. Only Iceland and Finland have a register reader, and `init` does not use it yet.
+- An e-NV200 (ME0) card also needs the consent tool of
+  [nissan-nav-tools](https://github.com/albertbm/nissan-nav-tools). `init` asks for its path
+  on such a card and prints the command to run on the finished image.
+
+Iceland and Finland below are the two worked examples: Iceland adds a country to a card that
+lacked it, with hand-made profiles and registers; Finland replaces the roads of a country the
+card already has.
+
 ## Build a card
 
 One command builds every card. The profile in `profiles/NAME.toml` holds everything that
@@ -119,6 +202,7 @@ uv run build.py --profile NAME --base BASE-CARD.img --out OUT.img [options]
 | `--write GROUPS` | Iceland: what the cards step writes onto the card, overriding the profile's `[build] write` |
 | `--map-from CARD` | Iceland: copy the map of a finished card with the same DATA VERSION onto this unit's base |
 | `--restamp-from CARD` | Iceland: the same for a card with another DATA VERSION; every stamp is rewritten |
+| `--units A,B,C` | Iceland: one card per unit in one command; the first in full, the rest restamped from it (below) |
 | `--addr-area NAME` | Finland: write street search for this smaller area only, inside the roads of `--area` |
 | `--addresses CSV` | Finland: the register CSV, instead of the profile's `[data] addresses` |
 
@@ -162,6 +246,21 @@ uv run build.py --profile iceland --base IS-000-ZE0-base.img \
     --restamp-from cards/builds/IS-001-ZE1-iceland.img
 ```
 
+`--units` runs that chain for you. The first unit is built in full, from `--base` or its
+`[units.NAME] base` in the local file; every later unit is restamped from that card on its own
+`[units.NAME] base`. `--out` takes `{unit}` (or any name with the unit between hyphens), so the
+cards share their number and slug:
+
+```
+uv run build.py --profile iceland --local local/iceland.toml --base IS-000-ZE1-base.img \
+    --units ZE1,ZE0,ME0 --out cards/builds/IS-001-{unit}-iceland.img --work work
+```
+
+`--work` is then the parent of one directory per card (default `build/` and each card's name).
+Each card is a separate `build.py` run with its own check and manifest, and the run stops at the
+first failure. `--map-from`, `--restamp-from`, `--from`, `--only`, `--stage`, `--prev` and `--list`
+are for one card and are refused with `--units`.
+
 `--restamp-from` rewrites the DATA VERSION, so it serves a unit on another database (ZE1 to
 ZE0). `--map-from` copies the files as they are and refuses a source with another version
 (ZE1 to ME0). Both keep the target's own software and settings.
@@ -170,8 +269,9 @@ The unit must also accept a car position west of 20 W first; see the shipment bo
 
 ### Finland (QY7, area mode)
 
-The base card keeps its own map. The roads are stripped from every tile, and the roads of one
-town, or of all Finland, are rebuilt from OSM. For a stock European Clarion QY7221NL card
+The base card keeps its own map. The roads are stripped from the area's tiles and the coarse parcels over them, and the
+roads of one town, or of all Finland, are rebuilt from OSM. Every other tile, and the coarse
+parcels outside the area, stay as the card shipped them. For a stock European Clarion QY7221NL card
 (2014 database), Geofabrik's `finland-latest.osm.pbf` and a Ryhti address CSV at
 `build/ryhti-finland.csv`, made with `tools/addr/pull_ryhti.py` (see
 [ADDRESS-IMPORT.md](docs/ADDRESS-IMPORT.md)). `profiles/finland.toml` has two areas:

@@ -333,6 +333,62 @@ class TestAreaRoads(unittest.TestCase):
         self.assertEqual(osm_roads.clip([(11, 0), (12, 0)], inside, cross), [])
 
 
+class TestSealSeams(unittest.TestCase):
+    def record(self, far):
+        import lev_file, lev_graph, rd_encode
+        nodes, links = [(0, 700), (500, 500)], [(0, 1, 50.0)]
+        a, _ = rd_encode.build_record_edges(4, 32, 896, 0, 1, nodes, links, {0: (0xe000, far)}, compress=False,
+                                            class_codes=[3], speeds=[50.0], country=246, dirs=[0], ids=[1], node_flags=[0, 0],
+                                            link_w4=[0], tops=[None])
+        b = lev_graph.pairing_record(4, (32, 896), (0, 1), 246, (1, 2), [0, 1], [(0, 0), (0, 1)], [[(1, 0, 1), (far, 0, 2)], [(0, 0, 0)]])
+        return lev_file.rawrec(a, b)
+
+    def test_an_edge_entry_into_a_cut_parcel_takes_the_missing_parcel_index(self):
+        import clarion_rd, lev_graph
+        D = dict(rows=[[None, self.record(5)]], cols=2)
+        st = lev_graph.seal_seams({4: D}, {4: set()}, {4: {(0, 0)}})
+        self.assertEqual(st['L4 entries'], 1)
+        a, b = D['rows'][0][1]['raw']
+        pa, pb = clarion_rd.parse_record(a), clarion_rd.parse_part_b(b)
+        edge = pa['nodes'][0]['entries'][1]
+        self.assertEqual(edge['other'] & 0x3fff, 0x3fff)
+        self.assertEqual(edge['cls'] & 0xe000, 0xe000)
+        self.assertEqual(pb['nodes'][0]['entries'][1][0], 0x3fff)
+
+    def test_the_area_check_accepts_that_edit_and_no_other(self):
+        import card_check, lev_graph
+        D = dict(rows=[[None, self.record(5)]], cols=2)
+        orig = D['rows'][0][1]
+        lev_graph.seal_seams({4: D}, {4: set()}, {4: {(0, 0)}})
+        self.assertTrue(card_check.seam_only(D['rows'][0][1], orig))
+        self.assertFalse(card_check.seam_only(self.record(6), orig))
+
+    def test_an_edge_entry_into_a_kept_parcel_is_left_alone(self):
+        import lev_graph
+        D = dict(rows=[[None, self.record(5)]], cols=2)
+        before = D['rows'][0][1]['raw']
+        self.assertFalse(lev_graph.seal_seams({4: D}, {4: set()}, {4: set()}))
+        self.assertEqual(D['rows'][0][1]['raw'], before)
+
+
+class TestQuantClamp(unittest.TestCase):
+    def test_a_node_is_clamped_inside_unless_a_neighbour_uses_it(self):
+        import clarion_bg, lev_graph
+        lon0, lat0, w, h = clarion_bg.parcel_geo(4, 32, 904, 20, 29)
+        near_east = (lon0 + w * 2047.6 / 2048, lat0 + h * 0.5)
+        self.assertEqual(lev_graph.quant(4, (20, 29), near_east, (32, 904), set())[0], 2046)
+        self.assertEqual(lev_graph.quant(4, (20, 29), near_east, (32, 904), {(1, 0)})[0], 2047)
+        self.assertEqual(lev_graph.quant(4, (20, 29), near_east, (32, 904), {(-1, 0)})[0], 2046)
+        near_south = (lon0 + w * 0.5, lat0 + h * 0.1 / 2048)
+        self.assertEqual(lev_graph.quant(4, (20, 29), near_south, (32, 904), set())[1], 1)
+        self.assertEqual(lev_graph.quant(4, (20, 29), near_south, (32, 904), {(0, -1)})[1], 0)
+
+    def test_shape_points_keep_the_whole_range(self):
+        import clarion_bg, lev_graph
+        lon0, lat0, w, h = clarion_bg.parcel_geo(4, 32, 904, 20, 29)
+        self.assertEqual(lev_graph.quant(4, (20, 29), (lon0 + w * 2047.9 / 2048, lat0), (32, 904)), (2047, 0))
+
+
 class TestCollapse(unittest.TestCase):
     def test_merge_stops_at_the_longest_length_word(self):
         import lev_graph

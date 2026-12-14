@@ -111,11 +111,11 @@ def bg_slot(w):
     return gi
 
 
-def patch_record(plain, shapes):
+def patch_record(plain, shapes) -> tuple[bytes, bytes] | None:
     """Insert a road block into a level-5 background record, keeping its other sections."""
     w = list(struct.unpack_from('>22H', plain, 0))
     if w[2] != 0xfa:
-        return None, None      # kind 0x0fa0: an empty parcel, so there is nothing to add to
+        return None            # kind 0x0fa0: an empty parcel, so there is nothing to add to
     gi = bg_slot(w)
     bg = plain[4 * w[gi]:4 * (w[gi] + w[gi + 1])]
     names = plain[4 * w[11]:4 * (w[11] + w[12])] if w[11] != 0xffff else b''
@@ -171,10 +171,11 @@ def main():
             continue
         plain = zlib.decompress(bytes(old))
         shapes = [lev_roads.shape_words_l4(pts, CLASS_CODE.get(hw, 6)) for pts, hw in rl]
-        new, comp = patch_record(plain, shapes)
-        if new is None:
+        patched = patch_record(plain, shapes)
+        if patched is None:
             print(f'  r{row}c{col}: parcel carries no background shapes, skipped')
             continue
+        new, comp = patched
         s['recs'][col] = comp
         s['pairs'][2 * col], s['pairs'][2 * col + 1] = len(comp) // 2, len(new) // 2
         s['dirty'] = True

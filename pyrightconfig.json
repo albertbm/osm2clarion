@@ -1,5 +1,7 @@
 {
-  "extraPaths": ["tools"],
+  "venvPath": ".",
+  "venv": ".venv",
+  "extraPaths": ["tools", "tools/addr"],
   "exclude": ["**/__pycache__", ".venv", "venv", "build", "out", "work"],
   "reportMissingModuleSource": "none"
 }

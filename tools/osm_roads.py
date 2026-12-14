@@ -13,6 +13,7 @@ clipping. Only the ends of a way are cut: one that leaves the region and comes b
 whole in between, and so is the pier a ferry lands on. --turns keeps the restrictions of osm_turns.py's output whose ways both survive.
 --ramp-names names unnamed *_link ways after the road they lead to."""
 import collections, json, math, sys
+from dataclasses import dataclass, field
 
 KEEP = {'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential',
         'living_street', 'service', 'motorway_link', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link'}
@@ -228,23 +229,32 @@ def clip(pts, inside, cross, landing=()):
     return [run] if len(run) >= 2 else []
 
 
+@dataclass
+class RegionNames:
+    names: dict[int, str | None] = field(default_factory=dict)
+
+REGION = RegionNames()   # relation id to name, filled by region() for --relations
+
 def region(pbf, relations=None, box=None, buffer_m=0.0):
     import shapely
     from shapely.ops import unary_union
+    if not box and not relations:
+        raise ValueError('region needs a box or relation ids')
     if box:
         g = shapely.box(*box)
     else:
         import osmium, shapely.wkb
+        import osmium.geom
         fab = osmium.geom.WKBFactory(); found = {}
         class H(osmium.SimpleHandler):
             def area(self, a):
                 if not a.from_way() and a.orig_id() in relations:
                     found[a.orig_id()] = (a.tags.get('name'), shapely.wkb.loads(fab.create_multipolygon(a), hex=True))
         H().apply_file(pbf, locations=True)
-        missing = set(relations) - set(found)
+        missing = set(relations or ()) - set(found)
         if missing: raise SystemExit('relations not found as areas: %s' % sorted(missing))
         g = unary_union([v[1] for v in found.values()])
-        region.names = {k: v[0] for k, v in found.items()}
+        REGION.names = {k: v[0] for k, v in found.items()}
     if buffer_m:
         lat = (g.bounds[1] + g.bounds[3]) / 2
         g = g.buffer(buffer_m / (111320 * math.cos(math.radians(lat))), 4)
@@ -378,7 +388,7 @@ def main(argv):
         g = region(pbf, rel, box, buf)
         inside, cross = predicates(g)
         print('region bounds %.4f %.4f %.4f %.4f' % g.bounds)
-        for k, v in sorted(getattr(region, 'names', {}).items()): print('  relation %d %s' % (k, v))
+        for k, v in sorted(REGION.names.items()): print('  relation %d %s' % (k, v))
     else:
         inside, cross = (lambda p: True), None
     ways, why = select(pbf, inside, cross, public='--public' in argv, g=g)

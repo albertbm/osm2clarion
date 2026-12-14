@@ -90,7 +90,7 @@ def word_starts(s):
     return out
 
 
-def word_keys(name, kw, fold=None):
+def word_keys(name: str, kw, fold=None):
     """One key per word start, the whole remainder from it, and whether it is a later word."""
     s = ' '.join(addre_io.fold_key(''.join(PUNCT.get(c, c) for c in name),
                                    dict(addre_io.POINT_KEY_FOLD, **(fold or {}))).upper().split())
@@ -203,6 +203,7 @@ def load_municipalities(pbf):
     osm_roads.region reads a given relation list, but every one in the extract rather than
     a fixed set. Needs osmium and shapely; an OSM extract, never a factory tile."""
     import osmium
+    import osmium.geom
     import shapely
     import shapely.wkb
     fab = osmium.geom.WKBFactory()

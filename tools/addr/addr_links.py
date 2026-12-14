@@ -16,6 +16,7 @@ import heapq
 import math
 import os
 import sys
+from typing import Any
 
 import numpy as np
 
@@ -201,6 +202,12 @@ def project(p, run):
     return best
 
 
+def project_run(p, run):
+    got = project(p, run)
+    assert got is not None, 'a link run of one point'
+    return got
+
+
 def match_near(cands, addresses, reach):
     """What project() picks over every candidate for each address, as numpy does it, keeping
     only addresses within `reach` metres. ([(c, side, along, dist, a)], [unmatched address])."""
@@ -357,7 +364,8 @@ class Street:
         nearest ends, with None for its link."""
         first = lambda end: (ca, bool(end), sa, ca['length'] if end else 0.0)
         last = lambda end: (cb, not end, cb['length'] if end else 0.0, sb)
-        heap = [(ca['length'] - sa if end else sa, end, node, None) for end, node in enumerate(ca['ends'])]
+        heap: list[tuple[float, int, Any, tuple[Any, Any, bool] | None]] = [
+            (ca['length'] - sa if end else sa, end, node, None) for end, node in enumerate(ca['ends'])]
         heapq.heapify(heap)
         done, n = {}, 2
         while heap and not all(node in done for node in cb['ends']):
@@ -494,7 +502,7 @@ def house_rows(links, e, reach=None):
         matched = []
         for a in e['addresses']:
             p = (a['lon'], a['lat'])
-            choices = [(project(p, c[3]), c) for c in cands]
+            choices = [(project_run(p, c[3]), c) for c in cands]
             (dist, along, side), c = min(choices, key=lambda x: x[0][0])
             matched.append((c, side, along, dist, a))
     else:
@@ -508,6 +516,7 @@ def house_rows(links, e, reach=None):
     street = Street(links, cands)
     piece = lambda m: street.apart.get(id(links.whole(m[0])), id(links.whole(m[0])))
     nearest = {}
+    of: dict[Any, Any] = {}
     for step in (0, 1):
         if step:
             nums = collections.defaultdict(set)
@@ -585,6 +594,7 @@ def chain_refs(chain, turn=1):
     on the line, 0x00 an interior vertex."""
     parts = [(it, fwd == (turn > 0)) for it, fwd in chain['parts'][::turn]]
     refs = []
+    r0 = c0 = r1 = c1 = 0
     for n, ((R, S, L, run), rises) in enumerate(parts):
         first, last = (run[0], run[-1])[::1 if rises else -1]
         tag = 2 if rises else 4
@@ -645,7 +655,26 @@ def link_refs(links, e, how, d, c):
                 other_parcel=tuple(home) != tuple(R['code']))
 
 
-def named_roads(links, text):
+def link_midpoint(chain):
+    """Halfway along the whole link in metres, including every parcel piece."""
+    remaining = sum(chain['size'].values()) / 2
+    for it, forwards in chain['parts']:
+        if remaining > chain['size'][id(it)]:
+            remaining -= chain['size'][id(it)]
+            continue
+        run = it[3] if forwards else it[3][::-1]
+        points = [(p['lon'], p['lat']) for p in run]
+        for a, b in zip(points, points[1:]):
+            length = metres(a, b)
+            if length and remaining <= length:
+                t = remaining / length
+                return a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
+            remaining -= length
+        return points[-1]
+    raise ValueError('link has no pieces')
+
+
+def named_roads(links, text, midpoint=False):
     """[(name, lon, lat, link)] for every whole link of a road labelled with a name that no
     record was written for: the name as `text` spells it, and a point in the middle."""
     out, seen = [], set()
@@ -659,10 +688,11 @@ def named_roads(links, text):
         seen.add(id(ch))
         run = ch['parts'][0][0][3]
         mid = run[len(run) // 2]
+        lon, lat = link_midpoint(ch) if midpoint else (mid['lon'], mid['lat'])
         name, raw = shape_index.label_name(S['label']).strip(), (S.get('name') or '').strip()
         if ':' in raw and shape_index.label_text(raw).upper() == name.upper():
             name = raw      # the label has an apostrophe for the colon
-        out.append((text(name), mid['lon'], mid['lat'], it))
+        out.append((text(name), lon, lat, it))
     return out
 
 
@@ -672,7 +702,7 @@ def nearest(lons, lats, to_lons, to_lats):
     def xy(lon, lat):
         lon, lat = np.asarray(lon, float), np.asarray(lat, float)
         return shapely.points(lon * np.cos(np.radians(lat)), lat)
-    return shapely.STRtree(xy(to_lons, to_lats)).nearest(xy(lons, lats))
+    return np.asarray(shapely.STRtree(np.asarray(xy(to_lons, to_lats))).nearest(xy(lons, lats)))
 
 
 MAX_PIECES = 63       # a record's byte of reference words holds 126 groups, the factory's longest
@@ -687,7 +717,7 @@ def bare_entry(links, name, town, roads):
         return None
     mid = (sum(r[0] for r in roads) / len(roads), sum(r[1] for r in roads) / len(roads))
     lon, lat, it = min(roads, key=lambda r: (metres(mid, r[:2]), r[:2]))
-    e = dict(street=name, name=name, town=town, posts=[], n=0, nums=[], addresses=[], lat=lat, lon=lon,
+    e: dict[str, Any] = dict(street=name, name=name, town=town, posts=[], n=0, nums=[], addresses=[], lat=lat, lon=lon,
              low=(it[3][0]['lon'], it[3][0]['lat']))
     e['link'] = link_refs(links, e, 'name', 0.0, it)
     return e

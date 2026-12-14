@@ -7,6 +7,11 @@ measured off factory tiles, and diff a card against the previous one field by fi
                   [--factory TILE ... [--factory-lev LEV3456R.DAT]] [--json]
     card_check.py --tiles TILE ... [--lev LEV3456R.DAT] [--roads roads.json]
                   [--factory TILE ... [--factory-lev LEV3456R.DAT]] [--json]
+    card_check.py --card A.img --base BASE.img --cells C,C...
+
+With --base (an area-mode card and the card it was made from) only two rules run: the
+coarse graph's child-grid selectors equal the base card's for the parcels both have, and
+nothing outside the cells differs from the base, tile by tile and parcel by parcel.
 
 With --card, MAPAL001/*.DAT and LEV3456R.DAT are read straight off the FAT image (no
 mount, no full-image load). With --tiles, the files are given directly - useful for a
@@ -33,6 +38,7 @@ import math
 import os
 import struct
 import sys
+from typing import Any, TypedDict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_bg
@@ -153,12 +159,12 @@ def load_lev(path):
                     for col in range(len(rr) // 2):
                         ra, rb = rr[2 * col], rr[2 * col + 1]
                         if ra and rb:
-                            recs[row, col] = (clarion_rd.parse_record(ra['plain']),
-                                              clarion_rd.parse_part_b(rb['plain']))
+                            recs[row, col] = (clarion_rd.parse_record(lev_file.plain_of(ra)),
+                                              clarion_rd.parse_part_b(lev_file.plain_of(rb)))
                     continue
                 for col, rec in enumerate(rr):
                     if rec:
-                        a, b = rec['raw']
+                        a, b = lev_file.raw_of(rec)
                         recs[row, col] = (clarion_rd.parse_record(a), clarion_rd.parse_part_b(b))
         out[layer['level']] = recs
         if layer['level'] == 4 and layer['dirs']:
@@ -179,7 +185,7 @@ def load_lev_shapes(path):
     data = path if isinstance(path, (bytes, bytearray)) else open(path, 'rb').read()
     out = {}
     lev = lev_file.read(data, decode=True)
-    for layer in lev['sections'][0]['levels']:
+    for layer in lev_file.section(lev, 0)['levels']:
         level = layer['level']
         if level not in (3, 4, 5):
             continue
@@ -189,8 +195,10 @@ def load_lev_shapes(path):
         for d in layer['dirs']:
             per = d['pairs'] // d['cols']
             x0 = (d['x'] + (lev['fmt'].x_base if level == 3 else 1024)) & 0xffff   # levels 4 and 5 store x less 1024
-            for row, rr in enumerate(d['rows'] or []):
-                for col in range(d['cols'] if rr else 0):
+            for row, rr in enumerate(d['rows']):
+                if not rr:
+                    continue
+                for col in range(d['cols']):
                     r = rr[col * per]
                     if r is None or 'plain' not in r or len(r['plain']) < 44:
                         continue
@@ -263,7 +271,7 @@ def graph_len(word, units=rd_encode.LENGTH_UNITS):
 
 
 def cross(L1, pc, e):
-    d = SIDE.get(e['cls'] & 0xe000)
+    d = SIDE[e['cls'] & 0xe000]
     npc = (pc[0] + d[0], pc[1] + d[1])
     k = e['other'] & 0x3fff
     if npc not in L1 or k >= len(L1[npc]['nodes']):
@@ -570,6 +578,103 @@ def L2nodes(L2):
     return {pc: a for pc, (a, b) in L2.items()}
 
 
+LINE_SIDE = {0xe: ('x', 0), 0xa: ('x', 0x7ff), 0xc: ('y', 0), 0x8: ('y', 0x7ff)}
+
+
+def line_node_failures(recs):
+    """Nodes of {parcel: parsed record} that break the factory's parcel-line rule: a node on a line
+    is exactly [in-parcel entry, edge entry] with the edge side matching the coordinate, and a
+    node with an edge entry is on a line. [(parcel, node index, x, y)]."""
+    bad = []
+    for pc, a in recs.items():
+        for i, n in enumerate(a['nodes']):
+            x, y = n['x'] & 0x7ff, n['y'] & 0x7ff
+            on = x in (0, 0x7ff) or y in (0, 0x7ff)
+            edges = [j for j, e in enumerate(n['entries']) if e['cls'] & 0x8000]
+            if on:
+                ok = len(n['entries']) == 2 and edges == [1]
+                if ok:
+                    axis, v = LINE_SIDE.get(n['entries'][1]['cls'] >> 12, ('?', -1))
+                    ok = (x if axis == 'x' else y) == v
+            else:
+                ok = not edges
+            if not ok:
+                bad.append((pc, i, x, y))
+    return bad
+
+
+def check_line_nodes(L1, L2, lev4, lev5, base=None):
+    """The parcel-line rule at levels 1, 2, 4 and 5 (Navi.exe 0x33b814 takes a node with under three
+    entries on a line for a parcel-line node, so an ordinary one there sends a search into the west
+    parcel). The failures may not outnumber the base card's, {level: count}; none on a generated card."""
+    st = collections.Counter()
+    notes = []
+    for level, recs in ((1, L1), (2, L2nodes(L2)), (4, {pc: a for pc, (a, b) in lev4.items()}),
+                        (5, {pc: a for pc, (a, b) in lev5.items()})):
+        bad = line_node_failures(recs)
+        st['L%d nodes' % level] = sum(len(a['nodes']) for a in recs.values())
+        st['L%d failing' % level] = len(bad)
+        allowed = (base or {}).get(level, 0)
+        if len(bad) > allowed:
+            notes.append('L%d: %d nodes break the parcel-line rule, the base has %d; first %s' % (level, len(bad), allowed, bad[:3]))
+    return result('line_nodes', not notes, st, notes)
+
+
+def check_hierarchy_blocks(lev4, lev5):
+    """A level-4 node carries a hierarchy flag (0x2000) exactly when a level-5 block names it as its
+    child, as in the factory (0 of 82,982 flagged without one). Of two nodes either side of a line
+    inside one level-5 parcel only one has the block."""
+    st = collections.Counter()
+    notes = []
+    blocks = {(child_parcel(5, par, x['parcel'], (0, 0)), x['child']) for par, (a, b) in lev5.items() for x in b['nodes']}
+    for pc, (a, b) in sorted(lev4.items()):
+        for i, n in enumerate(a['nodes']):
+            flag = bool(n['nflags'] & 0xe000)
+            st['flagged'] += flag
+            if flag != ((pc, i) in blocks):
+                st['flag without a block' if flag else 'block without a flag'] += 1
+                if len(notes) < 5:
+                    notes.append('L4 %s node %d: flag %#x, %s' % (pc, i, n['nflags'] & 0xe000, 'no block' if flag else 'a block'))
+    return result('hierarchy_blocks', not (st['flag without a block'] or st['block without a flag']), st, notes)
+
+
+def lev_seam_failures(level, recs):
+    """Edge entries of {parcel: parsed part A} that lead nowhere: no parcel there, a far index past
+    its nodes, or a far node with no edge entry back on the opposite side. An entry whose far
+    index is 0x3fff says the parcel is not there, as the factory writes it. [(parcel, node, why)]"""
+    bad = []
+    for pc, a in recs.items():
+        for i, n in enumerate(a['nodes']):
+            for e in n['entries']:
+                if not e['cls'] & 0x8000 or e['other'] & 0x3fff == 0x3fff:
+                    continue
+                side = e['cls'] & 0xe000
+                far = recs.get((pc[0] + SIDE[side][0], pc[1] + SIDE[side][1]))
+                j = e['other'] & 0x3fff
+                if far is None:
+                    bad.append((pc, i, 'no parcel'))
+                elif j >= len(far['nodes']):
+                    bad.append((pc, i, 'index past the far nodes'))
+                elif not any(z['cls'] & 0xe000 == OPPOSITE[side] and z['cls'] & 0x8000 and z['other'] & 0x3fff == i
+                             for z in far['nodes'][j]['entries']):
+                    bad.append((pc, i, 'no entry back'))
+    return bad
+
+
+def check_lev_seams(lev_card, lev_base=None):
+    """No level-4 or level-5 edge entry of the card leads into a parcel, node or entry that is not
+    there: the factory parcels beside a rebuilt area held indexes of the nodes it replaced."""
+    st = collections.Counter()
+    notes = []
+    for level in (4, 5):
+        bad = lev_seam_failures(level, {pc: a for pc, (a, b) in lev_card.get(level, {}).items()})
+        allowed = len(lev_seam_failures(level, {pc: a for pc, (a, b) in lev_base.get(level, {}).items()})) if lev_base else 0
+        st['L%d failing' % level] = len(bad)
+        if len(bad) > allowed:
+            notes.append('L%d: %d edge entries lead nowhere, the base has %d; first %s' % (level, len(bad), allowed, bad[:3]))
+    return result('lev_seams', not notes, st, notes)
+
+
 def check_no_junction_on_parcel_line(L1, L2):
     """No junction (a node with more than one real link) sits on a parcel boundary - it
     would need an edge entry there and the factory never gives a border node more than
@@ -689,18 +794,27 @@ def check_l2_nflags(L2, fmt=None):
     return result('l2_nflags', ok, st)
 
 
+RING_CLASSES = {6, 7, 9}  # a ring's class is its level's: 6 on level 4, 7 on level 2 only, 9 on level 1 only
+RING_ODD = 0.005          # factory worst: 117 of 85,782 ring links on QY7 B48R060R are class 2 or 12
+
+
 def check_roundabouts(L1, L2, SH1, fmt=None):
     """Roundabout ring entries carry w4 & 0x7000 == 0x7000 at L1 and L2, and a section-1
     ring string's header word 3 (fa_encode.shape_words: cls, ring-flag, name, ...) is
     0x7004 on QY8 and 0x7000 on QY7. Not a clean 100%% invariant even on factory - Koln and a UK tile disagree
     on it - so this reports counts and passes if the two sides are at least mutually
-    consistent where both are present."""
+    consistent where both are present. A ring link is class 6, 7 or 9, never its road's
+    class: 0 of 4,485 on QY7 B58R050R and 0 of 148,880 on QY8 B40R060R are class 3, 4, 5 or 8."""
     st = collections.Counter()
     ring_nodes = {1: set(), 2: set()}
     for level, recs in ((1, L1), (2, L2nodes(L2))):
         for pc, a in recs.items():
             for n in a['nodes']:
                 ring = any(e['w4'] & 0x7000 == 0x7000 for e in n['entries'] if not e['cls'] & 0x8000)
+                for e in n['entries']:
+                    if not e['cls'] & 0x8000 and e['w4'] & 0x7000 == 0x7000:
+                        st['%d:ring link ends' % level] += 1
+                        st['%d:ring link ends of a road class' % level] += e['cls'] & 0xf not in RING_CLASSES
                 st['%d:nodes' % level] += 1
                 st['%d:ring nodes (w4 mask)' % level] += ring
                 if ring:
@@ -728,7 +842,9 @@ def check_roundabouts(L1, L2, SH1, fmt=None):
     total_rings = st['1:section-1 ring strings (code 7 in word 3)']
     consistent = st['1:ring strings with ring-flagged entries at both ends']
     ok = total_rings == 0 or consistent == total_rings
-    return result('roundabouts', ok, st)
+    odd = sum(st['%d:ring link ends of a road class' % lv] for lv in (1, 2))
+    ok = ok and odd <= RING_ODD * sum(st['%d:ring link ends' % lv] for lv in (1, 2))
+    return result('roundabouts', ok, st, ['ring link ends of a class other than 6, 7 and 9: %d (want %.1f%% or less)' % (odd, 100 * RING_ODD)])
 
 
 def check_shape_link_codes(L1, L2, SH1, SH2):
@@ -895,7 +1011,7 @@ def check_length_time_units(L1, L2):
     st = collections.Counter()
     n = len(ratios)
     med = sorted(ratios)[n // 2] if n else None
-    ok = n == 0 or 0.85 <= med <= 1.2
+    ok = med is None or 0.85 <= med <= 1.2
     st['l2_vs_l1_links_compared'] = n
     if med is not None:
         st['median_ratio_x1000'] = round(med * 1000)
@@ -1039,7 +1155,9 @@ def check_l2_nodes_on_l1(L1, L2, tol=8):
         blocks = {x['upper'] & 0x3fff: x for x in b['nodes']}
         for k, n in enumerate(a['nodes']):
             x = blocks.get(k)
-            pc1 = l1_parcel(pc2, x['parcel']) if x else None
+            if x is None:
+                continue
+            pc1 = l1_parcel(pc2, x['parcel'])
             if pc1 not in L1 or x['child'] >= len(L1[pc1]['nodes']):
                 continue
             m = L1[pc1]['nodes'][x['child']]
@@ -1204,7 +1322,7 @@ def check_coarse_shapes(lev4, lev5, coarse, fmt=None):
                     if 'S' in g and way != {g['S'][2]}:
                         st['L%d one-way bits not the link\'s' % lv] += 1
                     if lv == 4:
-                        has5 = g.get('S', g.get('E'))[1] > 0
+                        has5 = (g['S'] if 'S' in g else g['E'])[1] > 0
                         st['L4 links level 5 has'] += has5
                         if has5 and above is None:
                             st['L4 shapes not naming their level-5 link'] += 1
@@ -1323,6 +1441,14 @@ def far_edge(v):
     return v + (v == 2047)
 
 
+class RoadLevel(TypedDict):
+    scale: tuple[float, float] | None
+    roads: list[Road]
+    parcels: set[tuple[int, int]]
+    base: tuple[int, int]
+    long: int
+
+
 def load_drawn_roads(tile_paths, lev_path, osm=None):
     """{level: dict(scale, roads, parcels, base, long)} of the road shapes drawn at levels 1, 2, 4 and 5.
 
@@ -1331,10 +1457,10 @@ def load_drawn_roads(tile_paths, lev_path, osm=None):
     links. A link of more than LINK_POINTS points is counted in long, not drawn, since the unit
     left all four such links on our Iceland card undrawn. osm is a roads.json to hold level 1
     against."""
-    out = {'osm': load_osm_roads(osm, tiles_format(tile_paths))} if osm else {}
+    out: dict[int | str, Any] = {'osm': load_osm_roads(osm, tiles_format(tile_paths))} if osm else {}
     for level in (1, 2):
         per_lon, per_lat = clarion_bg.PARCELS_PER_DEG[level]
-        D = out[level] = dict(scale=(1 / (2048 * per_lon), 1 / (2048 * per_lat)), roads=[], parcels=set(), base=(0, 0), long=0)
+        D = out[level] = RoadLevel(scale=(1 / (2048 * per_lon), 1 / (2048 * per_lat)), roads=[], parcels=set(), base=(0, 0), long=0)
         for path in tile_paths:
             with TileScan(path) as t:
                 cols = collections.defaultdict(dict)
@@ -1364,16 +1490,18 @@ def load_drawn_roads(tile_paths, lev_path, osm=None):
         return out
     data = lev_path if isinstance(lev_path, (bytes, bytearray)) else open(lev_path, 'rb').read()
     lev = lev_file.read(data, decode=True)
-    for layer in lev['sections'][0]['levels']:
+    for layer in lev_file.section(lev, 0)['levels']:
         if layer['level'] not in (4, 5):
             continue
-        D = out[layer['level']] = dict(scale=None, roads=[], parcels=set(), base=(0, 0), long=0)
+        D = out[layer['level']] = RoadLevel(scale=None, roads=[], parcels=set(), base=(0, 0), long=0)
         for d in layer['dirs']:
             per = d['pairs'] // d['cols']
             lon0, lat0, pw, ph = clarion_bg.parcel_geo(layer['level'], d['y'], (d['x'] + 1024) & 0xffff, 0, 0)
             D['scale'], D['base'] = (pw / 2048, ph / 2048), (round(lat0 / ph), round((lon0 + 924) / pw))
-            for row, rr in enumerate(d['rows'] or []):
-                for col in range(d['cols'] if rr else 0):
+            for row, rr in enumerate(d['rows']):
+                if not rr:
+                    continue
+                for col in range(d['cols']):
                     r, bg = rr[col * per], rr[col * per + per - 1]
                     if r is None or 'plain' not in r or len(r['plain']) < 44:
                         continue
@@ -1564,6 +1692,135 @@ def check_road_continuity(drawn, L1, L2, lev4, lev5):
     return result('road_continuity', ok, st, notes)
 
 
+# Rules against the card an area-mode build started from, which the builder's own formulas
+# do not touch.
+
+def rec_bytes(r):
+    return None if r is None else r.get('plain') or b''.join(r['raw'])
+
+
+def check_marker_vs_base(lev_card, lev_base):
+    """Every level-4 and level-5 part B of the card carries the selector the base card has
+    for the same parcel. A parcel the base lacks is not held against anything."""
+    st = collections.Counter()
+    notes = []
+    if lev_card.get('origin') != lev_base.get('origin'):
+        notes.append('the card grid starts at %s, the base at %s' % (lev_card.get('origin'), lev_base.get('origin')))
+    for level in (4, 5):
+        for pc, (a, b) in sorted(lev_card.get(level, {}).items()):
+            other = lev_base.get(level, {}).get(pc)
+            if other is None:
+                st['L%d without a base record' % level] += 1
+                continue
+            st['L%d compared' % level] += 1
+            if b['marker'] != other[1]['marker']:
+                st['L%d differing' % level] += 1
+                if len(notes) < 10:
+                    notes.append('L%d parcel %s: selector %#06x, the base has %#06x' % (level, pc, b['marker'], other[1]['marker']))
+    if not st['L4 compared'] and not st['L5 compared']:
+        notes.append('no parcel is on both cards, nothing is held against the base')
+    return result('marker_vs_base', not notes, st, notes)
+
+
+def seam_only(x, y, part=None):
+    """Whether record x differs from base record y only where edge entries were given the far
+    index 0x3fff (lev_graph.seal_seams), in part A and in the part B triples. part is 0 or 1 for
+    one half of a two-part record, None for a record that holds both."""
+    if x is None or y is None:
+        return False
+    def halves(r):
+        if 'raw' in r:
+            return list(r['raw'])
+        return [r['plain']]
+    xs, ys = halves(x), halves(y)
+    if len(xs) != len(ys):
+        return False
+    for h, (bx, by) in enumerate(zip(xs, ys)):
+        b_side = (h == 1) if part is None else part == 1
+        if bx == by:
+            continue
+        try:
+            if b_side:
+                px, py = clarion_rd.parse_part_b(bx), clarion_rd.parse_part_b(by)
+                if [(n['flags'], n['upper'], n['parcel'], n['child']) for n in px['nodes']] != [(n['flags'], n['upper'], n['parcel'], n['child']) for n in py['nodes']]:
+                    return False
+                pairs = [(ex, ey) for nx, ny in zip(px['nodes'], py['nodes']) for ex, ey in zip(nx['entries'], ny['entries'])]
+                if sum(len(n['entries']) for n in px['nodes']) != len(pairs) or sum(len(n['entries']) for n in py['nodes']) != len(pairs):
+                    return False
+                if any(ex != ey and not (ex[0] == 0x3fff and ex[1:] == ey[1:]) for ex, ey in pairs):
+                    return False
+                if px['tail'] != py['tail'] or px['marker'] != py['marker']:
+                    return False
+            else:
+                px, py = clarion_rd.parse_record(bx), clarion_rd.parse_record(by)
+                if len(px['nodes']) != len(py['nodes']):
+                    return False
+                for nx, ny in zip(px['nodes'], py['nodes']):
+                    if {k: v for k, v in nx.items() if k != 'entries'} != {k: v for k, v in ny.items() if k != 'entries'} or len(nx['entries']) != len(ny['entries']):
+                        return False
+                    for ex, ey in zip(nx['entries'], ny['entries']):
+                        if ex != ey and not (ey['cls'] & 0x8000 and ex['other'] & 0x3fff == 0x3fff and ex['other'] | 0x3fff == ey['other'] | 0x3fff
+                                             and {k: v for k, v in ex.items() if k != 'other'} == {k: v for k, v in ey.items() if k != 'other'}):
+                            return False
+        except Exception:
+            return False
+    return True
+
+
+def lev_outside_cells(card, base, squares):
+    """Slots of LEV3456R.DAT outside the cells that differ between two read files: [(section, level, row, slot)]."""
+    import road_strip
+    diff = []
+    for sa, sb in zip(card['sections'], base['sections']):
+        for la, lb in zip(sa['levels'], sb['levels']):
+            if len(la['dirs']) != len(lb['dirs']):
+                diff.append((sa['id'], la['level'], 'dirs', len(la['dirs'])))
+                continue
+            for da, db in zip(la['dirs'], lb['dirs']):
+                two = da['pairs'] == 2 * da['cols']
+                for i, (ra, rb) in enumerate(zip(da['rows'], db['rows'])):
+                    ra, rb = ra or [None] * da['pairs'], rb or [None] * da['pairs']
+                    for k, (x, y) in enumerate(zip(ra, rb)):
+                        if road_strip.parcel_in_cells(la['level'], da, i, k // 2 if two else k, squares, card['fmt'].x_base):
+                            continue
+                        if rec_bytes(x) != rec_bytes(y) and not (sa['id'] == 2 and la['level'] in (4, 5) and seam_only(x, y, k % 2 if two else None)):
+                            diff.append((sa['id'], la['level'], i, k))
+    return diff
+
+
+def check_area_untouched(card_img, base_img, cells):
+    """In area mode only the cells' tiles, and the coarse parcels over them, may differ from the base card."""
+    import fatread
+    import road_strip
+
+    def take(img):
+        fs = fatread.Fat32(img)
+        out = {path.upper(): (size, fs.md5(clus, size)) for path, size, clus, mt in fs.walk()
+               if size is not None and path.upper().startswith('/MAPAL001/') and path.upper().endswith('.DAT')}
+        lev = fs.read(next(p for p in out if p.endswith('/LEV3456R.DAT')))
+        fs.close()
+        return out, lev
+    (a, lev_a), (b, lev_b) = take(card_img), take(base_img)
+    ours = {'/MAPAL001/%s.DAT' % c.upper() for c in cells}
+    st = collections.Counter(tiles=len(b))
+    notes = []
+    for path in sorted(set(b) - {'/MAPAL001/LEV3456R.DAT'}):
+        if path in ours:
+            st['rebuilt'] += 1
+        elif path not in a:
+            notes.append('%s: gone from the card' % path)
+        elif a[path] != b[path]:
+            st['tiles outside the cells that differ'] += 1
+            notes.append('%s: differs from the base card' % path)
+    notes += ['%s: not on the base card' % p for p in sorted(set(a) - set(b))]
+    la, lb = lev_file.read(lev_a), lev_file.read(lev_b)
+    bad = lev_outside_cells(la, lb, road_strip.cell_squares(cells))
+    st['LEV3456R slots outside the cells that differ'] = len(bad)
+    st['LEV3456R bytes'], st['base LEV3456R bytes'] = len(lev_a), len(lev_b)
+    notes += ['LEV3456R section %d level %d row %s slot %s differs from the base card' % d for d in bad[:10]]
+    return result('area_untouched', not notes, st, notes)
+
+
 def run_all(L1, L2, SH1, lev4, lev5, origin=None, coarse=None, fmt=None, drawn=None, SH2=None):
     out = []
     out.append(check_expansion(L1, L2))
@@ -1572,6 +1829,8 @@ def run_all(L1, L2, SH1, lev4, lev5, origin=None, coarse=None, fmt=None, drawn=N
     out.append(check_l2_edge_triples(L2))
     out.append(check_l2_block_order(L2))
     out.append(check_no_junction_on_parcel_line(L1, L2))
+    out.append(check_line_nodes(L1, L2, lev4, lev5))
+    out.append(check_hierarchy_blocks(lev4, lev5))
     out.append(check_node_order(lev4, lev5, L1, L2))
     out.append(check_l1_link_direction(L1, L2))
     out.append(check_l2_nflags(L2, fmt))
@@ -1742,10 +2001,31 @@ def main(argv):
     ap.add_argument('--factory', nargs='*', default=[])
     ap.add_argument('--factory-lev')
     ap.add_argument('--json', action='store_true')
+    ap.add_argument('--base', help='the card an area-mode build started from: run the rules against it, and no others')
     ap.add_argument('--cells', default='', help='road cells the card must carry, comma-separated')
     args = ap.parse_args(argv)
 
     report = {}
+    tiles = {}
+
+    if args.base:
+        if not args.card:
+            ap.error('--base needs --card')
+        cells = [c for c in args.cells.split(',') if c]
+        cards = {}
+        for tag, img in (('card', args.card), ('base', args.base)):
+            import fatread
+            fs = fatread.Fat32(img)
+            cards[tag] = load_lev(fs.read(next(p for p, size, clus, mt in fs.walk()
+                                               if size is not None and p.upper().endswith('/LEV3456R.DAT'))))
+            fs.close()
+        base_bad = {lv: len(line_node_failures({k: v[0] for k, v in cards['base'].get(lv, {}).items()})) for lv in (4, 5)}
+        checks = [check_marker_vs_base(cards['card'], cards['base']), check_area_untouched(args.card, args.base, cells),
+                  check_line_nodes({}, {}, cards['card'].get(4, {}), cards['card'].get(5, {}), base_bad),
+                  check_hierarchy_blocks(cards['card'].get(4, {}), cards['card'].get(5, {})),
+                  check_lev_seams(cards['card'], cards['base'])]
+        print_report(os.path.basename(args.card), checks)
+        return 0 if all(c['passed'] for c in checks) else 1
 
     if args.card:
         files = extract_card(args.card)

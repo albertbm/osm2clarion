@@ -1067,7 +1067,7 @@ class TestRoadGraph(unittest.TestCase):
         plain, _ = rd_encode.build_record_edges(1, 96, 898, 7, 9, self.NODES, self.LINKS, {2: (0xc000, 17)},
                                                 country=352, dirs=[1, -1, 0])
         self.assertEqual(rd_check.check(plain, 1, 352), ([], []))
-        self.assertEqual(rd_check.check.oneway, 2)
+        self.assertEqual(rd_check.check_counts.oneway, 2)
         ow, bad = rd_check.oneway_links(clarion_rd.parse_record(plain))
         self.assertEqual((sorted((i, j) for i, j, _ in ow), bad), ([(0, 2), (3, 2)], []))
         self.assertEqual(rd_encode.oneway_bits(-1), (0x8000, 0x4000))
@@ -1076,7 +1076,7 @@ class TestRoadGraph(unittest.TestCase):
         plain, _ = rd_encode.build_record_edges(1, 96, 898, 7, 9, self.NODES, self.LINKS, {},
                                                 country=352, dirs=[1, -1, 0])
         self.assertEqual(rd_check.check(plain, 1, 352), ([], []))
-        self.assertEqual((rd_check.check.oneway, rd_check.check.no_entry, rd_check.check.beside, rd_check.check.barred),
+        self.assertEqual((rd_check.check_counts.oneway, rd_check.check_counts.no_entry, rd_check.check_counts.beside, rd_check.check_counts.barred),
                          (2, 2, 3, 3))
         rec = clarion_rd.parse_record(plain)
         for nd in rec['nodes']:
@@ -1088,15 +1088,15 @@ class TestRoadGraph(unittest.TestCase):
         plain, _ = rd_encode.build_record_edges(1, 96, 898, 7, 9, self.NODES, self.LINKS, {},
                                                 country=352, dirs=[1, -1, 0], oneway_regs=False)
         rd_check.check(plain, 1, 352)
-        self.assertEqual((rd_check.check.oneway, rd_check.check.no_entry, rd_check.check.beside, rd_check.check.barred),
+        self.assertEqual((rd_check.check_counts.oneway, rd_check.check_counts.no_entry, rd_check.check_counts.beside, rd_check.check_counts.barred),
                          (2, 0, 3, 0))
 
     def test_oneway_regulations_with_turns(self):
         self.assertEqual(rd_encode.regulation_order([0x00ff, 0x20ff, 0x10ff], 1), [0x20ff, 0x00ff, 0x10ff])
         plain, _ = rd_encode.build_record_edges(1, 96, 898, 7, 9, self.NODES, self.LINKS, {},
                                                 country=352, dirs=[1, 0, 0], regs=[(0, 2, 0), (0, 2, 0), (1, 1, 0)])
-        self.assertEqual(rd_encode.build_record_edges.regs_written, 1)
-        self.assertEqual((rd_encode.build_record_edges.regs_covered, rd_encode.build_record_edges.regs_dropped), (2, 0),
+        self.assertEqual(rd_encode.edge_regs.written, 1)
+        self.assertEqual((rd_encode.edge_regs.covered, rd_encode.edge_regs.dropped), (2, 0),
                          'every restriction not written is counted')
         self.assertEqual(rd_check.check(plain, 1, 352), ([], []))
         rec = clarion_rd.parse_record(plain)
@@ -1523,7 +1523,7 @@ class TestRoadShapes(unittest.TestCase):
         plain, _ = fa_encode.build_record(1, 96, 898, 7, 9, self.NODES, chains,
                                           hws=['motorway', 'residential'], country=352)
         w, unit = self.unit_words(plain)
-        ix = fa_encode.build_record.last_index
+        ix = fa_encode.LAST.index
         a_slot, a_x, _ = self.key_slot_abs(0, ix, chains, self.NODES)[-1]    # chain 0's tail: node 1
         b_slot, b_x, _ = self.key_slot_abs(1, ix, chains, self.NODES)[0]     # chain 1's start: node 1
         a0_slot, _, _ = self.key_slot_abs(0, ix, chains, self.NODES)[0]      # chain 0's start: node 0, solo
@@ -1547,7 +1547,7 @@ class TestRoadShapes(unittest.TestCase):
         plain, _ = fa_encode.build_record(1, 96, 898, 7, 9, nodes, chains,
                                           hws=['service', 'trunk', 'motorway'], country=352)
         w, unit = self.unit_words(plain)
-        ix = fa_encode.build_record.last_index
+        ix = fa_encode.LAST.index
         a_slot, a_x, _ = self.key_slot_abs(0, ix, chains, nodes)[-1]   # a's tail: node 3
         b_slot, b_x, _ = self.key_slot_abs(1, ix, chains, nodes)[0]    # b's start: node 3
         c_slot, c_x, _ = self.key_slot_abs(2, ix, chains, nodes)[0]    # c's start: node 3
@@ -1661,7 +1661,7 @@ class TestSpeedLimits(unittest.TestCase):
         st = [[fa_encode.style_word(80), fa_encode.style_word(None)], [fa_encode.style_word(30)]]
         plain, _ = fa_encode.build_record(1, 96, 898, 7, 9, TestShapeIndex.NODES, CH,
                                           hws=['trunk', 'residential'], styles=st, country=352)
-        ix = fa_encode.build_record.last_index
+        ix = fa_encode.LAST.index
         _, _, shapes = fa_encode.parse_record(plain)
         for S in ix['shapes']:
             got = next(s for s in shapes if s['at'] == S['at'])
@@ -1844,14 +1844,14 @@ class TestLinkNumbering(unittest.TestCase):
         self.assertEqual(len(bad), len(P['links']))
         self.assertTrue(all('end flag' in b for b in bad))
         n, bad = rd_check.link_pairing(shapes, g, strict_flag=False)
-        self.assertEqual((bad, rd_check.link_pairing.flag_off), ([], len(P['links'])))
+        self.assertEqual((bad, rd_check.pairing_counts.flag_off), ([], len(P['links'])))
         shapes[0]['links'][0] += 100
         n, bad = rd_check.link_pairing(shapes, clarion_rd.parse_record(rec[0]))
         self.assertTrue(any('want 1..' in b for b in bad), bad)
 
     def test_shape_index_names_links_by_class_and_id(self):
         P, rec = self.parcel()
-        R = rd_build.encode_parcels.index[next(iter(rd_build.encode_parcels.index))]
+        R = rd_build.ENC.index[next(iter(rd_build.ENC.index))]
         seen = [(S['cls'], l['id']) for S in R['shapes'] for l in S['links']]
         self.assertEqual(len(seen), len(set(seen)), '(class, id) is unique in the record')
         self.assertTrue(any(l['id'] == 1 for S in R['shapes'] for l in S['links'] if S['cls'] == 8))
@@ -1936,7 +1936,7 @@ class TestBoundaryJunctionIsNotMistakenForACrossing(unittest.TestCase):
         was, rd_build.COUNTRY = rd_build.COUNTRY, 352
         try: recs = rd_build.encode_parcels(parcels, 1)
         finally: rd_build.COUNTRY = was
-        self.assertEqual(rd_build.encode_parcels.no_twin, 0, 'no edge lookup is attempted for it')
+        self.assertEqual(rd_build.ENC.no_twin, 0, 'no edge lookup is attempted for it')
         plain, _, _, _, _ = next(iter(recs.values()))
         rec = clarion_rd.parse_record(plain)
         onb = [(n['x'], n['y']) for n in rec['nodes'] if n['x'] in (0, 2047) or n['y'] in (0, 2047)]
@@ -1974,7 +1974,7 @@ class TestDeadEndOnTheLineIsNotMistakenForACrossing(unittest.TestCase):
         was, rd_build.COUNTRY = rd_build.COUNTRY, 352
         try: recs = rd_build.encode_parcels(parcels, 1)
         finally: rd_build.COUNTRY = was
-        self.assertEqual(rd_build.encode_parcels.no_twin, 0, 'no edge lookup is attempted for it')
+        self.assertEqual(rd_build.ENC.no_twin, 0, 'no edge lookup is attempted for it')
         plain, _, _, _, _ = recs[pc]
         rec = clarion_rd.parse_record(plain)
         onb = [(n['x'], n['y']) for n in rec['nodes'] if n['x'] in (0, 2047) or n['y'] in (0, 2047)]
@@ -2032,7 +2032,7 @@ class TestLevelTwoDirectoryBoundary(unittest.TestCase):
         north_edges = {e['cls'] & 0xe000 for nd in north['nodes'] for e in nd['entries'] if e['cls'] & 0x8000}
         self.assertIn(0x8000, south_edges, 'the south parcel gets a top edge entry into the next directory')
         self.assertIn(0xc000, north_edges, 'the north parcel gets a bottom edge entry back')
-        self.assertEqual(rd_build.encode_parcels.no_twin, 0, 'both sides of the boundary found their twin')
+        self.assertEqual(rd_build.ENC.no_twin, 0, 'both sides of the boundary found their twin')
 
     def test_no_twin_is_counted_when_the_neighbour_parcel_was_never_built(self):
         pc = (32, 904, 31, 4)
@@ -2041,7 +2041,7 @@ class TestLevelTwoDirectoryBoundary(unittest.TestCase):
         was, rd_build.COUNTRY = rd_build.COUNTRY, 352
         try: rd_build.encode_parcels(parcels, level=2)
         finally: rd_build.COUNTRY = was
-        self.assertEqual(rd_build.encode_parcels.no_twin, 1,
+        self.assertEqual(rd_build.ENC.no_twin, 1,
                          'the miss is counted even though the neighbour parcel key does not exist at all')
 
 
@@ -2053,11 +2053,11 @@ class TestMergeNames(unittest.TestCase):
         old_section, _ = fa_encode.names_section(['Gamlavegur'], [[0] * 9])
         plain, _ = background_record(1, 96, 898, 7, 9, sections={'names': old_section})
         new_section, _ = fa_encode.names_section(['Nyjavegur'], [[0] * 9])
-        was = rd_build.merge_names.stale_replaced
+        was = rd_build.STATE.stale_replaced
         out = rd_build.merge_names(plain, new_section)
         r = clarion_bg.parse_record(out)
         self.assertEqual(r['sections']['names'], new_section, 'the old pass is dropped, not merged in')
-        self.assertEqual(rd_build.merge_names.stale_replaced, was + 1, 'the drop is counted for the build log')
+        self.assertEqual(rd_build.STATE.stale_replaced, was + 1, 'the drop is counted for the build log')
 
     def test_sea_lake_and_place_labels_survive(self):
         lake = struct.pack('>HHHHH', 0x8088, 0x2800, 300, 400, 10) + b'LANGAVATN\0'
@@ -2066,7 +2066,7 @@ class TestMergeNames(unittest.TestCase):
         plain, _ = background_record(1, 96, 898, 7, 9, sections={'names': bg_names})
         for items in ([[0] * 9], None):                  # with a sub-table and without
             roads, offs = fa_encode.names_section(['Nyjavegur', 'Gata'], items)
-            was = rd_build.merge_names.stale_replaced
+            was = rd_build.STATE.stale_replaced
             once = rd_build.merge_names(plain, roads)
             sec = clarion_bg.parse_record(once)['sections']['names']
             sub_off = struct.unpack_from('>H', sec, 8)[0]
@@ -2077,17 +2077,17 @@ class TestMergeNames(unittest.TestCase):
             self.assertEqual(struct.unpack_from('>H', sec, 2)[0], 4)
             if items:
                 self.assertEqual(sec[end:], roads[4 * struct.unpack_from('>H', roads, 8)[0]:], 'the sub-table follows whole')
-            self.assertEqual(rd_build.merge_names.stale_replaced, was, 'nothing stale on a fresh tile')
+            self.assertEqual(rd_build.STATE.stale_replaced, was, 'nothing stale on a fresh tile')
             again = rd_build.merge_names(once, roads)
             self.assertEqual(again, once, 'a second pass gives the same record')
-            self.assertEqual(rd_build.merge_names.stale_replaced, was + 2, 'only the old road labels count as stale')
+            self.assertEqual(rd_build.STATE.stale_replaced, was + 2, 'only the old road labels count as stale')
 
     def test_a_fresh_tile_has_nothing_to_replace(self):
         plain, _ = background_record(1, 96, 898, 7, 9)
         new_section, _ = fa_encode.names_section(['Nyjavegur'], [[0] * 9])
-        was = rd_build.merge_names.stale_replaced
+        was = rd_build.STATE.stale_replaced
         rd_build.merge_names(plain, new_section)
-        self.assertEqual(rd_build.merge_names.stale_replaced, was)
+        self.assertEqual(rd_build.STATE.stale_replaced, was)
 
 
 class TestShapeIndex(unittest.TestCase):
@@ -2098,7 +2098,7 @@ class TestShapeIndex(unittest.TestCase):
 
     def test_index_matches_parse(self):
         plain, _ = fa_encode.build_record(1, 96, 898, 7, 9, self.NODES, self.CHAINS, hws=['trunk', 'residential'], country=352)
-        ix = fa_encode.build_record.last_index
+        ix = fa_encode.LAST.index
         code, unit, shapes = fa_encode.parse_record(plain)
         self.assertEqual((code, unit), (ix['code'], 22))
         self.assertEqual(len(shapes), 2)
@@ -2109,7 +2109,7 @@ class TestShapeIndex(unittest.TestCase):
 
     def test_offsets_follow_kanren(self):
         plain, _ = fa_encode.build_record(1, 96, 898, 7, 9, self.NODES, self.CHAINS[1:], hws=['residential'], country=352)
-        S = fa_encode.build_record.last_index['shapes'][0]
+        S = fa_encode.LAST.index['shapes'][0]
         k, i = S['points'][0][0] - 22, S['points'][-1][0] - 22
         self.assertEqual(k, S['at'] + 7 - 22)
         self.assertEqual(i - k, 2 * 2 + 1)
@@ -2423,18 +2423,18 @@ class TestAgainstBgEncode(unittest.TestCase):
         self.assertEqual(clarion_bg.build_record(r), plain)
 
     def test_short_rings_are_counted(self):
-        was = bg_encode.ring_shape.dropped
+        was = bg_encode.COUNTS.dropped
         from shapely.geometry import LinearRing
         lon0, lat0, w, h = clarion_bg.parcel_geo(1, 96, 898, 7, 9)
         tiny = LinearRing([(lon0, lat0), (lon0 + w * 1e-9, lat0), (lon0, lat0)])
         self.assertIsNone(bg_encode.ring_shape(tiny, lon0, lat0, w, h, 0))
-        self.assertEqual(bg_encode.ring_shape.dropped, was + 1)
+        self.assertEqual(bg_encode.COUNTS.dropped, was + 1)
 
     def test_oversize_rings_are_counted(self):
         import bg_tiles
 
         from shapely.geometry import Point
-        was = bg_encode.to_parcel.oversize
+        was = bg_encode.COUNTS.oversize
         lon0, lat0, w, h = clarion_bg.parcel_geo(1, 96, 898, 7, 9)
         circle = list(Point(lon0 + w / 2, lat0 + h / 2).buffer(min(w, h) / 2, quad_segs=100).exterior.coords)
         saved, bg_encode.MAX_VERTS = bg_encode.MAX_VERTS, 8
@@ -2442,7 +2442,7 @@ class TestAgainstBgEncode(unittest.TestCase):
             bg_encode.to_parcel(circle, lon0, lat0, w, h, closed=True)
         finally:
             bg_encode.MAX_VERTS = saved
-        self.assertEqual(bg_encode.to_parcel.oversize, was + 1)
+        self.assertEqual(bg_encode.COUNTS.oversize, was + 1)
 
     def test_landuse_min_drop_is_counted(self):
         import json
