@@ -7,15 +7,27 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools'))
 import bg_osm
 
 try:
     from shapely.geometry import box, LineString
-    HAVE = True
 except ImportError:
-    HAVE = False
+    raise unittest.SkipTest('needs shapely')
+HAVE = True
+
+
+def some[T](x: T | None) -> T:
+    """x, which the test expects to be there."""
+    assert x is not None
+    return x
+
+
+def parsed(plain) -> bg_osm.Record:
+    return bg_osm.parse_whole(plain)[0]
 
 W, H = bg_osm.PARCEL[1]
 LON, LAT = 17.0, 51.0
@@ -28,6 +40,123 @@ def sq(x0, y0, x1, y1, typ):
 
 def geo(x0, y0, x1, y1):
     return box(LON + x0 / 2048 * W, LAT + y0 / 2048 * H, LON + x1 / 2048 * W, LAT + y1 / 2048 * H)
+
+
+def areas_of(case, items, inside=None, themes=bg_osm.THEMES):
+    """Areas of [(kind, geometry)] or [(kind, geometry, name)] inside a boundary."""
+    with tempfile.NamedTemporaryFile(suffix='.pickle', delete=False) as f:
+        pickle.dump(dict(inside=(inside or box(16, 50, 18, 52)).wkb,
+                         items=[(it[0], it[1].wkb) + tuple(it[2:]) for it in items]), f)
+    case.addCleanup(os.unlink, f.name)
+    return bg_osm.Areas(f.name, themes)
+
+
+def names_section(entries):
+    """A names section of [(type, flags, x, y, text)], with the offset word where flags ask for it."""
+    body = b''.join(bg_osm.entry_bytes(*e) for e in entries)
+    return struct.pack('>HH', 6, len(entries)) + b'\xff\xff\0\0' * 5 + body + b'\0' * (-len(body) % 4)
+
+
+def record(layers, names=None, row=3, col=4):
+    """A level-1 background record of parcel (row, col) of the directory at mesh 76, 941."""
+    import bg_encode
+    import clarion_bg
+    plain, _ = bg_encode.build_parcel_record(1, 76, 941, row, col, [], [], [], extra_layers=layers)
+    if names:
+        rec = parsed(plain)
+        plain = clarion_bg.build_record(dict(rec, sections=dict(rec['sections'], names=names_section(names))))
+    return plain
+
+
+def tile(records, fmt=None):
+    """A tile whose one level-1 directory holds these background records {(row, col): plain}."""
+    import clarion_format
+    import clarion_profile
+    import clarion_tile
+    import tile_header
+    fmt = fmt or clarion_format.X08_02
+    typ = dict(fmt.levels[1])[1]
+    size = clarion_format.slot_body(1, typ)
+    slots = {}
+    for (row, col), plain in sorted(records.items()):
+        raw = fmt.deflate(plain)
+        slots.setdefault(row, dict(tag=0, recs=[]))['recs'].append(dict(k=2 * col + 1, raw=raw, words=len(plain) // 2))
+    for s in slots.values():
+        body = bytearray(b'\xff' * size)
+        for r in s['recs']:
+            struct.pack_into('>II', body, 8 * r['k'], len(r['raw']) // 2, r['words'])
+        s['body'] = bytes(body)
+    D = dict(kind=0x2046, ab=(0x20, 0x20), y=76, x=(941 - fmt.x_base) & 0xffff, typ=typ, box=(1, 2, 3, 4), body=size,
+             slots=slots, nslots=32)
+    t: dict[str, Any] = dict(sections=[dict(id=1, levels=[dict(level=l, typ=ty, dirs=[D] if l == 1 else []) for l, ty in fmt.levels[1]]),
+                       dict(id=2, levels=[dict(level=l, typ=ty, dirs=[]) for l, ty in fmt.levels[2]])])
+    for sec in t['sections']:
+        sec['count'] = -(-2 * clarion_tile.table_words(sec)[0] // 256)
+    t['header'] = tile_header.author(tile_header.level_groups(t, fmt), [(1, [(1, 0, (1, 2, 3, 4))]), (2, [])],
+                                     clarion_profile.EUROPE_BOUNDS, '14/04/12/01', fmt=fmt)
+    return clarion_tile.write_tile(t)
+
+
+@unittest.skipUnless(HAVE, 'needs shapely')
+class TestWholeFile(unittest.TestCase):
+    """A tile of two parcels side by side: (3, 4) at 17.125 E, 50.729 N and (3, 5) east of it."""
+    def setUp(self):
+        import clarion_bg
+        import clarion_format
+        self.fmt = clarion_format.X08_02
+        self.geo = {c: clarion_bg.parcel_geo(1, 76, 941, 3, c) for c in (4, 5)}
+        self.d = tile({(3, 4): record({3: [sq(5, 5, 300, 300, 0xc11a)]}, [(0xc068, 0x4800, 1900, 1000, b'STARE MIASTO')]),
+                       (3, 5): record({3: [sq(5, 5, 300, 300, 0xc11a)], 7: [sq(900, 900, 1200, 1200, 0xc115)]})})
+
+    def wood(self, col):
+        lon0, lat0, w, h = self.geo[col]
+        return 'forest', box(lon0 + 0.5 * w, lat0 + 0.5 * h, lon0 + 0.9 * w, lat0 + 0.9 * h)
+
+    def records(self, d):
+        import clarion_tile
+        return {geo[0]: plain for _level, geo, plain, _store in bg_osm.tile_parcels(clarion_tile.read_tile(d), self.fmt)}
+
+    def test_a_file_outside_the_boundary_comes_back_byte_for_byte(self):
+        a = areas_of(self, [self.wood(4), self.wood(5)], inside=box(10, 40, 11, 41))
+        out, st = bg_osm.apply_file(a, self.d, self.fmt)
+        self.assertEqual(out, self.d)
+        self.assertEqual((st['records'], st['outside'], st['redrawn']), (2, 2, 0))
+
+    def test_only_the_parcel_inside_the_boundary_changes(self):
+        lon0, lat0, w, h = self.geo[5]
+        a = areas_of(self, [self.wood(4), self.wood(5)], inside=box(lon0, lat0 - 1, lon0 + 1, lat0 + 1), themes=('green',))
+        out, st = bg_osm.apply_file(a, self.d, self.fmt)
+        self.assertEqual((st['outside'], st['redrawn']), (1, 1))
+        before, after = self.records(self.d), self.records(out)
+        self.assertEqual(after[self.geo[4][0]], before[self.geo[4][0]])
+        self.assertNotEqual(after[self.geo[5][0]], before[self.geo[5][0]])
+        # and the file reads back to the same bytes when written again
+        import clarion_tile
+        self.assertEqual(clarion_tile.write_tile(clarion_tile.read_tile(out)), out)
+
+    def test_a_new_name_keeps_clear_of_the_label_the_next_parcel_has(self):
+        from shapely.geometry import Point
+        lon0, lat0, w, h = self.geo[5]
+        # a museum at the west edge of parcel 5, where the label of parcel 4 (x 1900 of 2048) runs over the line
+        museum = ('p_museum', Point(lon0 + 0.02 * w, lat0 + 1000 / 2048 * h), 'Muzeum')
+        a = areas_of(self, [museum], themes=('names',))
+        _out, st = bg_osm.apply_file(a, self.d, self.fmt)
+        self.assertEqual(st['names_added'], 1)                 # parcel 5 alone knows nothing of its neighbour's label
+        a = areas_of(self, [museum], themes=('names',))
+        bg_osm.note_file(a, self.d, self.fmt)
+        out, st = bg_osm.apply_file(a, self.d, self.fmt)
+        self.assertEqual(st['names_added'], 0)
+        self.assertEqual(out, self.d)
+
+
+class TestBoundary(unittest.TestCase):
+    @unittest.skipUnless(HAVE, 'needs shapely')
+    def test_every_relation_asked_for_must_assemble(self):
+        found = {49715: box(14, 49, 24, 55)}
+        self.assertTrue(bg_osm.boundary({49715}, found).equals(found[49715]))
+        with self.assertRaises(SystemExit) as e:
+            bg_osm.boundary({49715, 51477}, found)
+        self.assertIn('51477', str(e.exception))
 
 
 class TestClassify(unittest.TestCase):
@@ -74,7 +203,7 @@ class TestRedraw(unittest.TestCase):
 
     def layers(self, plain):
         import clarion_bg
-        rec = clarion_bg.parse_record(plain)
+        rec = parsed(plain)
         return {li: [(g['kind'], [s['type'] for s in g['shapes']]) for g in [L] + L.get('more', [])]
                 for li, L in rec['layers'].items()}
 
@@ -106,7 +235,7 @@ class TestRedraw(unittest.TestCase):
         st = bg_osm.new_stats()
         got = bg_osm.redraw(a, plain, 1, LON, LAT, W, H, st)
         import clarion_bg
-        shapes = clarion_bg.parse_record(got)['layers'][3]['shapes']
+        shapes = parsed(got)['layers'][3]['shapes']
         self.assertEqual(st['mixed'], 1)
         self.assertEqual(len(shapes), 2)
         card, osm = sorted(shapes, key=lambda s: min(y for _, y in s['pts']))
@@ -169,6 +298,37 @@ class TestRecordForms(unittest.TestCase):
         self.assertEqual(again['sections']['names'], names)
         self.assertEqual(len(again['layers'][3]['shapes']), 2)
 
+    @unittest.skipUnless(HAVE, 'needs shapely')
+    def test_a_record_already_over_the_limit_is_redrawn_and_the_thinning_ends(self):
+        import bg_encode
+        plain, _ = bg_encode.build_parcel_record(1, 76, 941, 3, 4, [], [], [], extra_layers={3: [sq(5, 5, 9, 9, 0xc11a)]})
+        w = list(struct.unpack_from('>22H', plain))
+        names = bytes(range(256)) * 1100                # 281,600 bytes, above MAX_PLAIN on its own
+        w[11], w[12] = len(plain) // 4, (len(names) // 4) & 0xffff
+        long = struct.pack('>22H', *w) + plain[44:] + names
+        woods = [('forest', geo(100 * i, 100 * j, 100 * i + 80, 100 * j + 80)) for i in range(20) for j in range(20)]
+        a = areas_of(self, woods, themes=('green',))
+        st = bg_osm.new_stats()
+        new = bg_osm.redraw(a, long, 1, LON, LAT, W, H, st)
+        rec, _fix = bg_osm.parse_whole(new)
+        self.assertEqual(rec['sections']['names'], names)
+        self.assertLessEqual(len(new), len(long))
+        self.assertGreater(st['thinned'], 0)
+        # every wood too small for the thinned record: the card's own shape of the class is gone, the rest is kept
+        self.assertNotIn(3, rec['layers'])
+
+    @unittest.skipUnless(HAVE, 'needs shapely')
+    def test_what_cannot_be_thinned_below_the_limit_stays_as_it_is(self):
+        import bg_encode
+        plain, _ = bg_encode.build_parcel_record(1, 76, 941, 3, 4, [], [], [], extra_layers={
+            3: [sq(5, 5, 1000, 1000, 0xc11a)], 7: [sq(1100, 1100, 1900, 1900, 0xc115)]})
+        # the boundary runs through the card's wood: its cut pieces alone are more than the record was
+        a = areas_of(self, [], inside=box(LON + W * 0.2, LAT - 1, LON + W * 0.21, LAT + 1), themes=('green',))
+        st = bg_osm.new_stats()
+        with mock.patch.object(bg_osm, 'MAX_PLAIN', 10):
+            self.assertIsNone(bg_osm.redraw(a, plain, 1, LON, LAT, W, H, st))
+        self.assertEqual(st['kept_big'], 1)
+
 
 
 class TestNames(unittest.TestCase):
@@ -186,7 +346,7 @@ class TestNames(unittest.TestCase):
                 + b'\xff\xff\0\0' * 3 + body + table)
 
     def test_read(self):
-        ents, end, sub = bg_osm.read_names(self.section())
+        ents, end, sub = some(bg_osm.read_names(self.section()))
         self.assertEqual([e[5] for e in ents], [b'BAJKAL', b'WROCLAW\0', b'1=ULICA AB'])
         self.assertEqual(ents[1][4], 0x0c00)
         self.assertEqual(sub, 24 + len(self.LAKE + self.CITY + self.ROAD))
@@ -195,20 +355,20 @@ class TestNames(unittest.TestCase):
     def test_added_names_leave_the_road_labels_where_they_were(self):
         for sub in (True, False):
             old = self.section(sub)
-            new = bg_osm.add_names(old, [(0xc188, 0x2800, 100, 200, b'MORSKIE OKO'), (0xc0ce, 0x4800, 9, 9, b'PARK')])
+            new = some(bg_osm.add_names(old, [(0xc188, 0x2800, 100, 200, b'MORSKIE OKO'), (0xc0ce, 0x4800, 9, 9, b'PARK')]))
             at = old.index(b'1=ULICA AB')
             self.assertEqual(new[:2] + new[4:8], old[:2] + old[4:8])
             self.assertEqual(new[24:at + 10], old[24:at + 10])          # every old entry, byte for byte, same offset
-            ents, end, s2 = bg_osm.read_names(new)
+            ents, end, s2 = some(bg_osm.read_names(new))
             self.assertEqual([e[5] for e in ents][3:], [b'MORSKIE OKO\0', b'PARK'])
             self.assertEqual(ents[4][4], bg_osm.LABEL_OFFSET)
             if sub:
-                self.assertEqual(new[s2:], old[bg_osm.read_names(old)[2]:])   # the sub-table moved, unchanged
+                self.assertEqual(new[s2:], old[some(bg_osm.read_names(old))[2]:])   # the sub-table moved, unchanged
             self.assertEqual(len(new) % 4, 0)
 
     def test_new_section(self):
         new = bg_osm.add_names(None, [(0xc188, 0x2800, 1, 2, b'STAW')])
-        ents, end, sub = bg_osm.read_names(new)
+        ents, end, sub = some(bg_osm.read_names(new))
         self.assertEqual((len(ents), sub, ents[0][:4]), (1, None, (0xc188, 0x2800, 1, 2)))
 
     def test_fold(self):
@@ -235,7 +395,7 @@ class TestNewLabels(unittest.TestCase):
         plain, _ = bg_encode.build_parcel_record(1, 76, 941, 3, 4, [], [], [(0xc188, 0x2800, 1000, 1000, 'BAJKAL')])
         st = bg_osm.new_stats()
         new = bg_osm.redraw(a, plain, 1, LON, LAT, W, H, st)
-        ents, _, _ = bg_osm.read_names(clarion_bg.parse_record(new)['sections']['names'])
+        ents, _, _ = some(bg_osm.read_names(parsed(new)['sections']['names']))
         got = {e[5].rstrip(b'\0'): (e[0], e[1]) for e in ents}
         self.assertEqual(got, {b'BAJKAL': (0xc188, 0x2800), b'STAW GORNY': (0xc188, 0x2800),
                                b'WIDAWA': (0xc182, 0x2800), b'ZERNIKI': (0xc068, 0x4800)})
@@ -247,9 +407,9 @@ class TestNewLabels(unittest.TestCase):
         a, b = LineString([(17, 51), (17.5, 51)]), LineString([(17.5, 51), (18, 51)])
         far = LineString([(20, 51), (20.1, 51)])
         got = bg_osm.whole_lengths([(a, 'Odra'), (b, 'Odra'), (far, 'Odra'), (Point(17, 51), 'Odra')])
-        self.assertAlmostEqual(got[0][2], 70.0, delta=1)
+        self.assertAlmostEqual(some(got[0][2]), 70.0, delta=1)
         self.assertEqual(got[0][2], got[1][2])
-        self.assertAlmostEqual(got[2][2], 7.0, delta=0.2)
+        self.assertAlmostEqual(some(got[2][2]), 7.0, delta=0.2)
         self.assertIsNone(got[3][2])
 
     def test_a_short_stream_is_not_named_on_a_coarse_level(self):
@@ -266,13 +426,13 @@ class TestNewLabels(unittest.TestCase):
         plain, _ = bg_encode.build_parcel_record(1, 76, 941, 3, 4, [], [], names, extra_layers={
             25: [pt(0xc00c, 100, 100), pt(0xc023, 500, 500), pt(0xc050, 300, 300)]})
         import clarion_bg
-        rec = clarion_bg.parse_record(plain)
+        rec = parsed(plain)
         rec['layers'][25]['kind'] = 0                              # the card's point groups
         return clarion_bg.build_record(rec)
 
     def icons(self, plain):
         import clarion_bg
-        return [(s['type'], s['pts'][0]) for s in clarion_bg.parse_record(plain)['layers'][25]['shapes']]
+        return [(s['type'], s['pts'][0]) for s in parsed(plain)['layers'][25]['shapes']]
 
     def test_a_name_brings_its_icon_and_stale_icons_go(self):
         from shapely.geometry import Point
@@ -286,7 +446,7 @@ class TestNewLabels(unittest.TestCase):
         self.assertEqual(st['icons_odd'], 0)
         self.assertEqual((st['names_added'], st['icons_added']), (3, 2))
         import clarion_bg
-        ents, _, _ = bg_osm.read_names(clarion_bg.parse_record(new)['sections']['names'])
+        ents, _, _ = some(bg_osm.read_names(parsed(new)['sections']['names']))
         self.assertEqual({e[5].rstrip(b'\0'): (e[0], e[4]) for e in ents},
                          {b'ZERNIKI': (0xc068, 0x0c00), b'MUZEUM WSI': (0xc0d1, 0x2c00), b'OSIEDLE': (0xc169, 0x2c00)})
 
@@ -324,9 +484,9 @@ class TestNewLabels(unittest.TestCase):
     def test_a_section_of_a_sub_table_alone_takes_names(self):
         sub = bytes(range(8))
         sec = struct.pack('>HH', 0xffff, 0) + b'\xff\xff\0\0' + struct.pack('>HH', 6, 2) + b'\xff\xff\0\0' * 3 + sub
-        self.assertEqual(bg_osm.read_names(sec), ([], 24, 24))
-        new = bg_osm.add_names(sec, [(0xc068, 0x4800, 5, 6, b'WIES', 0x0c00)])
-        ents, p, at = bg_osm.read_names(new)
+        self.assertEqual(some(bg_osm.read_names(sec)), ([], 24, 24))
+        new = some(bg_osm.add_names(sec, [(0xc068, 0x4800, 5, 6, b'WIES', 0x0c00)]))
+        ents, p, at = some(bg_osm.read_names(new))
         self.assertEqual((struct.unpack_from('>HH', new, 0), [e[5] for e in ents], new[at:]), ((6, 1), [b'WIES'], sub))
 
 @unittest.skipUnless(HAVE, 'needs shapely')

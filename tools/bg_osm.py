@@ -55,10 +55,27 @@ import os
 import pickle
 import struct
 import sys
+from typing import Any, TypedDict, cast
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 POLY, LINE = 0x80, 0x40
+
+
+class Record(TypedDict):
+    """What clarion_bg.parse_record gives of a background record."""
+    hdr: list[int]
+    nlayers: int
+    layers: dict[int, dict[str, Any]]
+    sections: dict[str, bytes]
+    gi: Any
+
+
+class Failures:
+    """How many overlays GEOS gave up on since the count was last set to 0."""
+    count = 0
+
+
 # (theme, layer, kind, class, OSM kinds first-wins, levels)
 SPECS = [
     ('built', 0, POLY, 0x2b, ('built',), (1, 2, 3, 4)),
@@ -249,7 +266,7 @@ def border_lines(polys, edge, levels=ADMIN):
         new = new[shapely.contains_xy(edge, mx, my) & ~shapely.contains_xy(rim, mx, my)]
         if not len(new):
             continue
-        merged = linemerge(shapely.linestrings(new.reshape(-1, 2, 2)).tolist())
+        merged = linemerge(cast(Any, shapely.linestrings(new.reshape(-1, 2, 2))).tolist())
         keep = [l.simplify(SIMPLIFY) for l in lines(merged) if l.length > 4 * SIMPLIFY]
         if keep:
             out[kind] = keep
@@ -289,9 +306,9 @@ def classify_way(tags):
 
 def extract(argv):
     import osmium
+    import osmium.geom
     from shapely import wkb
     from shapely.geometry import Point
-    from shapely.ops import unary_union
     rel = set()
     levels = ADMIN
     if '--admin' in argv:
@@ -302,7 +319,7 @@ def extract(argv):
     if not rel:
         raise SystemExit('extract wants --relation ID: the boundary the background is redrawn inside')
     fab = osmium.geom.WKBFactory()
-    items, inside, count, admin = [], [], {}, {}
+    items, inside, count, admin = [], {}, {}, {}
     floor = MIN_AREA[1] * min(AREA_FACTOR.values()) * PARCEL[1][0] * PARCEL[1][1] / UNITS ** 2 / 4
 
     def keep(kind, g, tags=None):
@@ -333,7 +350,7 @@ def extract(argv):
                     width = float(tags.get('width', '').split()[0])
                 except (ValueError, IndexError):
                     width = RUNWAY_M
-                keep('runway', g.buffer(max(15.0, min(100.0, width)) / 2 / 111320 * 1.3, cap_style=2))
+                keep('runway', g.buffer(max(15.0, min(100.0, width)) / 2 / 111320 * 1.3, cap_style='flat'))
                 return
             g = g.simplify(SIMPLIFY)
             if not g.is_empty:
@@ -342,7 +359,7 @@ def extract(argv):
         def area(self, a):
             if not a.from_way() and a.orig_id() in rel:
                 try:
-                    inside.append(wkb.loads(fab.create_multipolygon(a), hex=True))
+                    inside[a.orig_id()] = wkb.loads(fab.create_multipolygon(a), hex=True)
                 except (RuntimeError, osmium.InvalidLocationError) as e:
                     raise SystemExit('relation %d does not close: %s' % (a.orig_id(), e))
             tags = {t.k: t.v for t in a.tags}
@@ -366,9 +383,7 @@ def extract(argv):
                 keep(kind, g, tags)
 
     H().apply_file(src, locations=True, idx='flex_mem')
-    if not inside:
-        raise SystemExit('no relation %s in %s' % (sorted(rel), src))
-    edge = unary_union(inside)
+    edge = boundary(rel, inside, src)
     near = edge.simplify(0.01).buffer(0.06)          # the outline in full detail takes very long to buffer
     for kind, ls in border_lines({k: [p for p in v if p.intersects(near)] for k, v in admin.items()}, edge, levels).items():
         for l in ls:
@@ -376,6 +391,18 @@ def extract(argv):
     with open(dest, 'wb') as f:
         pickle.dump(dict(inside=edge.wkb, items=items), f)
     print('background areas', len(items), dict(sorted(count.items())), 'inside %.2f deg2' % edge.area)
+
+
+def boundary(rel, found, src='the extract'):
+    """The union of the boundaries found {relation id: geometry}; stops unless every relation
+    asked for is among them. One that a clipped extract holds only a part of does not
+    assemble, and redrawing the others alone would leave its land as the card has it."""
+    from shapely.ops import unary_union
+    missing = sorted(set(rel) - set(found))
+    if missing:
+        raise SystemExit('relation %s of %s does not assemble as an area in %s; nothing is redrawn'
+                         % (', '.join(map(str, missing)), ', '.join(map(str, sorted(rel))), src))
+    return unary_union([found[r] for r in sorted(found)])
 
 
 def valid(g):
@@ -390,6 +417,7 @@ class Areas:
         from shapely.prepared import prep
         from shapely.geometry import box
         self.placed = {}                # (level, parcel column, row) -> boxes of the labels given there, in degrees
+        self.had = {}                   # the same of the labels the card's records carry (note_labels)
         from shapely.strtree import STRtree
         with open(path, 'rb') as f:
             d = pickle.load(f)
@@ -488,9 +516,8 @@ def overlay(op, a, b):
         try:
             return getattr(fix(a), op)(fix(b))
         except shapely.errors.GEOSException:
-            overlay.failed += 1
+            Failures.count += 1
             return a if op == 'difference' else shapely.geometry.Polygon()
-overlay.failed = 0
 
 
 def unit_coords(pts, lon0, lat0, w, h):
@@ -533,7 +560,7 @@ def poly_shapes(g, typ, lon0, lat0, w, h, min_units, min_hole=None):
     return out
 
 
-def line_shapes(g, typ, lon0, lat0, w, h, min_units=MIN_LINE):
+def line_shapes(g, typ, lon0, lat0, w, h, min_units: float = MIN_LINE):
     import bg_encode
     from shapely.ops import linemerge
     parts = list(lines(g))
@@ -688,7 +715,7 @@ def new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes=(), taken
     key = (level, round(lon0 / w), round(lat0 / h))
     placed = areas.placed.setdefault(key, [])
     around = [g for i in (-1, 0, 1) for j in (-1, 0, 1) if (i, j) != (0, 0)
-              for g in areas.placed.get((level, key[1] + i, key[2] + j), ())]
+              for held in (areas.placed, areas.had) for g in held.get((level, key[1] + i, key[2] + j), ())]
     unit2 = (w / UNITS) * (h / UNITS)
     out, icons, seen = [], [], set(have)
 
@@ -726,7 +753,7 @@ def new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes=(), taken
                 put(code, bits, flags, gs[0], name, icon, off)
             elif kind in ('LineString', 'MultiLineString'):
                 g = overlay('intersection', unary_union(gs), rect)
-                parts = sorted(lines(linemerge(list(lines(g))) if g.geom_type != 'LineString' else g),
+                parts = sorted(lines(linemerge(cast(Any, list(lines(g)))) if g.geom_type != 'LineString' else g),
                                key=lambda l: -l.length)
                 if parts and parts[0].length >= floor * w / UNITS:
                     put(code, bits, flags, parts[0].interpolate(0.5, normalized=True), name)
@@ -736,6 +763,32 @@ def new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes=(), taken
                 if big.area >= floor * unit2:
                     put(code, bits, flags, valid(big).representative_point(), name, icon, off)
     return out, icons
+
+
+def card_labels(plain):
+    """[(x, y, offset word or None, text)] of the labels a background record carries, its
+    road labels left out; [] where the record or its names section is not in a form this reads."""
+    try:
+        rec, _fix = parse_whole(split_extra(plain)[0])
+    except AssertionError:
+        return []
+    sec = rec['sections'].get('names')
+    got = read_names(sec) if sec is not None else None
+    if got is None:
+        return []
+    return [(e[2], e[3], e[4], e[5].rstrip(b'\0')) for e in got[0] if e[0] != ROAD_LABEL]
+
+
+def note_labels(areas, plain, level, lon0, lat0, w, h):
+    """Tell areas the labels this record carries, so that a name given to a parcel beside it
+    keeps clear of them whichever of the two is redrawn first."""
+    boxes = []
+    for x, y, off, text in card_labels(plain):
+        b = label_box(x, y, text, off)
+        boxes.append((lon0 + b[0] / UNITS * w, lat0 + b[1] / UNITS * h, lon0 + b[2] / UNITS * w,
+                      lat0 + b[3] / UNITS * h, text))
+    if boxes:
+        areas.had[(level, round(lon0 / w), round(lat0 / h))] = boxes
 
 
 def with_icons(layer, icons, level, drop, inside):
@@ -757,13 +810,13 @@ def with_icons(layer, icons, level, drop, inside):
 SECTIONS = dict(names=(11, 12), s13=(13, 14), points=(15, 16), s17=(17, 18))
 
 
-def parse_whole(plain):
+def parse_whole(plain) -> tuple[Record, tuple[int, int] | None]:
     """clarion_bg.parse_record, with the record's last side section running to the record's
     end. A section longer than 0xffff units keeps only the low 16 bits of its length in the
     header (19 coarse records of the 2011 card: a name section of 80 KiB reads 0x0f0b); the
     stored word is returned to be written back."""
     import clarion_bg
-    rec = clarion_bg.parse_record(plain)
+    rec = cast(Record, clarion_bg.parse_record(plain))
     w = rec['hdr']
     last = max(((w[oi], name) for name, (oi, li) in SECTIONS.items() if name in rec['sections']), default=None)
     fix = None
@@ -773,20 +826,20 @@ def parse_whole(plain):
     return rec, fix
 
 
-def build_whole(rec, fix):
+def build_whole(rec: Record, fix) -> bytes:
     import clarion_bg
-    b = clarion_bg.build_record(rec) if fix is None else None
-    if fix is not None:
-        li, word = fix
-        name = next(n for n, (_, l) in SECTIONS.items() if l == li)
-        short = dict(rec, sections=dict(rec['sections'], **{name: b''}))
-        b = bytearray(clarion_bg.build_record(short))
-        # build_record wrote the section as empty at the record's end; put its bytes and stored length back
-        oi = SECTIONS[name][0]
-        struct.pack_into('>HH', b, 2 * oi, len(b) // 4, word)
-        b += rec['sections'][name]
-        b = bytes(b)
-    return b
+    if fix is None:
+        return clarion_bg.build_record(rec)
+    li, word = fix
+    name = next(n for n, (_, l) in SECTIONS.items() if l == li)
+    short = rec.copy()
+    short['sections'] = dict(rec['sections'], **{name: b''})
+    b = bytearray(clarion_bg.build_record(short))
+    # build_record wrote the section as empty at the record's end; put its bytes and stored length back
+    oi = SECTIONS[name][0]
+    struct.pack_into('>HH', b, 2 * oi, len(b) // 4, word)
+    b += rec['sections'][name]
+    return bytes(b)
 
 
 def redraw(areas, plain, level, lon0, lat0, w, h, st):
@@ -812,10 +865,12 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st):
     plain, extra = split_extra(plain)
     try:
         rec, fix = parse_whole(plain)
-        ok = build_whole(rec, fix) == plain
+        if build_whole(rec, fix) != plain:
+            raise AssertionError('the record does not rebuild byte for byte')
     except AssertionError:
-        ok = False
-    if not ok or 0 < rec['nlayers'] <= max([s[1] for s in specs] + [0]):
+        st['kept_odd'] += 1
+        return None
+    if 0 < rec['nlayers'] <= max([s[1] for s in specs] + [0]):
         st['kept_odd'] += 1
         return None
     by_layer = {}
@@ -887,7 +942,8 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st):
                 layers.pop(li, None)
             else:
                 layers[li] = dict(subs[0], more=subs[1:]) if len(subs) > 1 else subs[0]
-        new_rec = dict(rec, layers=layers)
+        new_rec = rec.copy()
+        new_rec['layers'] = layers
         if 'names' in areas.themes and fix is None and scale == 1.0:
             sec = rec['sections'].get('names')
             got = read_names(sec) if sec is not None else ([], 0, None)
@@ -898,8 +954,9 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st):
                 lakes = {lake_key(e[5].rstrip(b'\0')) for e in got[0] if e[0] != ROAD_LABEL and e[0] & 0xff == LAKE_LABEL}
                 taken = [label_box(e[2], e[3], e[5].rstrip(b'\0'), e[4]) for e in got[0] if e[0] != ROAD_LABEL]
                 labels, icons = new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes, taken)
-                if labels:
-                    new_rec['sections'] = dict(rec['sections'], names=add_names(sec, labels))
+                added = add_names(sec, labels) if labels else None
+                if added is not None:
+                    new_rec['sections'] = dict(rec['sections'], names=added)
                     st['names_added'] += len(labels)
                 drop = not have and level <= 2
                 if icons or (drop and ICON_LAYER in layers):
@@ -919,8 +976,13 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st):
         if not new_rec['nlayers'] and layers:
             new_rec['nlayers'] = NLAYERS       # a parcel of bare land: the record had no layer table
         new = build_whole(new_rec, fix)
-        if len(new) <= MAX_PLAIN:
+        # a record the card already has above the limit may stay as large as it was
+        if len(new) <= max(MAX_PLAIN, len(plain)):
             break
+        if nout == 0:
+            # nothing of ours is left to thin and what must stay is still too much
+            st['kept_big'] += 1
+            return None
         scale *= 2; st['thinned'] += 1
     st['redrawn' if whole else 'mixed'] += 1
     st['shapes_in'] += nin; st['shapes_out'] += nout
@@ -929,15 +991,14 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st):
 
 
 def new_stats():
-    return dict(records=0, redrawn=0, mixed=0, outside=0, kept_odd=0, thinned=0, shapes_in=0, shapes_out=0,
+    return dict(records=0, redrawn=0, mixed=0, outside=0, kept_odd=0, kept_big=0, thinned=0, shapes_in=0, shapes_out=0,
                 names_added=0, names_odd=0, icons_added=0, icons_odd=0)
 
 
-def apply_tile(areas, d, fmt):
+def tile_parcels(t, fmt):
+    """(level, parcel_geo, plain record, store) of every level-1 and level-2 background record
+    of a tile read by clarion_tile.read_tile; store(new plain) puts another in its place."""
     import clarion_bg
-    import clarion_tile
-    t = clarion_tile.read_tile(d)
-    st = new_stats()
     for L in t['sections'][0]['levels']:
         level = L['level']
         if level not in (1, 2):
@@ -952,24 +1013,18 @@ def apply_tile(areas, d, fmt):
                     plain = fmt.inflate(r['raw'])
                     if struct.unpack_from('>H', plain, 4)[0] not in BG_W2:
                         continue
-                    st['records'] += 1
-                    geo = clarion_bg.parcel_geo(level, D['y'], (D['x'] + fmt.x_base) & 0xffff, row, r['k'] // per)
-                    new = redraw(areas, plain, level, *geo, st)
-                    if new is None:
-                        continue
-                    r['raw'] = fmt.deflate(new); r['words'] = len(new) // 2
-                    struct.pack_into('>II', body, 8 * r['k'], len(r['raw']) // 2, r['words'])
+
+                    def store(new, r=r, body=body):
+                        r['raw'] = fmt.deflate(new); r['words'] = len(new) // 2
+                        struct.pack_into('>II', body, 8 * r['k'], len(r['raw']) // 2, r['words'])
+                    yield level, clarion_bg.parcel_geo(level, D['y'], (D['x'] + fmt.x_base) & 0xffff, row, r['k'] // per), plain, store
                 s['body'] = bytes(body)
-    return clarion_tile.write_tile(t), st
 
 
-def apply_lev(areas, d, fmt):
-    """Levels 3 and 4 of LEV3456R.DAT. Level 5 and 6 are left alone: a level-5 parcel is 8
-    degrees wide and its record also carries the roads."""
+def lev_parcels(lev, fmt):
+    """The same of levels 3 and 4 of LEV3456R.DAT read by lev_file.read. Level 5 and 6 are left
+    alone: a level-5 parcel is 8 degrees wide and its record also carries the roads."""
     import clarion_bg
-    import lev_file
-    lev = lev_file.read(d)
-    st = new_stats()
     for sec in lev['sections']:
         if sec['id'] != 1:
             continue
@@ -985,12 +1040,48 @@ def apply_lev(areas, d, fmt):
                             continue
                         if struct.unpack_from('>H', r['plain'], 4)[0] not in BG_W2:
                             continue
-                        st['records'] += 1
-                        geo = clarion_bg.parcel_geo(level, D['y'], (D['x'] + fmt.x_base) & 0xffff, row, k // 2)
-                        new = redraw(areas, r['plain'], level, *geo, st)
-                        if new is not None:
+
+                        def store(new, recs=recs, k=k):
                             recs[k] = dict(plain=new)
-    return lev_file.write(lev), st
+                        yield level, clarion_bg.parcel_geo(level, D['y'], (D['x'] + fmt.x_base) & 0xffff, row, k // 2), r['plain'], store
+
+
+def read_file(d, lev):
+    """(what lev_file or clarion_tile reads of the bytes, its background records, its writer)."""
+    if lev:
+        import lev_file
+        return lev_file.read(d), lev_parcels, lev_file.write
+    import clarion_tile
+    return clarion_tile.read_tile(d), tile_parcels, clarion_tile.write_tile
+
+
+def note_file(areas, d, fmt, lev=False):
+    """note_labels of every background record of a tile or of LEV3456R.DAT."""
+    t, parcels, _write = read_file(d, lev)
+    for level, geo, plain, _store in parcels(t, fmt):
+        note_labels(areas, plain, level, *geo)
+
+
+def apply_file(areas, d, fmt, lev=False):
+    """(the file's bytes with its background records redrawn, the stats). A file none of whose
+    records changes comes back as the same bytes."""
+    t, parcels, write = read_file(d, lev)
+    st, changed = new_stats(), 0
+    for level, geo, plain, store in parcels(t, fmt):
+        st['records'] += 1
+        new = redraw(areas, plain, level, *geo, st)
+        if new is not None:
+            store(new)
+            changed += 1
+    return (write(t) if changed else d), st
+
+
+def apply_tile(areas, d, fmt):
+    return apply_file(areas, d, fmt)
+
+
+def apply_lev(areas, d, fmt):
+    return apply_file(areas, d, fmt, True)
 
 
 def main(argv):
@@ -1009,16 +1100,22 @@ def main(argv):
     if len(argv) < 3 or len(argv) % 2 != 1:
         sys.exit(__doc__)
     areas = Areas(argv[0], themes)
+    is_lev = lambda path: os.path.basename(path).upper().startswith('LEV')
+    if 'names' in areas.themes:
+        # every file's own labels first, so that a new name near a parcel line keeps clear of the
+        # label the next parcel has, also where that parcel is in another file or comes later
+        for src in argv[1::2]:
+            with open(src, 'rb') as f:
+                note_file(areas, f.read(), P.fmt, is_lev(src))
     for src, dest in zip(argv[1::2], argv[2::2]):
-        overlay.failed = 0
+        Failures.count = 0
         with open(src, 'rb') as f:
             d = f.read()
-        lev = os.path.basename(src).upper().startswith('LEV')
-        b, st = (apply_lev if lev else apply_tile)(areas, d, P.fmt)
+        b, st = apply_file(areas, d, P.fmt, is_lev(src))
         with open(dest + '.tmp', 'wb') as f:
             f.write(b)
         os.replace(dest + '.tmp', dest)
-        st['overlay_failed'] = overlay.failed
+        st['overlay_failed'] = Failures.count
         print('%s: %s, %d -> %d bytes' % (os.path.basename(src), ', '.join('%s %d' % kv for kv in st.items()),
                                           len(d), len(b)), flush=True)
 
