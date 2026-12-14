@@ -24,6 +24,7 @@ deflate (addre_io.deflate_block):
 import re
 import struct
 import zlib
+from typing import TypedDict
 
 from addre_io import ALIGN, V5_PER, addr, build_trie, fold_key, unaddr
 from point_io import _read_frame
@@ -42,6 +43,29 @@ LATER = 0x4000
 DF_N1 = (0x24, 0x28, 0x30, 0x4d, 0x67)
 DF_N2 = (0x7e, 0x82, 0x8a, 0xa7, 0xc1)
 DF_T1, DF_T2 = 0xd6, 0xf4      # tail address, tail words, records per block
+
+
+class InterRow(TypedDict):
+    levels: tuple[int, ...]
+    later: bool
+    first_idx: int
+
+
+class FirstRec(TypedDict):
+    name: str
+    levels: tuple[int, ...]
+    second_at: int
+    count: int
+
+
+class SecondRec(TypedDict):
+    name: str
+    levels: tuple[int, ...]
+    la: int
+    lo: int
+    x: int
+    y: int
+    more: bool
 
 
 def u16(d, o): return struct.unpack_from('>H', d, o)[0]
@@ -180,9 +204,9 @@ def row(levels, first_idx, later=False):
     return struct.pack('>5HHHI', *lv, 0xffff, LATER if later else 0, first_idx)
 
 
-def parse_row(r):
+def parse_row(r) -> InterRow:
     w = struct.unpack('>5HHHI', r)
-    return dict(levels=w[:5], later=w[6] == LATER, first_idx=w[7])
+    return InterRow(levels=w[:5], later=w[6] == LATER, first_idx=w[7])
 
 
 def _name(text, levels):
@@ -213,16 +237,16 @@ def _parse_name(r, o, codec):
     return levels, r[q:q + 2 * nw].rstrip(b'\0').decode(codec)
 
 
-def parse_first(r, codec='latin-1'):
+def parse_first(r, codec='latin-1') -> FirstRec:
     second_at, count = struct.unpack_from('>IH', r, 2)
     levels, name = _parse_name(r, 8, codec)
-    return dict(name=name, levels=levels, second_at=second_at, count=count)
+    return FirstRec(name=name, levels=levels, second_at=second_at, count=count)
 
 
-def parse_second(r, codec='latin-1'):
+def parse_second(r, codec='latin-1') -> SecondRec:
     la, lo, x, y = struct.unpack_from('>4H', r, 2)
     levels, name = _parse_name(r, 10, codec)
-    return dict(name=name, levels=levels, la=la, lo=lo, x=x, y=y, more=r[0] >> 3 == SECOND_MORE)
+    return SecondRec(name=name, levels=levels, la=la, lo=lo, x=x, y=y, more=r[0] >> 3 == SECOND_MORE)
 
 
 def search_key(name):

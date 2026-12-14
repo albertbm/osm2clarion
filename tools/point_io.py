@@ -49,6 +49,16 @@ def _read_frame(d, base, tail_off):
     return _split_records(raw), blocks, per
 
 
+def adm_scopes(d) -> set[tuple[int, ...]]:
+    """Distinct city search vectors, shared by the X08-02 and X08-03 ADM frames."""
+    slot = u32(d, 0x800 + 6 * 287)
+    if slot in (0, 0xffffffff):
+        return set()
+    df = unaddr(slot)
+    names, _, _ = _read_frame(d, unaddr(u32(d, df + 0x24)), unaddr(u32(d, df + 0x94)))
+    return {struct.unpack_from('>%dH' % r[2], r, 6) for r in names}
+
+
 class Point:
     """Parsed file. `keys`, `recs`, `names` and `tels` are the content."""
 

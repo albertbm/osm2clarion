@@ -126,7 +126,7 @@ def deps():
     """Python and the library versions the steps run with; another shapely can move a point."""
     import platform
     from importlib import metadata
-    out = dict(python=platform.python_version())
+    out: dict[str, str | None] = dict(python=platform.python_version())
     for name in ('shapely', 'osmium', 'numpy'):
         try:
             out[name] = metadata.version(name)

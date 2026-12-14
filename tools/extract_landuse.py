@@ -53,12 +53,16 @@ def classify(tags, buildings=False, populated=False):
 
 def main(argv):
     import osmium
+    import osmium.geom
     from shapely import wkb
     from shapely.geometry import box, mapping, Point
     clip = None
     if '--bbox' in argv:
         i = argv.index('--bbox')
-        clip = box(*(float(v) for v in argv[i + 1].split(',')))
+        coords = [float(v) for v in argv[i + 1].split(',')]
+        if len(coords) != 4:
+            sys.exit('--bbox wants four numbers: west,south,east,north')
+        clip = box(coords[0], coords[1], coords[2], coords[3])
         del argv[i:i + 2]
     kinds = None
     if '--kinds' in argv:

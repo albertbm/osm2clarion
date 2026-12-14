@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / 'tools' / 'addr'))
 
 import addr_links
 import addr_resolve
+import addr_sources
 import addre_io
 import build_addr_country
 import clarion_format
@@ -392,14 +393,16 @@ class Bare(unittest.TestCase):
     def test_roads_no_entry_lists(self):
         import shapely
         here = ('X', (6, 1, 1, 0))
-        found = [dict(street='Katu', num='1', svf='179', lat=62.2401, lon=25.7405)]
+        municipalities = addr_sources.MunicipalityLookup([('179', shapely.box(25.74, 62, 25.742, 63))])
         asked = []
 
-        def places(rows):
+        def places(rows, *, boundary_keys):
+            self.assertTrue(boundary_keys)
             asked.extend(rows)
             return [(here,)] * len(rows)
         ents = [dict(name='KATU', ladder=here[1])]
-        bare, odd = build_addr_country.bare_roads(self.links(), ents, found, places, lambda s: s, shapely.box(25, 62, 26, 63))
+        bare, odd = build_addr_country.bare_roads(self.links(), ents, municipalities, places, lambda s: s,
+                                                  shapely.box(25, 62, 26, 63))
         self.assertEqual([(e['name'], e['town'], e['ladder'], e['nums'], e['n']) for e in bare],
                          [('POLKU', 'X', here[1], [], 0), ('KAARLE IX:N KATU', 'X', here[1], [], 0)])
         self.assertEqual(bare[0]['link']['refs'], ((2, 0x40, 133), (3, 0x40, 138)))
@@ -421,8 +424,8 @@ class Bare(unittest.TestCase):
 
     def test_a_road_outside_the_area_is_left(self):
         import shapely
-        bare, _ = build_addr_country.bare_roads(self.links(), [], [dict(street='Katu', num='1', svf='179', lat=62.24, lon=25.74)],
-                                                lambda rows: [((('X', (6, 1, 1, 0)),))] * len(rows), lambda s: s,
+        bare, _ = build_addr_country.bare_roads(self.links(), [], addr_sources.MunicipalityLookup([]),
+                                                lambda rows, **kwargs: [((('X', (6, 1, 1, 0)),))] * len(rows), lambda s: s,
                                                 shapely.box(20, 60, 21, 61))
         self.assertEqual(bare, [])
 
@@ -502,7 +505,7 @@ class Resolve(unittest.TestCase):
             plain, _ = fa_encode.build_record(1, 93, 949, 11, col, self.NODES, chains, country=246)
         finally:
             fa_encode.FMT = old
-        ix = fa_encode.build_record.last_index
+        ix = fa_encode.LAST.index
         v, node = {}, [c[0][1] for c in chains]
         for S in ix['shapes']:
             ends = [chains[S['chain']][0][1]] + [b for _, _, b, _ in chains[S['chain']]]

@@ -31,6 +31,7 @@ def refresh(img, entries):
             sz = g.size
         sizes.setdefault(d, {})[n] = sz
     drs = ed.find('', 'DRSTR001.DAT')
+    assert drs is not None, 'DRSTR001.DAT not on the card'
     drs_data = b''.join(fs.rd(fs.coff(c), fs.csz) for c in fs.chain(drs.first))[:drs.size]
     for d, sz in sizes.items():
         drs_data = set_sizes(drs_data, d, sz)

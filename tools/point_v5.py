@@ -24,6 +24,7 @@ after the 1, 1, 0 run and a zero ahead of the 1, ff pair.
 import struct
 import unicodedata
 import zlib
+from typing import TypedDict
 
 import inter_io
 from addre_io import ALIGN, V5_PER, addr, build_trie, unaddr
@@ -128,9 +129,37 @@ def row(levels, name_idx, category, subcategory=0xffff, lang=LANG_LOCAL, later=F
     return struct.pack('>5HHHHHHI', *lv, 0xffff, LATER if later else 0, category, subcategory, lang << 8, name_idx)
 
 
-def parse_row(r):
+class ParsedRow(TypedDict):
+    levels: tuple[int, ...]
+    later: bool
+    category: int
+    subcategory: int
+    lang: int
+    name_idx: int
+
+
+class NameRecord(TypedDict):
+    name: bytes
+    levels: tuple[int, ...]
+    category: int
+    subcategory: int
+    lat: int
+    lon: int
+    xw: int
+    y: int
+    glat: int
+    glon: int
+    refs: tuple[tuple[int, int, int], ...]
+    items: bytes
+    address: bytes
+    tel: tuple[int, int]
+    flags: int
+    tail: bytes | None
+
+
+def parse_row(r) -> ParsedRow:
     w = struct.unpack('>5HHHHHHI', r)
-    return dict(levels=w[:5], later=w[6] == LATER, category=w[7], subcategory=w[8], lang=w[9] >> 8, name_idx=w[10])
+    return ParsedRow(levels=w[:5], later=w[6] == LATER, category=w[7], subcategory=w[8], lang=w[9] >> 8, name_idx=w[10])
 
 
 def name_record(name, levels, category, subcategory=0xffff, lat=0, lon=0, xw=0x800, y=0, glat=None, glon=None,
@@ -154,7 +183,7 @@ def name_record(name, levels, category, subcategory=0xffff, lat=0, lon=0, xw=0x8
     return struct.pack('>H', flags << 11 | total // 2) + body
 
 
-def parse_name_record(r):
+def parse_name_record(r) -> NameRecord:
     """name_record's arguments back, so name_record(**parse_name_record(r)) == r."""
     lat, lon, xw, y = struct.unpack_from('>4H', r, 2)
     nref = (r[10] * 2 - 4) // 4
@@ -177,12 +206,13 @@ def parse_name_record(r):
     address = r[o:o + 2 * adw]
     o += 2 * adw
     tail = r[o:]
-    out = dict(name=name, levels=levels, category=category, subcategory=subcategory, lat=lat, lon=lon, xw=xw, y=y,
+    out = NameRecord(name=name, levels=levels, category=category, subcategory=subcategory, lat=lat, lon=lon, xw=xw, y=y,
                glat=glat, glon=glon, refs=refs, items=items, address=address, tel=tel, flags=r[0] >> 3, tail=tail)
     # an odd-length text keeps its pad byte as stored
-    for k in ('name', 'address'):
-        if out[k][-1:] == b'\0' and len(out[k].rstrip(b'\0')) % 2:
-            out[k] = out[k][:-1]
+    if out['name'][-1:] == b'\0' and len(out['name'].rstrip(b'\0')) % 2:
+        out['name'] = out['name'][:-1]
+    if out['address'][-1:] == b'\0' and len(out['address'].rstrip(b'\0')) % 2:
+        out['address'] = out['address'][:-1]
     return out
 
 
@@ -193,7 +223,7 @@ def parse_name_record(r):
 NAME_FOLD = {'Œ': 'OE', 'œ': 'oe', 'Ő': 'Ô', 'ő': 'ô', 'Ű': 'Û', 'ű': 'û', 'Ł': 'L', 'ł': 'l'}
 
 
-def facility_text(name):
+def facility_text(name: str):
     """A facility name in Latin-1, or None where a letter has no factory spelling. Other
     letters lose their accent (ZAKLADNI SKOLA, GLEDALISCE, KNIZNICA)."""
     out = []
@@ -353,7 +383,7 @@ def table_frames(at, groups, size, deflate):
     table = bytearray(up(size * n))
     body = bytearray()
     p = at + len(table)
-    tries = []
+    tries: list[tuple[int, int, int]] = []
     for _t, keys, _rows in groups:
         node, first, _ = build_trie(keys, CR, KW, ROW_W)
         tries.append((p + len(body), len(node) // 2, first))

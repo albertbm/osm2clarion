@@ -3,6 +3,8 @@
 """The road-shape record (kind 0x00fa) in the even pair of a level-1 background directory:
 header, a geometry unit of twelve layer pairs, then the shapes, one per drawn link chain."""
 import collections, math, os, re, struct, sys
+from dataclasses import dataclass, field
+from typing import Any
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_bg
 import clarion_format
@@ -73,6 +75,16 @@ CLASSES = {
     'ferry':          ((0, 10), 10, 10),
 }
 DEFAULT = ((5, 8), 7, 7)
+# A ramp's class is not its road's: factory code 3 is on classes 6-9 only (0 of 49,962 class 0-2 links), class 6
+# where level 4 carries the slip and 7 where not; codes 2 and 6 are class 2. rd_build names the kind: 'slip:trunk_link'.
+RAMPS = {'slip6': ((6, 6), 6, 6), 'slip': ((6, 7), 7, 7), 'connector': ((7, 2), 2, 3), 'loop': ((7, 2), 2, 3)}
+# A ring's class is its level's, not its road's: 6 on level 4, 7 on level 2 only, 9 on level 1 only (82,244 of 82,244 factory rings have one class).
+RAMPS.update(ring6=((6, 6), 6, 6), ring7=((6, 7), 7, 7), ring9=((4, 9), 7, 7))
+
+def highway(kind):
+    """The highway value of a road kind, without the ramp kind in front."""
+    return kind.rpartition(':')[2]
+
 # Factory classes 3 to 5 are numbered roads: every level-4 link of them carries a route number,
 # 260,899 of 260,899 on the QY8 card and 210,300 of 210,300 on QY7. A main street without one is class 6.
 UNNUMBERED = {'secondary': 'secondary_unnumbered', 'secondary_link': 'secondary_unnumbered_link'}
@@ -83,7 +95,7 @@ def road_kind(hw, ref):
 
 def layer_class(hw, level, layer=None):
     """(layer, class) for one OSM highway value at level 1 or 2."""
-    (l1, c1), c2, _ = CLASSES.get(hw, DEFAULT)
+    (l1, c1), c2, _ = RAMPS[hw.partition(':')[0]] if hw and ':' in hw else CLASSES.get(hw, DEFAULT)
     if level == 1:
         lay, cls = l1, c1
     else:
@@ -122,7 +134,7 @@ def shape_words(chain, nodes, name_off=0xffff, level=1, cls=None, styles=None, d
     # word 3 bits 14-12 = 7 on factory ring strings (Koln 89%, UK 95%, ~0% elsewhere): the
     # 3-bit code section 2 carries in w4. Word 4: word offset of the name entry, 0xffff = none
     # 3 on a one-way slip road: factory forks are carriageway 1 in, 1 on, slip 3 (UK 897, Norway 347)
-    code = 0x7000 if ring else FMT.slip_code if slip else 0
+    code = 0x7000 if ring else FMT.slip_code if slip is True else slip or 0   # slip may be the code itself: 0x2000 connector, 0x6000 loop
     if inside: code |= INSIDE       # the graph's w4 carries the same bits
     if level == 1: out = [cls << 12, code | FMT.shape_w3, name_off, FMT.shape_w5, *upper, 0x0000]
     else: out = [cls << 12, code, name_off, 0x0000, *upper, 0x0000]
@@ -177,6 +189,7 @@ OFF5 = frozenset()     # pick_level5 sets it: ways of a level-5 route left on le
 # is one piece but for a few islands: 36,320 of 36,432 nodes on QY7, 82,360 of 82,538 on QY8.
 LEVEL5_PART = 0.05     # a separate part stays on level 5 from this share of its km
 OFF4 = frozenset()     # pick_level5 sets it: numbered ways left off the coarse levels
+RING_LEVELS = {}       # rd_build.ring_kinds sets it: {way id: levels} of the ways of a ring whose ways disagreed
 # A numbered secondary road (class 5) is a level-2 road: on the factory tiles 0.1 to 2.2% of
 # class-5 link ends have a level above in Finland and Britain, 10 and 24% on two Norwegian
 # tiles, where class 3 has 91% and up. A profile lifts them all, or names the routes that go up.
@@ -192,6 +205,9 @@ def coarse_levels(hw, ref=None, junction=None, wid=None):
     """The coarse levels that carry a level-2 link of this way, highest first. Class 6, a
     main street with no number, stays off, and so does class 5 unless the profile lifts it. An unnumbered motorway, trunk or primary way goes
     in where it joins numbered roads (PIECES); ferries go in as the factory's do."""
+    if hw.startswith('loop:'): return ()    # factory code 6 has no upper link: 11,408 of 11,411
+    if wid in RING_LEVELS: return RING_LEVELS[wid]
+    hw = highway(hw)                        # a ramp goes up with the roads it joins, whatever its own class
     cls = CLASSES.get(hw, DEFAULT)[1]
     if cls not in NUMBERED and cls != 10 or wid in OFF4: return ()
     if not ref:
@@ -216,7 +232,7 @@ def route_rank(route):
 
 def route_class(ways):
     """The class most of a route's km are in."""
-    km = collections.Counter()
+    km = collections.defaultdict(float)
     for w in ways: km[CLASSES.get(w['hw'], DEFAULT)[1]] += way_km(w['nodes'])
     return max(km, key=lambda c: (km[c], -c))
 
@@ -448,6 +464,13 @@ def junctions(chains):
         for lid, a, b, inner in c: deg[a] += 1; deg[b] += 1
     return sum(1 for n in deg.values() if n >= 3)
 
+@dataclass
+class LastRecord:
+    items: list[Any] = field(default_factory=list)
+    index: dict[str, Any] = field(default_factory=dict)
+
+LAST = LastRecord()   # what the latest build_record call laid out
+
 def build_record(level, y0, x0, row, col, nodes, chains, layer=None, name_off=0xffff, name_offs=None, hws=None,
                  styles=None, country=None, dirs=None, gs=None, rings=None, area=None, uppers=None, slips=None, insides=None):
     """A level-1 or level-2 road-shape record and its compressed form, shapes grouped by layer.
@@ -456,7 +479,7 @@ def build_record(level, y0, x0, row, col, nodes, chains, layer=None, name_off=0x
     gs, level 1 only: {chain index: {node occurrence: G}} as shape_words takes it. G is the
     link-word index of the occurrence's section-4 sub-record, which depends on this record's
     layout; the layout does not depend on G's value, so build twice: once with placeholder
-    values to read the node word offsets off last_index, then with the real ones."""
+    values to read the node word offsets off LAST.index, then with the real ones."""
     assert country, 'build_record needs the country code'
     if hws is None: hws = [None] * len(chains)
     lc = [layer_class(hw, level, layer) for hw in hws]
@@ -466,7 +489,7 @@ def build_record(level, y0, x0, row, col, nodes, chains, layer=None, name_off=0x
     if uppers is None: uppers = [()] * len(chains)
     heads = [len(u) for u in uppers]
     shapes = [shape_words(c, nodes, name_offs[i] if name_offs else name_off, level, lc[i][1], styles[i], dirs[i], gs.get(i),
-                          ring=bool(rings and rings[i]), upper=uppers[i], slip=bool(slips and slips[i]),
+                          ring=bool(rings and rings[i]), upper=uppers[i], slip=slips[i] if slips else False,
                           inside=bool(insides and insides[i]))
               for i, c in enumerate(chains)]
     if level == 1: unit = [junctions(chains)] + [0xffff, 0x0000] * 12 + [0x0000]; first = 1
@@ -499,17 +522,17 @@ def build_record(level, y0, x0, row, col, nodes, chains, layer=None, name_off=0x
              0xffff, 0, 0, country, 0]
         plain = struct.pack('>22H', *w) + struct.pack('>%dH' % len(unit), *unit)
     comp = FMT.deflate(plain)
-    build_record.last_items = [item_words(shapes[i], level, (name_offs[i] if name_offs else name_off), country, area)
+    LAST.items = [item_words(shapes[i], level, (name_offs[i] if name_offs else name_off), country, area)
                                for i in order]
     # where each chain landed, in record words: the address files point at these
-    build_record.last_index = dict(code=code, unit=2 * w[7], shapes=[
+    LAST.index = dict(code=code, unit=2 * w[7], shapes=[
         dict(chain=i, at=2 * w[7] + at[i], layer=lc[i][0], cls=lc[i][1], length=len(shapes[i]),
              points=[(2 * w[7] + at[i] + o, lid, role) for o, lid, role in point_words(chains[i], level, styles[i], gs.get(i), heads[i])])
         for i in sorted(at)])
     return plain, comp
 
 def occurrence_words(index):
-    """{chain index: [record word offset of each node occurrence's x word]} from a last_index."""
+    """{chain index: [record word offset of each node occurrence's x word]} from a LAST.index."""
     return {S['chain']: [o for o, _, role in S['points'] if role in ('start', 'end')] for S in index['shapes']}
 
 STRING_HDR = {0: 7, 2: 8, 4: 9, 6: 10}   # words from the length word to the first point, by the type in word 0's top nibble

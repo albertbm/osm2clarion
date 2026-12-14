@@ -1,12 +1,63 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Clarion X08-03-00 or X08-02-00 map tile: read the container into objects and write it back. Header is 0x1000 bytes (strings, level table at 0x1ac, bbox table at 0x2ac, section table at 0x800); past it, each section has a table, directories and record blocks, all 256-byte aligned. Addresses are u32: (offset // 2048) << 8 | (offset % 2048) // 256."""
 import os, struct, sys, zlib
+from typing import NotRequired, TypedDict
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_format
 from tile_scan import ABSENT, EXT_BYTES, is_extended
 
 SLOTS = 32
 LEVEL_OFF, BBOX_OFF, SECT_OFF, TABLE1_OFF = 0x1ac, 0x2ac, 0x800, 0x1000
+
+class Rec(TypedDict):
+    k: int
+    raw: bytes
+    words: int
+    sub: NotRequired[int]
+
+# tag, block_off, block_end, off, end, taddr and table_words are set when a tile is read, not by the builders.
+class Slot(TypedDict):
+    body: bytes
+    recs: list[Rec]
+    tag: NotRequired[int]
+    block_off: NotRequired[int]
+    block_end: NotRequired[int]
+    ext: NotRequired[bool]
+
+class Dir(TypedDict):
+    kind: int
+    ab: tuple[int, int]
+    y: int
+    x: int
+    typ: int
+    box: tuple[int, int, int, int]
+    body: int
+    slots: dict[int, Slot]
+    nslots: int
+    off: NotRequired[int]
+    end: NotRequired[int]
+    empty_bodies: NotRequired[dict[int, bytes]]
+    _recs: NotRequired[dict[int, dict[int, tuple[bytes, bytes]]]]   # row -> col -> (plain, comp), kept by bg_encode
+
+class Level(TypedDict):
+    level: int
+    typ: int
+    dirs: list[Dir]
+
+class Section(TypedDict):
+    id: int
+    count: int
+    levels: list[Level]
+    taddr: NotRequired[int]
+    table_words: NotRequired[int]
+
+# (offset, kind, section[, level, dir]) for kind table, dir or blocks
+Order = tuple[int, str, *tuple[int, ...]]
+
+class Tile(TypedDict):
+    header: bytes | bytearray
+    sections: list[Section]
+    order: NotRequired[list[Order]]
 
 def addr_of(v): return (v >> 8) * 2048 + (v & 0xff) * 256
 def enc_addr(off):
@@ -21,8 +72,9 @@ def walk(d, off, elen):
         out.append((sid, [d[p+i*elen:p+(i+1)*elen] for i in range(cnt)])); p += cnt*elen
     return out, p
 
-def read_tile(d):
-    t = dict(header=bytearray(d[:TABLE1_OFF]), sections=[], order=[])
+def read_tile(d) -> Tile:
+    t = Tile(header=bytearray(d[:TABLE1_OFF]), sections=[])
+    order: list[Order] = []
     fmt = clarion_format.of_header(d[:TABLE1_OFF])
     levels, _ = walk(d, LEVEL_OFF, 4)
     sect_entries = []
@@ -35,37 +87,39 @@ def read_tile(d):
         nlev = len(lv)
         nw = struct.unpack_from('>H', d, taddr)[0]
         w = struct.unpack_from('>%dH' % nw, d, taddr)
-        sec = dict(id=sid, count=count, taddr=taddr, levels=[], table_words=nw)
-        si = len(t['sections']); t['order'].append((taddr, 'table', si))
+        sec = Section(id=sid, count=count, taddr=taddr, levels=[], table_words=nw)
+        si = len(t['sections']); order.append((taddr, 'table', si))
         for li, e in enumerate(lv):
             level, typ, cnt = e[0], e[1], struct.unpack('>H', e[2:])[0]
             o = w[1+li]
-            L = dict(level=level, typ=typ, dirs=[])
+            L = Level(level=level, typ=typ, dirs=[])
             if o != 0xffff:
                 glen, gcnt = w[o], w[o+1]
                 assert glen == 2 + 6*gcnt and gcnt == cnt, (glen, gcnt, cnt)
                 for k in range(gcnt):
                     y1, y0, x0, x1, z, tg = w[o+2+6*k:o+8+6*k]
-                    D = read_dir(d, addr_of((z << 16) | tg), box=(y1, y0, x0, x1), nslots=16 if level == 3 else SLOTS,
+                    doff = addr_of((z << 16) | tg)
+                    D = read_dir(d, doff, box=(y1, y0, x0, x1), nslots=16 if level == 3 else SLOTS,
                                 section=sid, typ=typ, fmt=fmt, wide=level in (1, 2))
                     di = len(L['dirs']); L['dirs'].append(D)
-                    t['order'].append((D['off'], 'dir', si, li, di))
+                    order.append((doff, 'dir', si, li, di))
                     if D['slots']:
-                        t['order'].append((min(s['block_off'] for s in D['slots'].values()), 'blocks', si, li, di))
+                        order.append((min(s['block_off'] for s in D['slots'].values() if 'block_off' in s), 'blocks', si, li, di))
             else:
                 assert cnt == 0
             sec['levels'].append(L)
         t['sections'].append(sec)
-    t['order'].sort()
+    order.sort()
+    t['order'] = order
     return t
 
-def read_dir(d, off, box, nslots=SLOTS, section=1, typ=None, fmt=clarion_format.DEFAULT, wide=False):
+def read_dir(d, off, box, nslots=SLOTS, section=1, typ=None, fmt=clarion_format.DEFAULT, wide=False) -> Dir:
     """typ is the level's type from the level table, which decides the slot body size.
     wide: the level may hold extended slots (tile_scan.is_extended). Such a slot has 'ext'
     set and a longer body, and a record after a flagged road pair carries 'sub' 1 to 4."""
     kind, a, b, y, x, dtyp = struct.unpack_from('>HHHHHH', d, off)
     body = clarion_format.slot_body(section, typ)   # not the kind word; 0x2146/0x2346 are section 1 too
-    D = dict(off=off, kind=kind, ab=(a, b), y=y, x=x, typ=dtyp, box=box, body=body, slots={}, nslots=nslots)
+    D = Dir(off=off, kind=kind, ab=(a, b), y=y, x=x, typ=dtyp, box=box, body=body, slots={}, nslots=nslots)
     p = off + 12
     for i in range(nslots):
         tag, ln0, x0 = struct.unpack_from('>III', d, p)
@@ -74,7 +128,7 @@ def read_dir(d, off, box, nslots=SLOTS, section=1, typ=None, fmt=clarion_format.
         raw = d[p+4:p+4+size]
         if tag != 0xffffffff:
             words = struct.unpack_from('>%dI' % (size//4), raw)
-            recs = []
+            recs: list[Rec] = []
             q = addr_of(tag)
             per = (4 if section == 1 else 3) if ext else 1
             k = 0
@@ -87,16 +141,16 @@ def read_dir(d, off, box, nslots=SLOTS, section=1, typ=None, fmt=clarion_format.
                     # zlib records: ln = compressed words, X = inflated words.
                     # raw records (no zlib magic): two parts of ln and X words.
                     n = 2*ln if fmt.is_zlib(d[q:q+2]) else 2*(ln + X)
-                    recs.append(dict(k=k, raw=d[q:q+n], words=X)); q += n
+                    recs.append(Rec(k=k, raw=d[q:q+n], words=X)); q += n
                     if lead and flagged:
                         lens = struct.unpack_from('>4H', raw, 8*(k+1))
                         subw = struct.unpack_from('>4H', raw, 8*(k+2))
                         for j in range(4):
                             if lens[j] == 0xffff: continue
                             n = 2*lens[j] if fmt.is_zlib(d[q:q+2]) else 2*(lens[j] + subw[j])
-                            recs.append(dict(k=k, sub=j+1, raw=d[q:q+n], words=subw[j])); q += n
+                            recs.append(Rec(k=k, sub=j+1, raw=d[q:q+n], words=subw[j])); q += n
                 k += 3 if lead else 1
-            D['slots'][i] = dict(tag=tag, body=raw, recs=recs, block_off=addr_of(tag), block_end=q)
+            D['slots'][i] = Slot(tag=tag, body=raw, recs=recs, block_off=addr_of(tag), block_end=q)
             if ext: D['slots'][i]['ext'] = True
         else:
             D.setdefault('empty_bodies', {})[i] = raw

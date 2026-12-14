@@ -24,6 +24,7 @@ import re
 import struct
 import sys
 from pathlib import Path
+from typing import TypedDict
 
 TOOLS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(TOOLS))
@@ -52,7 +53,9 @@ def card_file(fs, path):
 
 def point_ll(la, lo, x, y):
     """(lat, lon) of a point x, y (2048ths) inside the level-1 parcel la, lo."""
-    row, col = code_rc(la, lo)
+    rc = code_rc(la, lo)
+    assert rc is not None, (la, lo)
+    row, col = rc
     return (row + y / 2048) / 48, (col + x / 2048) / 32 - 924
 
 
@@ -124,6 +127,12 @@ class Ladders:
         return self.lvs[int(self.tree.nearest(self.point(p[1] * SQUEEZE, p[0])))], 'near'
 
 
+class Stats(TypedDict):
+    pairs: int
+    ladder: dict[str, int]
+    skipped: list[str]
+
+
 def build(nodes, ladders, codec):
     """(keys, rows, first records, second records, stats) of the junctions in nodes."""
     pairs = {}
@@ -175,7 +184,7 @@ def build(nodes, ladders, codec):
             rows.append(inter_io.row(lv, i, later))
         keys.append((u, start, len(rows) - start))
     keys = [(u, f, n) for u, (_, f, n) in zip(addr_links.shortest_keys([k[0] for k in keys]), keys)]
-    return keys, rows, firsts, seconds, dict(pairs=len(pairs), ladder=dict(how), skipped=sorted(skipped))
+    return keys, rows, firsts, seconds, Stats(pairs=len(pairs), ladder=dict(how), skipped=sorted(skipped))
 
 
 def main():
@@ -188,8 +197,6 @@ def main():
     a = ap.parse_args()
     P = clarion_profile.load(a.profile)
     fmt = P.fmt
-    if not fmt.refer_v5:
-        raise SystemExit('profile %s is format %s; INTER is written for X08-02 cards only' % (P.name, fmt.name))
     with fatread.Fat32(a.card) as fs:
         ic, _ = card_file(fs, '/REFER001/ICODE001.DAT')
         ordinal = icode_io.iso_ordinal(ic, P.country)
@@ -206,7 +213,7 @@ def main():
     keys, rows, firsts, seconds, st = build(nodes, Ladders(old), fmt.codec)
     if not firsts:
         raise SystemExit('no two named roads meet in the tiles')
-    out = inter_io.assemble(old.prefix, old.df, keys, rows, firsts, seconds, ordinal, fmt.deflate)
+    out = inter_io.assemble(old.prefix, old.df, keys, rows, firsts, seconds, ordinal, fmt.deflate, packed=old.packed)
     # what we wrote must read back as written
     back = inter_io.Inter(out)
     assert (back.keys, back.rows, back.first, back.second) == (keys, rows, firsts, seconds)

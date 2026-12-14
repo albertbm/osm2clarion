@@ -39,7 +39,7 @@ def main(argv):
         del argv[i:i + 2]
     src, dest = argv
 
-    nodes = {}       # id -> (lon, lat, tags)
+    nodes: dict[int, tuple[float, float, dict[str, str]]] = {}       # id -> (lon, lat, tags)
     relations = []   # (id, tags, [(ref, role)])
 
     class H(osmium.SimpleHandler):
@@ -57,6 +57,10 @@ def main(argv):
 
     used_devices = set()
     cams = []
+    def pos(n):
+        lon, lat, _ = nodes[n]
+        return lon, lat
+
     on_device = {}            # device node id -> its cameras, one per heading
     for rid, tags, members in relations:
         by_role = {}
@@ -67,7 +71,6 @@ def main(argv):
         used_devices.update(devices)
         frm = next((f for f in by_role.get('from', []) if f in nodes), None)
         to = next((t for t in by_role.get('to', []) if t in nodes), None)
-        pos = lambda n: nodes[n][:2]
         flat_section = frm is not None and to is not None and pos(frm) == pos(to)
         for device in devices:
             lon, lat, dtags = nodes[device]
