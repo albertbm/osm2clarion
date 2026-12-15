@@ -36,6 +36,8 @@ picks the chain:
             search is written from the rebuilt roads (build_inter.py),
             and with [build] point its POI search from OSM (build_point.py). Every other
             address file stays the card's. --base is the card image, only read.
+            With cws_url (or cws_apn) set in the profile or its local file, the cws step
+            writes the CARWINGS server into the card, as in generate mode.
             The factory step clears the work dir's copies of an earlier base; later steps
             refuse to run on them.
 
@@ -72,7 +74,7 @@ import clarion_profile
 
 GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'consent', 'cws', 'check']
 AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'addr', 'inter', 'point', 'master',
-              'card', 'check']
+              'card', 'cws', 'check']
 
 
 def run(*args, env=None):
@@ -171,7 +173,13 @@ def profile_with_cells(P, prof, base, work):
     return clarion_profile.load(path), path
 
 
-def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=None):
+def area_cws(P, args):
+    """(cws_url, cws_apn) for an area build: the profile's, or its local file's, which wins."""
+    raw = merge(P.raw, load_local(P, args.get('local')))
+    return raw.get('cws_url'), raw.get('cws_apn')
+
+
+def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=None, cws=(None, None)):
     """The steps for a profile in area mode: factory tiles stay, one area's roads are rebuilt."""
     areas = P.areas
     if area is None and len(areas) == 1: area = next(iter(areas))
@@ -399,6 +407,16 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         run(tool('drstr_refresh.py'), part, *['MAPAL001:' + os.path.basename(t) for t in tiles()],
             'MAPAL001:LEV3456R.DAT', *['%s=%d' % e for e in sorted(addr_card()[1].items())])
 
+    def cws_step():
+        """The server URL (and APN) written into CWS_SYS, as the generate chain does."""
+        url, apn = cws
+        if url is None and apn is None:
+            print('no cws_url: CWS_SYS stays as the base has it')
+            return
+        if not os.path.exists(part):
+            raise SystemExit('no card in progress (%s); run from the card step' % part)
+        cws_sys.report(cws_sys.write_card(part, url, apn))
+
     def check():
         """The card is renamed to OUT only when every file reads back as built, the rebuilt
         cell has roads that parse, and the index, MMAIN and DATA VERSION agree."""
@@ -459,7 +477,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
 
     return [('factory', factory), ('osm', osm_step), ('strip', strip), ('roads', roads_step),
             ('coarse', coarse), ('sec4', sec4), ('background', background), ('addr', addr), ('inter', inter), ('point', point),
-            ('master', master), ('card', card_step), ('check', check)]
+            ('master', master), ('card', card_step), ('cws', cws_step), ('check', check)]
 
 
 def consent_ok(code, output):
@@ -939,7 +957,7 @@ def main():
     if mode == 'area':
         plan = area_steps(P, prof, base, out, work, args.get('area'), args.get('osm'),
                           args.get('addresses') and os.path.abspath(expand(args['addresses'])),
-                          args.get('addr-area'))
+                          args.get('addr-area'), cws=area_cws(P, args))
     else:
         local = load_local(P, args.get('local'))
         plan, before = generate_steps(P, prof, base, out, work, args.get('area'), args.get('osm'), local, args)

@@ -225,5 +225,73 @@ class TestChain(unittest.TestCase):
         self.assertIn('cws', build.GENERATE_STEPS)
 
 
+AREA_PROFILE = ('name = "demo"\ncountry = 246\nformat = "x08-02"\n%s[build]\nmode = "area"\nlocal = "local.toml"\n'
+                '[source]\nosm = "x.osm.pbf"\n[areas.demo]\nrelations = [1]\ncells = ["B58R050R"]\n'
+                'bbox = [25.0, 61.0, 26.0, 62.0]\n[grid]\ncells = ["B58R050R"]\n')
+
+
+class TestAreaChain(unittest.TestCase):
+    """An area build writes cws_url itself, from the profile or its local file, as a generate build does."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.d = Path(d.name)
+
+    def profile(self, own='', local=''):
+        (self.d / 'profiles').mkdir(exist_ok=True)
+        p = self.d / 'profiles' / 'demo.toml'
+        p.write_text(AREA_PROFILE % own)
+        (self.d / 'local.toml').write_text(local)
+        return clarion_profile.load(str(p))
+
+    def plan(self, cws):
+        P = self.profile()
+        out = str(self.d / 'o.img')
+        return dict(build.area_steps(P, P.path, '/b.img', out, str(self.d), 'demo', None, cws=cws)), out + '.partial'
+
+    def test_the_step_runs_between_card_and_check(self):
+        self.assertEqual(build.AREA_STEPS[-3:], ['card', 'cws', 'check'])
+        self.assertEqual(list(self.plan((None, None))[0])[-3:], ['card', 'cws', 'check'])
+
+    def test_the_url_comes_from_the_local_file_the_profile_names(self):
+        P = self.profile(local='cws_url = "http://example.org/gw/"\ncws_apn = "net"\n')
+        self.assertEqual(build.area_cws(P, {}), ('http://example.org/gw/', 'net'))
+
+    def test_the_profile_may_set_it_and_the_local_file_wins(self):
+        self.assertEqual(build.area_cws(self.profile(own='cws_url = "http://p/"\n'), {}), ('http://p/', None))
+        P = self.profile(own='cws_url = "http://p/"\n', local='cws_url = "http://l/"\n')
+        self.assertEqual(build.area_cws(P, {}), ('http://l/', None))
+
+    def test_local_flag_names_another_file(self):
+        (self.d / 'other.toml').write_text('cws_url = "http://o/"\n')
+        self.assertEqual(build.area_cws(self.profile(), {'local': str(self.d / 'other.toml')}), ('http://o/', None))
+
+    def test_none_set_is_none(self):
+        self.assertEqual(build.area_cws(self.profile(), {}), (None, None))
+
+    def test_the_step_writes_the_card_in_progress(self):
+        plan, part = self.plan(('http://example.org/gw/', None))
+        Path(part).write_bytes(exfat_card(bytes(blank())))
+        with mock.patch('builtins.print'):
+            plan['cws']()
+        self.assertEqual(cws_sys.write_card(part, url='http://example.org/gw/', dry_run=True)[0][1],
+                         'http://example.org/gw/', 'the card already holds the URL')
+
+    def test_no_url_leaves_the_card_alone(self):
+        plan, part = self.plan((None, None))
+        Path(part).write_bytes(exfat_card(bytes(blank())))
+        before = Path(part).read_bytes()
+        with mock.patch('builtins.print') as said:
+            plan['cws']()
+        self.assertEqual(Path(part).read_bytes(), before)
+        self.assertIn('no cws_url', said.call_args[0][0])
+
+    def test_no_card_in_progress_is_said(self):
+        plan, _ = self.plan(('http://x/', None))
+        with self.assertRaisesRegex(SystemExit, 'card step'):
+            plan['cws']()
+
+
 if __name__ == '__main__':
     unittest.main()

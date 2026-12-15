@@ -93,10 +93,8 @@ class TestFinlandQY7(unittest.TestCase):
         self.assertEqual(loc['init']['country'], 'FI')
         lines = r.text.splitlines()
         build_at = next(i for i, l in enumerate(lines) if l.startswith('  ./build.py --profile'))
-        # the country build has no step that writes the URL, so the command to do it follows
-        self.assertIn('does not write the CARWINGS URL', lines[build_at + 1])
-        self.assertIn('cws_sys.py', lines[build_at + 2])
-        self.assertIn('--url https://cws.example/x', lines[build_at + 2])
+        self.assertIn('writes the CARWINGS URL to the card', lines[build_at + 1])
+        self.assertNotIn('cws_sys.py', r.text)
         self.assertEqual(r.downloads, ['https://download.geofabrik.de/europe/finland/finland-latest.osm.pbf'])
         self.assertTrue(os.path.exists(os.path.join(r.d, 'data', 'finland-latest.osm.pbf')))
 

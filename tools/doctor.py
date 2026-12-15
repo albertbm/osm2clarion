@@ -453,7 +453,7 @@ def check_inputs(mode, data, addr_source=None, exists=os.path.exists):
 
 
 def check_local_inputs(local):
-    """The local file's [data] keys, which a country build does not read."""
+    """The local file's [data] keys, which a country build does not read; it reads cws_url and cws_apn."""
     keys = sorted(local.get('data', {}))
     if not keys:
         return []
@@ -462,16 +462,9 @@ def check_local_inputs(local):
                    'Set them in the profile, or pass --osm and --addresses to build.py.')]
 
 
-def check_cws(cws_url, written=True):
-    """written: the build has a step that writes the URL to the card; a country build has none."""
-    if not written:
-        return [Result(WARN, 'cws_url', ('set, but a country build does not write it to the card' if cws_url else
-                                         'a country build leaves the card\'s CARWINGS and charging-station update '
-                                         'pointing at Nissan\'s server, which is gone'),
-                       'After the build, run `tools/cws_sys.py CARD.img --url URL`. Skip this if you do not use '
-                       'that feature.')]
+def check_cws(cws_url):
     if cws_url:
-        return [Result(OK, 'cws_url', 'set; the card\'s CARWINGS update points at your server')]
+        return [Result(OK, 'cws_url', 'set; the build writes it, so the card\'s CARWINGS update points at your server')]
     return [Result(WARN, 'cws_url', 'not set; the card\'s CARWINGS and charging-station update keeps pointing at '
                    'Nissan\'s server, which is gone',
                    'Set `cws_url` in your local file to a server you run. Skip this if you do not use that feature.')]
@@ -587,8 +580,9 @@ def run_checks(args, build, quick=False):
     results += check_inputs(mode, data, src.get('addr', {}).get('source'))
     if mode == 'area':
         results += check_local_inputs(local)
-    cws = raw.get('cws_url') or any(units.get(u, {}).get('cws_url') for u in unit_names)
-    results += check_cws(cws, written=mode != 'area')
+    # a country build has no unit name to look a unit's own value up by
+    cws = raw.get('cws_url') or (mode != 'area' and any(units.get(u, {}).get('cws_url') for u in unit_names))
+    results += check_cws(cws)
     return results
 
 
