@@ -1,8 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """fatwrite and fatedit on a small FAT32 image built in a temp dir, read back through fatread."""
+import calendar
 import contextlib
+import hashlib
 import io
 import os
+import shutil
+import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -33,6 +38,21 @@ def run_fatwrite(*args):
     return out.getvalue()
 
 
+def entry_of(img, folder, name):
+    """The raw 32-byte 8.3 entry of a file."""
+    rw = fatwrite.Fat32RW(img)
+    try:
+        return rw.find(folder, name)[1]
+    finally:
+        rw.f.close()
+
+
+def stamp(e, at):
+    """(year, month, day, hour, minute, second) of the time word at `at` and the date word after it."""
+    t, d = struct.unpack_from('<HH', e, at)
+    return (d >> 9) + 1980, d >> 5 & 15, d & 31, t >> 11, t >> 5 & 63, (t & 31) * 2
+
+
 class Card(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -60,6 +80,18 @@ class Card(unittest.TestCase):
         im.directory(top, root, root=True)
         return im.write(self.img)
 
+    def check_volume(self):
+        """The FAT copies agree, FSInfo counts the free clusters, and fsck_msdos finds nothing."""
+        rw = fatwrite.Fat32RW(self.img)     # refuses FAT copies that differ
+        info = rw.rd(rw.base + rw.fsinfo_sec * rw.bps, 512)
+        self.assertEqual(struct.unpack_from('<I', info, 488)[0], rw.nfree())
+        rw.f.close()
+        if shutil.which('fsck_msdos'):
+            out = subprocess.run(['fsck_msdos', '-n', fatimg.volume(self.img, self.img + '.vol')],
+                                 capture_output=True, text=True).stdout
+            self.assertNotIn('Found orphan', out)
+            self.assertNotIn('Fix?', out)
+
 
 class TestFatwriteCreate(Card):
     def test_new_entries_follow_the_folder_into_its_next_cluster(self):
@@ -75,6 +107,102 @@ class TestFatwriteCreate(Card):
         self.assertEqual(got['/MAPAL001/B60R080R.DAT'], b'B' * 600)
         self.assertEqual(got['/OTHER0.BIN'], other)
         self.assertEqual(len(got), 13 + 2 + 1)
+
+
+class TestFatwrite(Card):
+    WHEN = calendar.timegm((2021, 3, 4, 5, 6, 8))     # every field differs from the others
+
+    def setUp(self):
+        super().setUp()
+        old = os.environ.get('SOURCE_DATE_EPOCH')
+        os.environ['SOURCE_DATE_EPOCH'] = str(self.WHEN)
+        self.addCleanup(lambda: os.environ.pop('SOURCE_DATE_EPOCH') if old is None
+                        else os.environ.update(SOURCE_DATE_EPOCH=old))
+        self.card({'A.DAT': b'A' * 700, 'B.DAT': b'B' * 100, 'C.DAT': b'C' * 100})
+
+    def test_replace_create_and_delete_in_one_run(self):
+        a, n = self.source('a', b'a' * 1500), self.source('n', b'n' * 513)
+        run_fatwrite(self.img, '--write', 'MAPAL001:A.DAT=' + a, 'MAPAL001:+NEW.DAT=' + n, 'MAPAL001:-B.DAT')
+        self.assertEqual(listing(self.img), {'/MAPAL001/A.DAT': b'a' * 1500, '/MAPAL001/C.DAT': b'C' * 100,
+                                             '/MAPAL001/NEW.DAT': b'n' * 513})
+        self.check_volume()
+
+    def test_a_smaller_file_gives_its_clusters_back(self):
+        rw = fatwrite.Fat32RW(self.img); before = rw.nfree(); rw.f.close()
+        run_fatwrite(self.img, '--write', 'MAPAL001:A.DAT=' + self.source('a', b'a' * 10))
+        rw = fatwrite.Fat32RW(self.img); after = rw.nfree(); rw.f.close()
+        self.assertEqual(after, before + 1)
+        self.assertEqual(listing(self.img)['/MAPAL001/A.DAT'], b'a' * 10)
+        self.check_volume()
+
+    def test_the_entry_carries_the_write_time(self):
+        run_fatwrite(self.img, '--write', 'MAPAL001:A.DAT=' + self.source('a', b'a' * 10),
+                     'MAPAL001:+NEW.DAT=' + self.source('n', b'n'))
+        for name in ('A.DAT', 'NEW.DAT'):
+            self.assertEqual(stamp(entry_of(self.img, 'MAPAL001', name), 22), (2021, 3, 4, 5, 6, 8), name)
+        self.assertEqual(stamp(entry_of(self.img, 'MAPAL001', 'NEW.DAT'), 14), (2021, 3, 4, 5, 6, 8))
+        self.assertEqual(stamp(entry_of(self.img, 'MAPAL001', 'C.DAT'), 22)[:3], (2020, 1, 1))
+
+    def test_a_dry_run_writes_nothing(self):
+        with open(self.img, 'rb') as f:
+            before = hashlib.sha256(f.read()).digest()
+        out = run_fatwrite(self.img, '--dry-run', 'MAPAL001:A.DAT=' + self.source('a', b'a' * 1500), 'MAPAL001:-B.DAT')
+        self.assertIn('nothing written', out)
+        with open(self.img, 'rb') as f:
+            self.assertEqual(hashlib.sha256(f.read()).digest(), before)
+
+    def test_a_replace_never_creates(self):
+        with self.assertRaises(KeyError):
+            run_fatwrite(self.img, '--write', 'MAPAL001:NEW.DAT=' + self.source('n', b'n'))
+        self.assertNotIn('/MAPAL001/NEW.DAT', listing(self.img))
+
+    def test_a_create_never_replaces(self):
+        with self.assertRaises(AssertionError):
+            run_fatwrite(self.img, '--write', 'MAPAL001:+A.DAT=' + self.source('a', b'a'))
+        self.assertEqual(listing(self.img)['/MAPAL001/A.DAT'], b'A' * 700)
+
+
+class TestFatedit(Card):
+    LONG = 'a long name for a tile.dat'
+
+    def long_card(self):
+        """A folder with one 8.3 file and one that has a long name."""
+        im = fatimg.Img()
+        root, d = im.take(1), im.take(2)
+        alias = fatimg.short11('ALONGN~1.DAT')
+        im.directory([fatimg.entry('A.DAT', im.file(b'A' * 700), 700)] + fatimg.long_entries(self.LONG, alias)
+                     + [fatimg.entry(alias, im.file(b'L' * 600), 600)], d)
+        im.directory([fatimg.entry('MAPAL001', d[0], folder=True)], root, root=True)
+        im.write(self.img)
+
+    def test_a_long_name_is_found_and_kept(self):
+        self.long_card()
+        ed = fatedit.Editor(self.img)
+        self.assertEqual(ed.find('MAPAL001', self.LONG).size, 600)
+        ed.write('MAPAL001', self.LONG, b'l' * 1200)
+        ed.write('MAPAL001', 'A.DAT', b'a')
+        ed.close()
+        self.assertEqual(listing(self.img), {'/MAPAL001/A.DAT': b'a', '/MAPAL001/' + self.LONG: b'l' * 1200})
+        self.check_volume()
+
+    def test_a_new_long_name_carries_its_alias_checksum(self):
+        self.long_card()
+        ed = fatedit.Editor(self.img)
+        g = ed.write('MAPAL001', 'made by the editor.cmp', b'm' * 100)
+        ed.close()
+        self.assertEqual({e[13] for e in g.lfn}, {fatimg.checksum(bytes(g.short[0:11]))})
+        self.assertEqual(listing(self.img)['/MAPAL001/made by the editor.cmp'], b'm' * 100)
+        self.check_volume()
+
+    def test_delete_and_zero_free(self):
+        self.long_card()
+        ed = fatedit.Editor(self.img)
+        ed.delete('MAPAL001', self.LONG)
+        ed.zero_free()
+        free = ed.close()
+        self.assertEqual(listing(self.img), {'/MAPAL001/A.DAT': b'A' * 700})
+        self.assertEqual(free, fatimg.NCLUS - 1 - 2 - 2)     # the root, the folder's two clusters, A.DAT's two
+        self.check_volume()
 
 
 class TestFateditNames(Card):
