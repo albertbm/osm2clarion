@@ -11,9 +11,10 @@ import extract_cameras
 import extract_pois
 import osm_roads
 try:
+    import gen_roads_path
     import osm_turns
 except ImportError:
-    osm_turns = None
+    gen_roads_path = osm_turns = None
 
 
 @unittest.skipIf(osm_turns is None, 'pyosmium not installed')
@@ -132,6 +133,32 @@ class TestMetresNotDegrees(unittest.TestCase):
         south = (64.0 - b[1]) * 111320
         self.assertAlmostEqual(west, 500, delta=5)
         self.assertAlmostEqual(south, 500, delta=5)
+
+
+@unittest.skipIf(gen_roads_path is None, 'pyosmium not installed')
+class TestPocRouteJoin(unittest.TestCase):
+    def setUp(self):
+        self.old = dict(gen_roads_path._CACHE)
+        gen_roads_path._CACHE['v'] = dict(start='A', goal='B', box=[0, 0, 1, 1])
+
+    def tearDown(self):
+        gen_roads_path._CACHE.clear()
+        gen_roads_path._CACHE.update(self.old)
+
+    def way(self, wid, name, nodes):
+        return dict(id=wid, hw='residential', name=name, dir=0, nodes=nodes)
+
+    def test_streets_that_share_a_node_join_there(self):
+        ways = [self.way(1, 'A', [(1, 0.1, 0.1), (2, 0.2, 0.1)]), self.way(2, 'B', [(2, 0.2, 0.1), (3, 0.2, 0.2)])]
+        length, path, loc = gen_roads_path.route(ways)
+        self.assertEqual((length, path), (0.0, []))
+        self.assertEqual(gen_roads_path.join_point(ways, path, loc, 'A', 'B'), (0.2, 0.1))
+
+    def test_a_route_joins_at_its_last_node(self):
+        ways = [self.way(1, 'A', [(1, 0.1, 0.1), (2, 0.2, 0.1)]), self.way(2, None, [(2, 0.2, 0.1), (3, 0.3, 0.1)]),
+                self.way(3, 'B', [(3, 0.3, 0.1), (4, 0.3, 0.2)])]
+        length, path, loc = gen_roads_path.route(ways)
+        self.assertEqual(gen_roads_path.join_point(ways, path, loc, 'A', 'B'), (0.3, 0.1))
 
 
 if __name__ == '__main__':
