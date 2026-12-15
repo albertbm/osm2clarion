@@ -647,7 +647,8 @@ def line_node_failures(recs):
 def check_line_nodes(L1, L2, lev4, lev5, base=None):
     """The parcel-line rule at levels 1, 2, 4 and 5 (Navi.exe 0x33b814 takes a node with under three
     entries on a line for a parcel-line node, so an ordinary one there sends a search into the west
-    parcel). The failures may not outnumber the base card's, {level: count}; none on a generated card."""
+    parcel). A node that fails on the base card too is not held against the card, {level: the
+    base's line_node_failures}; a generated card may have none."""
     st = collections.Counter()
     notes = []
     for level, recs in ((1, L1), (2, L2nodes(L2)), (4, {pc: a for pc, (a, b) in lev4.items()}),
@@ -655,9 +656,11 @@ def check_line_nodes(L1, L2, lev4, lev5, base=None):
         bad = line_node_failures(recs)
         st['L%d nodes' % level] = sum(len(a['nodes']) for a in recs.values())
         st['L%d failing' % level] = len(bad)
-        allowed = (base or {}).get(level, 0)
-        if len(bad) > allowed:
-            notes.append('L%d: %d nodes break the parcel-line rule, the base has %d; first %s' % (level, len(bad), allowed, bad[:3]))
+        theirs = set((base or {}).get(level, ()))
+        new = [f for f in bad if f not in theirs]
+        if new:
+            notes.append('L%d: %d nodes break the parcel-line rule, %d of them not on the base; first %s'
+                         % (level, len(bad), len(new), new[:3]))
     return result('line_nodes', not notes, st, notes)
 
 
@@ -704,15 +707,18 @@ def lev_seam_failures(level, recs):
 
 def check_lev_seams(lev_card, lev_base=None):
     """No level-4 or level-5 edge entry of the card leads into a parcel, node or entry that is not
-    there: the factory parcels beside a rebuilt area held indexes of the nodes it replaced."""
+    there: the factory parcels beside a rebuilt area held indexes of the nodes it replaced. A node
+    whose entry leads nowhere on the base card too is not held against the card."""
     st = collections.Counter()
     notes = []
     for level in (4, 5):
         bad = lev_seam_failures(level, {pc: a for pc, (a, b) in lev_card.get(level, {}).items()})
-        allowed = len(lev_seam_failures(level, {pc: a for pc, (a, b) in lev_base.get(level, {}).items()})) if lev_base else 0
+        theirs = {f[:2] for f in lev_seam_failures(level, {pc: a for pc, (a, b) in (lev_base or {}).get(level, {}).items()})}
+        new = [f for f in bad if f[:2] not in theirs]
         st['L%d failing' % level] = len(bad)
-        if len(bad) > allowed:
-            notes.append('L%d: %d edge entries lead nowhere, the base has %d; first %s' % (level, len(bad), allowed, bad[:3]))
+        if new:
+            notes.append('L%d: %d edge entries lead nowhere, %d of them not on the base; first %s'
+                         % (level, len(bad), len(new), new[:3]))
     return result('lev_seams', not notes, st, notes)
 
 
@@ -2060,7 +2066,7 @@ def main(argv):
             cards[tag] = load_lev(fs.read(next(p for p, size, clus, mt in fs.walk()
                                                if size is not None and p.upper().endswith('/LEV3456R.DAT'))))
             fs.close()
-        base_bad = {lv: len(line_node_failures({k: v[0] for k, v in cards['base'].get(lv, {}).items()})) for lv in (4, 5)}
+        base_bad = {lv: line_node_failures({k: v[0] for k, v in cards['base'].get(lv, {}).items()}) for lv in (4, 5)}
         checks = [check_marker_vs_base(cards['card'], cards['base']), check_area_untouched(args.card, args.base, cells),
                   check_line_nodes({}, {}, cards['card'].get(4, {}), cards['card'].get(5, {}), base_bad),
                   check_hierarchy_blocks(cards['card'].get(4, {}), cards['card'].get(5, {})),
