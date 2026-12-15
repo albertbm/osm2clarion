@@ -75,9 +75,21 @@ class Gmina(unittest.TestCase):
 
     def test_the_card_spelling_of_a_gmina(self):
         S = settle.Settler(self.TREE, self.RECORDS, self.NAMES, settle.folder(V5))
-        self.assertEqual(S.kunta_of, {'lipno': 'LIPNO', 'gmina lipno': 'LIPNO (GMINA)', 'gmina osiek': 'OSIEK'})
+        self.assertEqual(S.kunta_of, {'lipno': 'LIPNO', 'gmina osiek': 'OSIEK'})
+        self.assertEqual(S.among, {'gmina lipno': ['LIPNO', 'LIPNO (GMINA)']}, 'either spelling may be the row elsewhere')
         out, _ = S.assign([row('Polna', 'gmina Lipno', 52.84, 19.17), row('Polna', 'Lipno', 52.80, 19.10)], boundary_keys=True)
         self.assertEqual([k for k, *_ in out], ['LIPNO (GMINA)', 'LIPNO'], 'the boundary decides, not the nearer record')
+
+    def test_the_same_gmina_name_in_two_parts_of_the_country(self):
+        # the card has the far rural gmina as a second LIPNO, with no (GMINA) row beside it
+        far = 'LIPNO' + settle.KUNTA_SEP + '6.9.5'
+        tree = dict(self.TREE, **{far: ((6, 9, 5), {'RADOMICE': 0})})
+        records = self.RECORDS + [(far, 'POLNA', 0, 51.92, 16.57)]
+        S = settle.Settler(tree, records, self.NAMES, settle.folder(V5))
+        self.assertEqual(S.among['gmina lipno'], sorted(['LIPNO', 'LIPNO (GMINA)', far]))
+        out, _ = S.assign([row('Polna', 'gmina Lipno', 51.921, 16.571), row('Polna', 'gmina Lipno', 52.84, 19.17),
+                           row('Polna', 'Lipno', 52.841, 19.171)], boundary_keys=True)
+        self.assertEqual([k for k, *_ in out], [far, 'LIPNO (GMINA)', 'LIPNO'])
 
     def test_a_boundary_no_row_is_named_after(self):
         rows = [row('Polna', 'Wrocław', 51.11, 17.03), row('Polna', 'gmina Nowa', 50.53, 21.45)]

@@ -187,15 +187,23 @@ class Settler:
             named[fold(kunta_name(k))].add(k)
         self.bykey = {name: min(rows) for name, rows in named.items() if len(rows) == 1}
         self.among = {}
+        self.sibling = {}     # key: {parent ladder: the row of the key's first spelling under it}
         self.kunta_of = {}
         for key, names in municipalities.items():
-            hit = set()
+            hit, first = set(), set()
             for n in names:
-                hit |= next((named[f] for f in map(fold, spellings(n)) if f in named), set())
+                rows = [named[f] for f in map(fold, spellings(n)) if f in named]
+                hit.update(*rows)
+                first |= rows[0] if rows else set()
             if len(hit) == 1:
                 self.kunta_of[self.municipality_key(key)] = hit.pop()
             elif hit:
+                # every row of any spelling: the name alone does not say which part of the country
+                # it is (gmina Boleslawiec is BOLESLAWIEC (GMINA) in one voivodeship and a second
+                # BOLESLAWIEC in another). The first spelling's row wins inside one parent.
                 self.among[self.municipality_key(key)] = sorted(hit)
+                for k in first:
+                    self.sibling.setdefault(self.municipality_key(key), {})[tree[k][0][:-1]] = k
         shared = {k for rows in self.among.values() for k in rows}
         self.merged = sorted(set(tree) - set(self.kunta_of.values()) - shared)
         self.streets = collections.defaultdict(lambda: collections.defaultdict(list))
@@ -269,7 +277,9 @@ class Settler:
                     idx = self._by_town(rows, idx, lat, lon, kunta, khow, c if isinstance(c, str) else '')
                     if not len(idx):
                         continue
+            prefer = self.sibling.get(c, {}) if cand else {}
             for i, k in zip(idx, cen.nearest(lat[idx], lon[idx])):
+                k = prefer.get(self.tree[k][0][:-1], k)
                 kunta[i] = k
                 if k != known:
                     khow[i] = tag
