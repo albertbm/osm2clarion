@@ -965,8 +965,11 @@ def bridge_dropped(l2_parcels, parcels, l2_hw, out, against, stats):
         if not free: continue
         for l, lid in zip(P2['links'], link_ids(P2['links'], 2)):
             cls = fa_encode.layer_class(l[5], 2)[1]; own = on.get((cls, lid))
-            if not own: continue
-            for end in (0, 1):
+            # a link none of whose level-1 links is of its way (two ways drawn over each other, each
+            # level keeping another of them) is named by the free links that join its two ends
+            if not own: own = {tuple(P2['nodes'][l[1]]['geo'])}; ends = (0,)
+            else: ends = (0, 1)
+            for end in ends:
                 g = tuple(P2['nodes'][l[end]]['geo'])
                 if g in own: continue
                 paths = [(g, [])]; seen = {g}; hit = None
