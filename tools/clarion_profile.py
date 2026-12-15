@@ -48,6 +48,8 @@ class Profile:
 
     def __init__(self, data, path=None):
         self.path = path
+        # where relative paths are read from; build.py names it in the copy it hands the tools
+        self.root = data.get('root') or (os.path.join(os.path.dirname(path), '..') if path else None)
         self.name = data.get('name') or os.path.basename(path or '').removesuffix('.toml')
         self.description = data.get('description', '')
         # ISO 3166 numeric, written into every section-2 record; None makes rd_build refuse
@@ -118,9 +120,9 @@ class Profile:
 
     def resolve(self, value):
         """A path from the profile, read relative to the repository root."""
-        if value is None or self.path is None or os.path.isabs(value):
+        if value is None or self.root is None or os.path.isabs(value):
             return value
-        return os.path.normpath(os.path.join(os.path.dirname(self.path), '..', value))
+        return os.path.normpath(os.path.join(self.root, value))
 
     def __repr__(self):
         return '<Profile %s cells=%d bounds=%s west=%s>' % (

@@ -159,7 +159,8 @@ def profile_with_cells(P, prof, base, work):
                       text, count=1, flags=re.M)
     if not n:
         raise SystemExit('profile %s has no [grid] table' % P.name)
-    # one level below the work dir, so the profile's relative paths still resolve to its parent
+    if 'root' not in P.raw:     # the copy lies in the work dir; its relative paths stay the profile's
+        text = 'root = %s\n' % json.dumps(os.path.normpath(P.root)) + text
     path = os.path.join(work, 'profiles', os.path.basename(P.path))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, 'w', encoding='utf-8') as f:
@@ -789,8 +790,7 @@ def load_local(P, path):
     lp = path or P.build.get('local')
     if not lp:
         return {}
-    lp = expand(lp)
-    lp = lp if os.path.isabs(lp) else os.path.join(os.path.dirname(os.path.dirname(P.path)), lp)
+    lp = P.resolve(expand(lp))
     if os.path.exists(lp):
         import tomllib
         with open(lp, 'rb') as f:
