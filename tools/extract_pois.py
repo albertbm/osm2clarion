@@ -135,7 +135,7 @@ def chain_code(brand):
 def phone_text(phone):
     """The first number of a phone tag, if it is plain ASCII digits, spaces and + - ( )."""
     p = (phone or '').split(';')[0].strip()
-    return p if p and len(p) <= 24 and all(c.isdigit() or c in ' +-()' for c in p) else None
+    return p if p and len(p) <= 24 and all(c in '0123456789 +-()' for c in p) else None
 
 
 DUP_M = 50     # two objects of one category this close with matching names are one facility
