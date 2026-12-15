@@ -10,6 +10,7 @@ import unittest
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fatedit
 import fatimg
 import fatread
 import fatwrite
@@ -45,13 +46,13 @@ class Card(unittest.TestCase):
             f.write(data)
         return path
 
-    def card(self, files, chain=None, others=()):
-        """An image with MAPAL001 holding `files` ({name: bytes}); `chain` names the folder's
+    def card(self, files, chain=None, others=(), folder='MAPAL001'):
+        """An image with one folder holding `files` ({name: bytes}); `chain` names the folder's
         clusters and `others` are (cluster, bytes) files of the root."""
         im = fatimg.Img()
         root = im.take(1)
         d = im.take(len(chain), chain) if chain else im.take(1)
-        top = [fatimg.entry('MAPAL001', d[0], folder=True)]
+        top = [fatimg.entry(folder, d[0], folder=True)]
         for k, (cluster, data) in enumerate(others):
             top.append(fatimg.entry('OTHER%d.BIN' % k, im.file(data, at=[cluster]), len(data)))
         im.next = max(im.fat) + 1
@@ -74,6 +75,30 @@ class TestFatwriteCreate(Card):
         self.assertEqual(got['/MAPAL001/B60R080R.DAT'], b'B' * 600)
         self.assertEqual(got['/OTHER0.BIN'], other)
         self.assertEqual(len(got), 13 + 2 + 1)
+
+
+class TestFateditNames(Card):
+    def test_a_legal_short_name_keeps_its_underscore(self):
+        self.card({'OLD.TXT': b'x'}, folder='VER_INFO')
+        ed = fatedit.Editor(self.img)
+        self.assertEqual(ed.short_alias('VER_INFO', 'DB_INFO.TXT'), (b'DB_INFO TXT', False))
+        self.assertEqual(ed.short_alias('VER_INFO', 'MKR-OPNG.DAT'), (b'MKR-OPNGDAT', False))
+        ed.write('VER_INFO', 'DB_INFO.TXT', b'GEURX-30-105-100\r\n')
+        ed.close()
+        self.assertEqual(listing(self.img)['/VER_INFO/DB_INFO.TXT'], b'GEURX-30-105-100\r\n')
+
+    def test_a_name_that_is_not_8_3_gets_a_long_name(self):
+        self.card({'OLD.TXT': b'x'})
+        ed = fatedit.Editor(self.img)
+        for name in ('lower.dat', 'A B.TXT', 'LONGERTHAN8.DAT', 'A.DATA', 'Þórsmörk.dat'):
+            alias, long_name = ed.short_alias('MAPAL001', name)
+            self.assertTrue(long_name, name)
+            self.assertEqual(len(alias), 11, name)
+            ed.write('MAPAL001', name, name.encode('utf-8'))
+        ed.close()
+        got = listing(self.img)
+        for name in ('lower.dat', 'A B.TXT', 'LONGERTHAN8.DAT', 'A.DATA', 'Þórsmörk.dat'):
+            self.assertEqual(got['/MAPAL001/' + name], name.encode('utf-8'))
 
 
 if __name__ == '__main__':
