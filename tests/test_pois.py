@@ -433,6 +433,41 @@ class TestPoiPoint(unittest.TestCase):
         self.assertEqual(keys('Daddi’s Pizza'), ["DADDI'S PIZZA", 'PIZZA'])
 
 
+class TestOrphanLadder(unittest.TestCase):
+    """A POI moved to the nearest town moves in the category search too."""
+
+    def test_the_category_records_take_the_new_ladder(self):
+        import contextlib, io
+        import shapely
+        from shapely.geometry import box
+        import build_poicap
+        for name, mod in (('point_io', point_io), ('cb', clarion_bg)):
+            self.addCleanup(setattr, build_poicap, name, getattr(build_poicap, name, None))
+            setattr(build_poicap, name, mod)
+        munis = {'Reykjavíkurborg': box(-22.1, 64.0, -21.6, 64.3), 'Akureyrarbær': box(-18.3, 65.6, -18.0, 65.75),
+                 'Hörgársveit': box(-18.6, 65.76, -18.0, 65.95)}     # no settlement point of its own
+        for g in munis.values():
+            shapely.prepare(g)
+        pois = [dict(name='Hótel Hjalteyri', cat=5, sub=3500, lat=65.85, lon=-18.19, muni='Hörgársveit')]
+        with contextlib.redirect_stdout(io.StringIO()):
+            merged, _ = poi_point.merge(TestPoiPoint.base_file(TestPoiPoint()), pois, TestPoiPoint.FOLD,
+                                        municipalities=list(munis.items()), allow_placeholder_refs=True,
+                                        allow_missing_ladder=True)
+            final = build_poicap.fix_orphan_ladders(merged, munis, pois)
+        p = point_io.Point(final)
+        hotel = len(p.names) - 1
+        akureyri = (0, 3, 0)
+        self.assertEqual(tuple(point_io.parse_name_record(p.names[hotel])['levels'][:3]), akureyri)
+        for slot in (278, 279):
+            runs = point_io.category_table(final, slot)
+            self.assertTrue(runs, slot)
+            for e in runs:
+                recs = [point_io.parse_data_record(final[e['rec_at'] + 40 * i:e['rec_at'] + 40 * i + 40]) for i in range(e['nrec'])]
+                mine = [r for r in recs if r['name_idx'] == hotel]
+                self.assertTrue(mine, slot)
+                self.assertEqual({tuple(r['levels'][:3]) for r in mine}, {akureyri}, slot)
+
+
 class TestNonLatinKeys(unittest.TestCase):
     """QY8 keys keep Greek and Cyrillic letters, folded as the 2017 card's facility keys are."""
 
