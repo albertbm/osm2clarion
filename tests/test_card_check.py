@@ -421,6 +421,32 @@ class TestRoadContinuity(unittest.TestCase):
         self.assertTrue(card_check.check_road_continuity(None, {}, {}, {}, {})['passed'])
 
 
+class TestRoundabouts(unittest.TestCase):
+    """A ring string needs ring links at its ends in its own parcel."""
+
+    def setUp(self):
+        import fa_encode
+        self.shape = fa_encode.build_record(1, 96, 898, 7, 9, [(100, 100), (300, 300)], [[(1, 0, 1, [])]],
+                                            hws=['primary'], country=352, rings=[True])[0]
+
+    def graph(self, w4):
+        return dict(nodes=[node(x=100, y=100, entries=[entry(other=1, w4=w4, id=1, cls=0x0999)]),
+                           node(x=300, y=300, entries=[entry(other=0, w4=w4, id=0x2001, cls=0x0999)])])
+
+    def test_ring_links_under_a_ring_string_pass(self):
+        c = card_check.check_roundabouts({(5, 5): self.graph(0x7002)}, {}, {(5, 5): self.shape})
+        self.assertTrue(c['passed'])
+
+    def test_plain_links_under_a_ring_string_fail(self):
+        c = card_check.check_roundabouts({(5, 5): self.graph(0x0002)}, {}, {(5, 5): self.shape})
+        self.assertFalse(c['passed'])
+
+    def test_ring_nodes_of_another_parcel_do_not_count(self):
+        L1 = {(5, 5): self.graph(0x0002), (45, 45): self.graph(0x7002)}
+        c = card_check.check_roundabouts(L1, {}, {(5, 5): self.shape})
+        self.assertFalse(c['passed'])
+
+
 class TestNoJunctionOnParcelLine(unittest.TestCase):
     def test_one_real_link_at_an_edge_node_is_fine(self):
         n = node(entries=[entry(cls=0x8000), entry(cls=1)])
