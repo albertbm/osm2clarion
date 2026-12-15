@@ -147,6 +147,14 @@ class TestCoarseShapes(unittest.TestCase):
         self.assertEqual((w[g + 12], w[g + 13]), (11, 1), 'layer 6: data at dword 11, one shape')
         self.assertEqual(list(w[g + 22:g + 22 + len(shapes[0])]), shapes[0])
 
+    def test_a_level5_parcel_with_no_background_is_refused_by_name(self):
+        shapes = [lev_roads.shape(5, 4, [[(0, 0), (100, 100)]], 12)]
+        w = [0x9400, 0xc600, 0xfa0, 0xffff, 0xffff, 0, 0, 0xffff, 0, 0xffff, 0] + [0xffff, 0] * 4 + [0, 0xffff, 0]
+        with self.assertRaises(SystemExit) as e:
+            lev_roads.road_block(struct.pack('>22H', *w), shapes, 352, where='row 7, column 0')
+        self.assertIn('row 7, column 0', str(e.exception))
+        self.assertIn('0xfa0', str(e.exception))
+
     def test_chains_join_one_route(self):
         a = dict(id=1, hw='trunk', ref='1', nodes=[(0, 0), (1, 0)])
         b = dict(id=2, hw='trunk', ref='1', nodes=[(2, 0), (1, 0)])
