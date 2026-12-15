@@ -279,6 +279,23 @@ class TestEdgeTwins(unittest.TestCase):
         self.assertGreater(n, 0)
         self.assertEqual(bad, [])
 
+    def test_two_points_on_one_line_key_move_alike_on_both_sides(self):
+        """A dead end on the line and a crossing 0.4 units north of it share a key. Both parcels
+        must move the crossing to the same free key, or the road is cut there."""
+        line, lat, u = -22.0 + 1.875 / 60 * 2, 64.13, rd_build.PSIZE[1][1] / 2048
+        a = dict(id=1, hw='residential', name='A', ref=None, nodes=[(line - 0.004, lat - 0.0004), (line, lat)])
+        y = lat + 0.4 * u
+        b = dict(id=2, hw='residential', name='B', ref=None,
+                 nodes=[(line - 0.004, y + 0.0003), (line + 0.004, y - 0.0003)])
+        parcels = rd_build.build_graphs([a, b], 'B60R080R', 1, True)
+        ends = {pc[3]: [k for l in P['links'] if l[3] == 2 for k in l[:2] if k[0] in (0, 2047)]
+                for pc, P in parcels.items()}
+        self.assertEqual(len(ends[1]), 1, 'the west half of B ends on the line')
+        self.assertEqual(ends[1][0][0], 2047)
+        self.assertEqual(ends[2], [(0, ends[1][0][1])], 'and the east half starts at the same key')
+        a_end = [k for P in parcels.values() for l in P['links'] if l[3] == 1 for k in l[:2]]
+        self.assertNotIn((2047, ends[1][0][1]), a_end, 'the dead end is not B\'s twin')
+
     def test_a_crossing_beside_a_corner_keeps_its_twin(self):
         lon, lat, u = -22.0 + 1.875 / 60 * 3, 64.125, 1.875 / 60 / 2048
         w = dict(id=1, hw='secondary', name='A', ref='26',
