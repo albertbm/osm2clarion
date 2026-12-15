@@ -8,6 +8,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import extract_cameras
 import extract_pois
+import osm_roads
 try:
     import osm_turns
 except ImportError:
@@ -73,6 +74,34 @@ class TestPhoneText(unittest.TestCase):
 
     def test_what_passes_encodes_as_ascii(self):
         self.assertEqual(extract_pois.phone_text('(09) 123-4567').encode('ascii'), b'(09) 123-4567')
+
+
+class TestCarAccess(unittest.TestCase):
+    def why(self, **tags):
+        return osm_roads.keep(dict(tags, highway='residential'))
+
+    def test_vehicle_no_closes_the_road(self):
+        self.assertEqual(self.why(vehicle='no'), 'closed to cars')
+        self.assertEqual(self.why(access='yes', vehicle='no'), 'closed to cars')
+
+    def test_a_specific_yes_opens_a_general_no(self):
+        self.assertIsNone(self.why(access='no', motor_vehicle='yes'))
+        self.assertIsNone(self.why(access='private', motorcar='yes'))
+        self.assertIsNone(self.why(vehicle='no', motor_vehicle='designated'))
+
+    def test_a_specific_no_closes_a_general_yes(self):
+        self.assertEqual(self.why(motor_vehicle='yes', motorcar='no'), 'closed to cars')
+
+    def test_what_was_closed_stays_closed(self):
+        self.assertEqual(self.why(access='no'), 'closed to cars')
+        self.assertEqual(self.why(motor_vehicle='private'), 'closed to cars')
+        self.assertEqual(self.why(access='no', motor_vehicle='agricultural'), 'closed to cars')
+        self.assertEqual(self.why(access='no', bicycle='yes'), 'closed to cars')
+
+    def test_open_roads_stay_open(self):
+        self.assertIsNone(self.why())
+        self.assertIsNone(self.why(access='destination'))
+        self.assertIsNone(self.why(motor_vehicle='agricultural'))
 
 
 if __name__ == '__main__':
