@@ -46,9 +46,32 @@ types mixed on QY7 (2,932 of 52,292 layer-3 groups at level 1 on four tiles mix 
 A tile names its own format in its FORMAT VERSION string, so a reader takes it from the
 header; a writer takes it from the profile's `format`.
 """
+import os
 import zlib
 
 FORMAT_OFF = 0xa0
+
+
+# Letters with a stroke or a ligature have no accent to drop (NFKD leaves them whole): a
+# Latin-1 card spells GENERAŁA as GENERA?A. With PLAIN_LETTERS set they take the letters of
+# PLAIN; unset, text() is as it always was. A profile's [build] plain_letters sets it when the
+# profile is loaded (plain_letters()), and through O2C_PLAIN_LETTERS in the tools build.py
+# then runs, also those that read a format off a file and never see the profile.
+PLAIN_ENV = 'O2C_PLAIN_LETTERS'
+PLAIN_LETTERS = os.environ.get(PLAIN_ENV) == '1'
+
+
+def plain_letters(on):
+    global PLAIN_LETTERS
+    PLAIN_LETTERS = bool(on)
+    if on:
+        os.environ[PLAIN_ENV] = '1'
+    else:
+        os.environ.pop(PLAIN_ENV, None)
+
+
+PLAIN = {'Ł': 'L', 'ł': 'l', 'Đ': 'D', 'đ': 'd', 'Ħ': 'H', 'ħ': 'h', 'ı': 'i', 'Œ': 'OE', 'œ': 'oe', 'Ŧ': 'T', 'ŧ': 't',
+         'ẞ': 'SS', 'Ŋ': 'N', 'ŋ': 'n', 'ĸ': 'k', 'Ŀ': 'L', 'ŀ': 'l'}
 
 
 class Format:
@@ -109,7 +132,7 @@ class Format:
             return s.encode(self.codec)
         except UnicodeEncodeError:
             import unicodedata
-            return ''.join(c if ord(c) < 256 else unicodedata.normalize('NFKD', c)[0] for c in s).encode(self.codec, 'replace')
+            return ''.join(c if ord(c) < 256 else (PLAIN_LETTERS and PLAIN.get(c)) or unicodedata.normalize('NFKD', c)[0] for c in s).encode(self.codec, 'replace')
 
     def is_zlib(self, raw):
         return raw[:2] == self.zmagic

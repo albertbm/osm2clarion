@@ -611,7 +611,12 @@ def put(D, level, row, col, items, country, keep):
     section, _ = fa_encode.names_section(labels, None if keep and level == 5 else subs, base)
     plain = rd_build.replace_names(bg['plain'], section) if keep else rd_build.merge_names(bg['plain'], section)
     if level == 5:
-        D['rows'][row][col] = dict(plain=road_block(plain, shapes, None if keep else country))
+        try:
+            D['rows'][row][col] = dict(plain=road_block(plain, shapes, None if keep else country))
+        except struct.error:
+            # the header's offsets are 16-bit words of four bytes: nothing is dropped to make it fit
+            raise SystemExit('level 5 parcel (%d, %d): its %d road shapes do not fit the record\'s 16-bit offsets; '
+                             'put fewer routes on level 5 ([roads] level5_share)' % (row, col, len(shapes)))
     else:
         code = struct.unpack_from('>2H', plain, 0)
         D['rows'][row][col * ppc + ppc - 1] = dict(plain=plain)

@@ -4,6 +4,7 @@
 import struct
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -325,6 +326,26 @@ class Join(unittest.TestCase):
         (e,), _ = build_addr_country.place(addr_links.Links(recs, named_only=True), ents, addr_links.NAME_REACH, join_up=True)
         return sorted((r['la'], r['lo_word'], [(it['first'], it['last']) for it in r['items']]) for r in e['ranges'])
 
+    def test_a_place_with_no_street_names_is_numbered_on_its_unlabelled_roads(self):
+        # WOLA's houses stand by a road with no label; KATU beside it keeps to its own name
+        lat, lon = 62.24, 25.74
+        run = lambda y: [dict(word=55 + 5 * i, link=1, role='end' if i else 'start', lon=lon + 0.002 * i, lat=y) for i in range(2)]
+        rec = dict(code=list(addre_io.parcel_words(lat, lon + 0.001)), unit=22,
+                   shapes=[dict(label='', at=48, links=[dict(id=1, way=7)], points=run(lat)),
+                           dict(label='1=KATU', at=148, links=[dict(id=1, way=8)], points=run(lat + 0.01))])
+        k = 0.005
+        places = {(int((lon + 0.001) / k), int(lat / k)): {'WOLA'}}
+        links = addr_links.Links([rec], named_only=True, places=places, place_cell=k)
+        self.assertEqual(sorted(links.byname), ['KATU', 'WOLA'])
+        self.assertEqual(len(links.items), 2)
+        rows = [dict(street='Wola', num=str(n), letter='', post=1, town='Wola', lat=lat + 0.0001, lon=lon + 0.0002 + 0.0004 * i)
+                for i, n in enumerate((1, 3, 5))]
+        ents, _ = build_addr_country.group(rows, lambda r: (None, (6, 1, 1)), lambda s: s, lambda r: [r['street']])
+        (e,), skipped = build_addr_country.place(links, ents, addr_links.NAME_REACH, join_up=True)
+        self.assertEqual((skipped, [(it['first'], it['last']) for r in e['ranges'] for it in r['items']]), ([], [(1, 5)]))
+        self.assertEqual(addr_links.Links([rec], named_only=True).items.__len__(), 1, 'no place list: labelled roads only')
+        self.assertEqual([r[0] for r in addr_links.named_roads(links, str)], ['KATU'], 'the unlabelled road is no street of its own')
+
     def test_a_second_street_of_the_name_keeps_its_numbers(self):
         west, east = self.two_streets((1, 3, 5, 7), (1, 3, 5, 7))
         self.assertEqual((west[2], east[2]), ([(1, 7)], [(1, 7)]))
@@ -529,6 +550,27 @@ class Resolve(unittest.TestCase):
         self.assertEqual(v[2] - v[1], 5, 'a QY7 tile repeats it')
         self.assertNotIn('style word', ' '.join(self.bad({code: (plain, None)}, code, [(2, 0x40, v[1]), (3, 0x40, v[2])], styled=True)))
 
+    def test_a_place_street_may_lie_on_a_road_without_a_label_and_on_no_other(self):
+        # the standard check wants a street's name in the road's own label; a village filed under
+        # its place name ([addr] place_streets) lies on roads that have none
+        code, plain, v = self.record(5, [[(1, 0, 1, [])]])
+        recs = {code: (plain, None)}
+        rec = dict(lat=code[0], lon=code[1], refs=[(2, 0x40, v[0]), (3, 0x40, v[1])])
+
+        def label_failures(street, places=frozenset()):
+            return [b for b in addr_resolve.resolve(self.Card(recs, False), rec, street, places)[1] if 'shape label' in b]
+        self.assertEqual(len(label_failures('WOLA')), 2, 'without the list the check is as strict as it was')
+        self.assertEqual(label_failures('WOLA', frozenset({'WOLA'})), [])
+        self.assertEqual(len(label_failures('KATU', frozenset({'WOLA'}))), 2, 'a name that is no place')
+        named = addr_resolve.shape_index.shapes_of
+
+        def labelled(plain, bg, codec='utf-8'):
+            code_, unit, shapes = named(plain, bg, codec)
+            return code_, unit, [dict(s, label='1=POLNA') for s in shapes]
+        with unittest.mock.patch.object(addr_resolve.shape_index, 'shapes_of', labelled):
+            self.assertEqual(len(label_failures('WOLA', frozenset({'WOLA'}))), 2, 'a place name on another street')
+            self.assertEqual(label_failures('POLNA', frozenset({'WOLA'})), [])
+
     def test_a_record_that_ends_on_a_parcel_line(self):
         west, pw, vw = self.record(5, [[(1, 1, 2, [])]])
         east, pe, ve = self.record(6, [[(1, 3, 4, [])]])
@@ -540,6 +582,23 @@ class Resolve(unittest.TestCase):
         self.assertIn('the hop does not go on from the same place',
                       ' '.join(self.bad({west: (pw, None), off: (po, None)}, west,
                                         [(2, 0x40, vw[1]), (2, 0x40, vw[2]), (0x50, 0x40, vo[5]), (3, 0x40, vo[4])])))
+
+
+class Joined(unittest.TestCase):
+    """The share of same-parity neighbours that must join is 90% unless the caller names another."""
+
+    def streets(self, runs):
+        s = addr_resolve.Streets()
+        for first, last in runs:
+            s.runs.setdefault(first % 2, []).append((first, last))
+        return s
+
+    def test_the_default_share_and_a_lower_one(self):
+        gaps = [(1, 5), (7, 9), (13, 15), (19, 21)]          # one join of three pairs
+        self.assertFalse(self.streets(gaps).ok())
+        self.assertFalse(self.streets(gaps).ok(0.5))
+        self.assertTrue(self.streets(gaps).ok(0.3))
+        self.assertTrue(self.streets([(1, 5), (7, 9), (11, 15)]).ok())
 
 
 class Layout(unittest.TestCase):
