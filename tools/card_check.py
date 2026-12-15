@@ -834,7 +834,7 @@ def check_roundabouts(L1, L2, SH1, fmt=None):
             st['1:section-1 ring strings (code 7 in word 3)'] += flagged
             if flagged:
                 ends = sh['ends']
-                both_ring = all((p in {(x, y) for pc2, x, y in ring_nodes[1]}) for pair in ends for p in pair)
+                both_ring = all((pc, *p) in ring_nodes[1] for pair in ends for p in pair)
                 st['1:ring strings with ring-flagged entries at both ends'] += both_ring
     # the w4&0x7000 mask and the header-word-3 flag should agree on every ring string this
     # writer produced; whether the factory's OWN two fields agree is unsettled (Koln and
