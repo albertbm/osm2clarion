@@ -40,7 +40,6 @@ import shape_index  # noqa: E402
 from addr_resolve import code_rc  # noqa: E402
 
 NEAR_KM = 5.0
-SQUEEZE = math.cos(math.radians(62))
 
 
 def card_file(fs, path):
@@ -113,9 +112,8 @@ class Ladders:
                     lvs.append(lv)
         self.byname = {n: (np.array([p for p, _ in v]), [lv for _, lv in v]) for n, v in named.items()}
         self.lvs = lvs
-        # lon squeezed by cos 62 degrees, so the planar nearest is near enough the true one
-        self.tree = STRtree(points([(lon * SQUEEZE, lat) for lat, lon in pts]))
-        self.point = points
+        self.plane = addr_links.Plane([lon for _, lon in pts], [lat for lat, _ in pts])
+        self.tree = STRtree(self.plane.points([lon for _, lon in pts], [lat for lat, _ in pts]))
 
     def __call__(self, name, p):
         if name in self.byname:
@@ -124,7 +122,7 @@ class Ladders:
             i = int(d.argmin())
             if d[i] <= NEAR_KM:
                 return lvs[i], 'name'
-        return self.lvs[int(self.tree.nearest(self.point(p[1] * SQUEEZE, p[0])))], 'near'
+        return self.lvs[int(self.tree.nearest(self.plane.points(p[1], p[0])[0]))], 'near'
 
 
 class Stats(TypedDict):
