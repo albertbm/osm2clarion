@@ -404,6 +404,33 @@ class TestNewLabels(unittest.TestCase):
         self.assertEqual(st['names_added'], 3)
         self.assertIsNone(bg_osm.redraw(a, new, 1, LON, LAT, W, H, bg_osm.new_stats()))   # a second pass adds nothing
 
+    def test_names_dropped_to_fit_are_not_counted_or_reserved(self):
+        from shapely.geometry import Point
+        plain = record({7: [sq(10, 10, 100, 100, 0xc115)]})
+        for thin in (False, True):
+            with self.subTest(thin=thin):
+                items = [('p_museum', Point(LON + 0.9 * W, LAT + 0.5 * H), 'Muzeum'),
+                         ('p_museum', Point(LON + 1.1 * W, LAT + 0.5 * H), 'Muzeum')]
+                if thin:
+                    items.append(('forest', geo(200, 200, 600, 600)))
+                a = areas_of(self, items, themes=('green', 'names'))
+                key = (1, round(LON / W), round(LAT / H))
+                prior = (LON, LAT, LON, LAT, b'PRIOR')
+                a.placed[key] = [prior]
+                st = bg_osm.new_stats()
+                with mock.patch.object(bg_osm, 'MAX_PLAIN', len(plain)):
+                    new = bg_osm.redraw(a, plain, 1, LON, LAT, W, H, st)
+                self.assertEqual(st['thinned'] > 0, thin)
+                self.assertEqual(st['kept_big'], 0 if thin else 1)
+                self.assertFalse(parsed(new or plain)['sections'].get('names'))
+                self.assertEqual((st['names_added'], st['icons_added']), (0, 0))
+                self.assertEqual(a.placed[key], [prior])
+                # The same name in the next parcel is still eligible for placement.
+                rect = box(LON + W, LAT, LON + 2 * W, LAT + H)
+                labels, icons = bg_osm.new_labels(a, 1, rect, rect, LON + W, LAT, W, H, set())
+                self.assertEqual([label[4] for label in labels], [b'MUZEUM'])
+                self.assertEqual(len(icons), 1)
+
     def test_a_waterway_is_as_long_as_its_joined_ways(self):
         from shapely.geometry import Point
         a, b = LineString([(17, 51), (17.5, 51)]), LineString([(17.5, 51), (18, 51)])
