@@ -210,6 +210,28 @@ class TestAreaStripScope(unittest.TestCase):
             self.assertEqual(sorted(os.path.basename(t) for t in tiles), sorted([cells[0] + '.DAT', 'LEV3456R.DAT']))
 
 
+class TestAreaCoarseScope(unittest.TestCase):
+    def test_the_coarse_step_names_the_areas_cells(self):
+        with tempfile.TemporaryDirectory() as d:
+            P = clarion_profile.load('finland')
+            plan = dict(build.area_steps(P, P.path, '/b.img', os.path.join(d, 'o.img'), d, 'jyvaskyla', None))
+            seen = []
+            old = build.run
+            def run(*args):
+                seen.append(args)
+                Path(args[-2]).write_bytes(b'coarse roads')
+            build.run = run
+            Path(d, 'MAPAL001').mkdir()
+            try:
+                plan['coarse']()
+            finally:
+                build.run = old
+            args = seen[0]
+            self.assertIn('lev_add_roads.py', args[0])
+            self.assertEqual(args[args.index('--cells') + 1], ','.join(P.areas['jyvaskyla']['cells']))
+
+            self.assertEqual(Path(d, 'MAPAL001', 'LEV3456R.DAT').read_bytes(), b'coarse roads')
+
 class TestCloneMakesFolder(unittest.TestCase):
     def test_parent_folder_is_created(self):
         with tempfile.TemporaryDirectory() as d:

@@ -2,8 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Coarse road shapes, chained level-2 shapes, edge twins across parcels, and the region
 road selector. Inputs are built in code; nothing here needs a card or an OSM extract."""
+import contextlib
+import io
+import os
 import struct
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -369,6 +373,43 @@ class TestSealSeams(unittest.TestCase):
         before = D['rows'][0][1]['raw']
         self.assertFalse(lev_graph.seal_seams({4: D}, {4: set()}, {4: set()}))
         self.assertEqual(D['rows'][0][1]['raw'], before)
+
+
+class TestSealOverTheCutCells(unittest.TestCase):
+    """lev_add_roads seals towards the cells road_strip cut, which in area mode are the area's."""
+    AREA, OTHER = 'B58R058R', 'B58R050R'      # level-4 columns 0 and 1 of the directory below
+
+    def lev(self):
+        import clarion_format
+        rec = TestSealSeams.record(self, 5)     # in column 1, with an edge entry west into column 0
+        D = dict(box=(0, 88, 936, 0), cols=11, rows=[[None, rec] + [None] * 9])
+        return dict(fmt=clarion_format.DEFAULT, sections=[dict(id=1, levels=[]), dict(id=2, levels=[dict(level=4, typ=0, dirs=[D])])])
+
+    def sealed(self, cells):
+        import lev_add_roads
+        return lev_add_roads.seal(self.lev(), {4: dict(rows=[None], cols=11)}, cells)['L4 entries']
+
+    def test_a_kept_parcel_beside_the_area_is_sealed(self):
+        self.assertEqual(self.sealed([self.AREA]), 1)
+
+    def test_a_parcel_inside_the_cells_is_taken_for_cut(self):
+        self.assertEqual(self.sealed([self.AREA, self.OTHER]), 0)
+
+    def test_the_cells_come_from_the_command_line(self):
+        import lev_add_roads
+        seen = {}
+        old = lev_add_roads.add
+        lev_add_roads.add = lambda src, out, P, ways, l2_tiles=(), cells=None: seen.update(cells=cells) or ({3: (0,) * 4, 4: (0,) * 4, 5: (0,) * 4}, 0)
+        self.addCleanup(setattr, lev_add_roads, 'add', old)
+        with tempfile.TemporaryDirectory() as d:
+            roads = os.path.join(d, 'roads.json')
+            with open(roads, 'w') as f:
+                f.write('[]')
+            with contextlib.redirect_stdout(io.StringIO()):
+                lev_add_roads.main(['--profile', 'finland', '--cells', self.AREA, 'in.DAT', 'out.DAT', roads])
+                self.assertEqual(seen['cells'], [self.AREA])
+                lev_add_roads.main(['--profile', 'finland', 'in.DAT', 'out.DAT', roads])
+                self.assertIsNone(seen['cells'])
 
 
 class TestQuantClamp(unittest.TestCase):
