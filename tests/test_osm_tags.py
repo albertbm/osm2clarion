@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""How the extractors read OSM tags: turn restrictions, access, camera headings, phone numbers."""
+import os
+import sys
+import unittest
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+sys.path.insert(0, os.path.join(ROOT, 'tools'))
+try:
+    import osm_turns
+except ImportError:
+    osm_turns = None
+
+
+@unittest.skipIf(osm_turns is None, 'pyosmium not installed')
+class TestTurnRestrictions(unittest.TestCase):
+    def kind(self, **tags):
+        return osm_turns.car_restriction({k.replace('__', ':'): v for k, v in tags.items()})
+
+    def test_a_plain_ban_binds_cars(self):
+        self.assertEqual(self.kind(restriction='no_left_turn'), ('no_left_turn', None))
+        self.assertEqual(self.kind(restriction__motorcar='no_u_turn'), ('no_u_turn', None))
+        self.assertEqual(self.kind(restriction__motor_vehicle='no_u_turn'), ('no_u_turn', None))
+
+    def test_a_truck_ban_is_not_a_car_ban(self):
+        kind, why = self.kind(restriction__hgv='no_right_turn')
+        self.assertEqual(kind, '')
+        self.assertIn('other vehicles', why)
+
+    def test_a_ban_cars_are_exempt_from_is_dropped(self):
+        for exempt in ('motorcar', 'bus;motorcar', 'psv; motor_vehicle'):
+            kind, why = self.kind(restriction='no_straight_on', **{'except': exempt})
+            self.assertEqual(kind, '', exempt)
+            self.assertIn('exempt', why)
+
+    def test_an_exemption_for_others_keeps_the_ban(self):
+        self.assertEqual(self.kind(restriction='no_left_turn', **{'except': 'bus;taxi'}), ('no_left_turn', None))
+
+    def test_only_restrictions_are_no_bans(self):
+        self.assertNotIn('only_straight_on', osm_turns.PROHIBIT)
+        self.assertNotIn('only_right_turn', osm_turns.PROHIBIT)
+
+
+if __name__ == '__main__':
+    unittest.main()
