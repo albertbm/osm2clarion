@@ -384,6 +384,9 @@ class TestAreaRoads(unittest.TestCase):
         self.assertEqual(osm_roads.oneway({'oneway': 'yes'}), 1)
         self.assertEqual(osm_roads.oneway({'oneway': '-1'}), -1)
         self.assertEqual(osm_roads.oneway({'junction': 'roundabout'}), 1)
+        # OSM: junction=circular implies oneway=yes, as junction=roundabout does
+        self.assertEqual(osm_roads.oneway({'junction': 'circular'}), 1)
+        self.assertEqual(osm_roads.oneway({'junction': 'circular', 'oneway': 'no'}), 0)
         self.assertEqual(osm_roads.oneway({}), 0)
         self.assertEqual(osm_roads.oneway({'oneway': 'true'}), 1)
         self.assertEqual(osm_roads.oneway({'junction': 'roundabout', 'oneway': 'no'}), 0)
