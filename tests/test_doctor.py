@@ -392,6 +392,50 @@ bbox = [-22.0, 64.0, -21.5, 64.3]
             for word in ('claude', 'anthropic', 'assistant', ' ai '):
                 self.assertNotIn(word, text)
 
+class TestAreaModeReadsTheProfile(Tmp):
+    """A country build takes its inputs from the profile, so doctor checks those and says what it skips."""
+
+    def setUp(self):
+        super().setUp()
+        self.profile = os.path.join(self.d, 'profiles', 'demo.toml')
+        os.makedirs(os.path.dirname(self.profile))
+        with open(self.profile, 'w') as f:
+            f.write('name = "demo"\ncountry = 246\nformat = "x08-02"\n[build]\nmode = "area"\nlocal = "local.toml"\n'
+                    '[source]\nosm = "old.osm.pbf"\n[areas.demo]\nrelations = [1]\ncells = ["B58R050R"]\n'
+                    'bbox = [25.0, 61.0, 26.0, 62.0]\n[grid]\ncells = ["B58R050R"]\n[addr]\nsource = "register"\n'
+                    '[data]\naddresses = "profile.csv"\n')
+        self.seen = {}
+        for name, fn in (('check_osm', lambda path, *a, **k: self.seen.update(osm=path) or []),
+                         ('check_inputs', lambda mode, data, *a, **k: self.seen.update(data=data) or []),
+                         ('check_tools', lambda *a, **k: []), ('check_base', lambda *a, **k: []),
+                         ('check_disk', lambda *a, **k: []), ('check_out_dir', lambda *a, **k: [])):
+            self.addCleanup(setattr, doctor, name, getattr(doctor, name))
+            setattr(doctor, name, fn)
+
+    def checks(self, local):
+        with open(os.path.join(self.d, 'local.toml'), 'w') as f:
+            f.write(local)
+        return {r.name: r for r in doctor.run_checks({'profile': self.profile}, build)}
+
+    def test_the_extract_and_addresses_are_the_profiles(self):
+        r = self.checks('[data]\npbf = "new.osm.pbf"\naddresses = "local.csv"\n')
+        self.assertEqual(os.path.basename(self.seen['osm']), 'old.osm.pbf')
+        self.assertEqual(os.path.basename(self.seen['data']['addresses']), 'profile.csv')
+        self.assertEqual(r['local file'].level, WARN)
+        self.assertIn('addresses', r['local file'].text)
+        self.assertIn('pbf', r['local file'].text)
+
+    def test_a_local_file_without_inputs_is_not_mentioned(self):
+        self.assertNotIn('local file', self.checks(''))
+
+    def test_cws_url_is_not_written_by_a_country_build(self):
+        r = self.checks('cws_url = "http://x"\n')['cws_url']
+        self.assertEqual(r.level, WARN)
+        self.assertIn('does not write', r.text)
+        self.assertIn('cws_sys.py', r.fix)
+        self.assertIn('cws_sys.py', self.checks('')['cws_url'].fix)
+
+
 class TestQuick(TestCommand):
     def args(self, **kw):
         a = {'profile': self.profile, 'local': self.local, 'work': self.d + '/w', 'osm': self.pbf,
