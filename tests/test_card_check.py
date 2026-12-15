@@ -484,6 +484,80 @@ class TestBitNote(unittest.TestCase):
         self.assertEqual(card_check.bit_note(0), '')
 
 
+class FakeRec:
+    def __init__(self, plain, k=0):
+        self.data, self.k, self.dir_off, self.slot = plain, k, 0, 0
+
+    def plain(self):
+        if self.data is None:
+            raise ValueError('incorrect header check')
+        return self.data
+
+
+class FakeScan:
+    """Stands in for TileScan: {(section, level): [FakeRec]}."""
+    fmt = clarion_format.DEFAULT
+
+    def __init__(self, recs):
+        self.recs = recs
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def records(self, section=None, level=None, even_only=False):
+        return iter(self.recs.get((section, level), []))
+
+
+class TestUnreadRecords(unittest.TestCase):
+    """A record the loader cannot read is counted, and the tiles rule fails on the count."""
+
+    def setUp(self):
+        import fa_encode
+        import rd_encode
+        self.scan, card_check.TileScan = card_check.TileScan, lambda p: p
+        self.addCleanup(setattr, card_check, 'TileScan', self.scan)
+        self.shape = fa_encode.build_record(1, 96, 898, 7, 9, [(100, 100), (300, 300), (500, 300)],
+                                            [[(1, 0, 1, [])], [(2, 1, 2, [])]], hws=['primary', 'primary'], country=352)[0]
+        self.last = fa_encode.parse_record(self.shape, 1)[2][-1]['at']
+        nodes = [(100, 100), (300, 300), (500, 300)]
+        self.graph = rd_encode.build_record(1, 96, 898, 7, 9, nodes, [(0, 1, 500), (1, 2, 400)], country=352)[0]
+
+    def errors(self, graph, shape):
+        e = collections.Counter()
+        L1, L2, SH1 = card_check.load_road_tiles([FakeScan({(2, 1): [FakeRec(graph)], (1, 1): [FakeRec(shape)]})], e)
+        return e, card_check.check_tiles([], {'tiles': (1, 1)}, e)
+
+    def test_whole_records_count_nothing(self):
+        e, rule = self.errors(self.graph, self.shape)
+        self.assertEqual(e, collections.Counter())
+        self.assertTrue(rule['passed'])
+
+    def test_a_shape_record_that_does_not_inflate(self):
+        e, rule = self.errors(self.graph, None)
+        self.assertEqual(e['SH1'], 1)
+        self.assertFalse(rule['passed'])
+
+    def test_a_shape_record_cut_inside_its_last_shape(self):
+        e, rule = self.errors(self.graph, self.shape[:2 * self.last + 6])
+        self.assertEqual(e['SH1'], 1)
+        self.assertFalse(rule['passed'])
+
+    def test_a_graph_record_cut_inside_an_entry(self):
+        import clarion_rd
+        import struct
+        o, n = clarion_rd.parse_record(self.graph)['pairs'][0]
+        for words, said in ((1, True), (3, False)):     # inside the last entry; too little left for a node
+            cut = bytearray(self.graph[:2 * (o + n - words)])
+            struct.pack_into('>II', cut, 12, o, n - words)
+            self.assertEqual('error' in clarion_rd.parse_record(bytes(cut)), said)
+            e, rule = self.errors(bytes(cut), self.shape)
+            self.assertEqual(e['L1'], 1, words)
+            self.assertFalse(rule['passed'])
+
+
 class TestTiles(unittest.TestCase):
     """The rule that fails a card the ten rules would pass on nothing."""
 
