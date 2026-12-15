@@ -268,7 +268,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     def coarse():
         # With the graph on, this also writes hierarchy flags into the roads tile.
         graph = [x for c in cells for x in ('--l2-tile', tile_roads[c])] if B.get('coarse_graph') else []
-        run(tool('lev_add_roads.py'), '--profile', prof, *graph, levs, lev_roads, roads)
+        # the seams are sealed towards the cells the strip step cut, which are the area's
+        run(tool('lev_add_roads.py'), '--profile', prof, '--cells', ','.join(cells), *graph, levs, lev_roads, roads)
         shutil.copyfile(lev_roads, lev_out)
 
     def sec4():
