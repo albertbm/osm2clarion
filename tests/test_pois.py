@@ -70,6 +70,32 @@ def km(a, b):
     return math.hypot((a[0] - b[0]) * 111.2, (a[1] - b[1]) * 111.2 * math.cos(math.radians(a[0])))
 
 
+class TestTailTableEnd(unittest.TestCase):
+    """A frame's block table is read to its own end, whatever lies behind it."""
+
+    def frame(self, nblocks):
+        recs = [struct.pack('>HH', 2, i) for i in range(nblocks)]
+        cmp_, tail, blocks = point_io._pack_frame(recs, 1)
+        return recs, cmp_, tail
+
+    def read(self, nblocks, behind):
+        recs, cmp_, tail = self.frame(nblocks)
+        got, blocks, per = point_io._read_frame(cmp_ + tail + behind, 0, len(cmp_))
+        self.assertEqual(got, recs)
+        self.assertEqual(len(blocks), nblocks)
+
+    def test_a_table_of_512_bytes_with_the_next_table_right_behind_it(self):
+        self.assertEqual(len(self.frame(42)[2]), 512)
+        self.read(42, self.frame(3)[2])
+
+    def test_a_table_at_the_end_of_the_file(self):
+        self.read(42, b'')
+
+    def test_padding_behind_the_table(self):
+        self.read(41, bytes(12))
+        self.read(0, bytes(12))
+
+
 class TestFormatCheck(unittest.TestCase):
     """point_io.Point reads the X08-03 layout only."""
 
