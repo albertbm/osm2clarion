@@ -96,11 +96,17 @@ class TestFormats(unittest.TestCase):
             self.assertEqual(clarion_format.X08_02.text('STRŒGET'), b'STROEGET')
             self.assertEqual(clarion_format.X08_03.text('ŁÓDŹ'), 'ŁÓDŹ'.encode('utf-8'))
 
-    def test_without_the_option_a_latin1_card_spells_as_before(self):
+    def test_without_the_option_factory_spellings_still_apply(self):
         self.assertFalse(clarion_format.PLAIN_LETTERS)
-        self.assertEqual(clarion_format.X08_02.text('STRŒGET'), b'STR?GET')
-        self.assertEqual(clarion_format.X08_02.text('GENERAŁA'), b'GENERA?A')
-        self.assertEqual(clarion_format.X08_02.text('ŻÓŁKIEWSKIEGO'), 'ZÓ?KIEWSKIEGO'.encode('latin-1'))
+        self.assertEqual(clarion_format.X08_02.text('STRŒGET'), b'STROEGET')
+        self.assertEqual(clarion_format.X08_02.text('GENERAŁA'), b'GENERALA')
+        self.assertEqual(clarion_format.X08_02.text('ŻÓŁKIEWSKIEGO'), 'ZÓLKIEWSKIEGO'.encode('latin-1'))
+
+    def test_the_option_only_adds_letters_without_factory_spellings(self):
+        for enabled in (False, True):
+            with mock.patch.object(clarion_format, 'PLAIN_LETTERS', enabled):
+                self.assertEqual(QY7.text('ĐĦıŦẞŊĸĿ'), b'DHiTSSNkL' if enabled else b'???????L')
+                self.assertEqual(QY7.text('ŁŒŐŰO\u030bU\u030b'), 'LOEÔÛÔÛ'.encode('latin-1'))
 
     def test_the_option_is_the_profiles(self):
         try:
@@ -155,6 +161,32 @@ class TestFormats(unittest.TestCase):
             fmt, nrec, nz, differ = tile_recode.recode(src, out)
             self.assertEqual((fmt, nrec, nz, differ), (QY7, 2, 2, []))
             self.assertEqual(Path(out).read_bytes(), d)
+
+
+class TestLatin1Labels(unittest.TestCase):
+    """A QY7 label keeps every letter, in the factory's spelling where Latin-1 has none."""
+
+    def qy7(self, s):
+        return clarion_format.get('x08-02').text(s).decode('latin-1')
+
+    def test_a_letter_with_a_factory_spelling_takes_it(self):
+        self.assertEqual(self.qy7('Łódzka'), 'Lódzka')
+        self.assertEqual(self.qy7('ULICA ŁĄKOWA'), 'ULICA LAKOWA')
+        self.assertEqual(self.qy7('Őrség'), 'Ôrség')
+        self.assertEqual(self.qy7('Cœur'), 'Coeur')
+
+    def test_other_letters_lose_the_accent(self):
+        self.assertEqual(self.qy7('Žižkova'), 'Zizkova')
+
+    def test_a_decomposed_name_is_composed_first(self):
+        self.assertEqual(self.qy7('HÄMEENTIE'), 'HÄMEENTIE')
+
+    def test_facility_names_use_the_same_table(self):
+        import point_v5
+        self.assertIs(point_v5.NAME_FOLD, clarion_format.NAME_FOLD)
+
+    def test_qy8_text_is_utf8_as_given(self):
+        self.assertEqual(clarion_format.get('x08-03').text('Łódzka'), 'Łódzka'.encode('utf-8'))
 
 
 class TestRoadStrip(unittest.TestCase):
