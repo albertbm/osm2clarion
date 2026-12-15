@@ -309,6 +309,20 @@ def by_settlement(P, ic, factory, found, fmt, municipalities, osm):
     return places, (lambda r: names_of(r, fold)), lines
 
 
+def trim(stage):
+    """Hand freed memory back to the system and say how much is held: a country's rows leave
+    gigabytes of freed heap behind each stage (the boundary assembly alone peaks at 4 GB)."""
+    import ctypes
+    import gc
+    gc.collect()
+    try:
+        ctypes.CDLL('libc.so.6').malloc_trim(0)
+        with open('/proc/self/statm') as f:
+            print('memory after %s: %.1f GB' % (stage, int(f.read().split()[1]) * os.sysconf('SC_PAGE_SIZE') / 1e9), flush=True)
+    except (OSError, AttributeError):
+        pass
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('outdir')
@@ -342,7 +356,9 @@ def main():
         return s if fmt.colon_names else shape_index.label_text(s)
     osm = addr_sources.source(P.raw['addr'], default='osm')[0] == 'osm'
     municipalities = addr_sources.osm_municipalities(a.pbf) if not municipality or osm else None
+    trim('boundaries')
     found, outline = rows(P, a.pbf, area, addresses, municipalities)
+    trim('addresses')
     settled = None
     if municipality:
         _, path, settlements, _ = ladder(ic, P.country, municipality, fmt.codec)
@@ -359,6 +375,7 @@ def main():
         print('%s: ordinal %d, area %s placed by the factory street file, %d levels, DATA VERSION %s'
               % (name, ordinal, a.area, len(labels), version))
         places, names, lines = by_settlement(P, ic, old, found, fmt, municipalities, osm)
+        trim('settled')
         if osm:
             print_municipality_counts('OSM addresses', (r['svf'] for r in found))
         print('\n'.join(lines))
@@ -371,6 +388,7 @@ def main():
             for R in json.load(open(p))['records']:
                 links.add(R, named_only=True)
     ents, skipped = place(links, ents, reach, join_up=True)
+    trim('placed')
     if not ents:
         raise SystemExit('no address matched a road of the rebuilt tile')
     skipped, other = other_language(skipped, ents, text, settle.folder(fmt))
@@ -381,6 +399,7 @@ def main():
         at, places = settled
         ents = under_settlements(ents, lambda r: at[id(r)])
         bare, unkeyed = bare_roads(links, ents, municipalities, places, text, outline)
+        trim('bare roads')
         ents = sorted(ents + bare, key=lambda e: (e['key'], e['ladder'], e['town'] or ''))
 
     out, keys, blocks = addr_links.addre_mixed(
