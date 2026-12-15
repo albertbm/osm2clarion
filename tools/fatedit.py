@@ -29,6 +29,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fatwrite import Fat32RW, fat_time
 
 
+SHORT_PUNCT = "$%'-_@~`!(){}^#&"     # what an 8.3 name may hold besides letters and digits
+
+
 def lfn_checksum(short11):
     s = 0
     for b in short11:
@@ -149,9 +152,11 @@ class Editor:
         stem, _, ext = name.rpartition('.')
         if not stem:
             stem, ext = ext, ''
-        base = ''.join(ch for ch in stem.upper() if ch.isalnum())
-        ext = ''.join(ch for ch in ext.upper() if ch.isalnum())[:3]
-        if len(base) <= 8 and stem.upper() == stem and '.' not in stem and name == name.upper():
+        def legal(s):
+            return ''.join(ch for ch in s.upper() if ch.isascii() and (ch.isalnum() or ch in SHORT_PUNCT))
+        whole = len(stem) <= 8 and legal(stem) == stem and legal(ext)[:3] == ext
+        base, ext = legal(stem), legal(ext)[:3]
+        if whole:      # the name is its own 8.3 form and needs no long name
             cand = base.ljust(8).encode() + ext.ljust(3).encode()
             if cand not in have:
                 return cand, False
