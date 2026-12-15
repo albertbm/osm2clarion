@@ -749,10 +749,14 @@ class TestLineNodes(unittest.TestCase):
     def test_an_edge_entry_off_the_line_fails(self):
         self.assertFalse(self.run_on(node(x=9, y=40, entries=[entry(cls=0x0393), entry(cls=0xa000)]))['passed'])
 
-    def test_failures_up_to_the_base_cards_count_pass(self):
+    def test_a_failure_the_base_card_has_too_passes(self):
         bad = node(x=0, y=84, entries=[entry(cls=0x0393), entry(cls=0x0494)])
-        self.assertTrue(self.run_on(bad, base={4: 1})['passed'])
-        self.assertFalse(self.run_on(bad, base={4: 0})['passed'])
+        self.assertTrue(self.run_on(bad, base={4: [((0, 0), 0, 0, 84)]})['passed'])
+        self.assertFalse(self.run_on(bad, base={4: []})['passed'])
+
+    def test_a_base_failure_at_another_node_excuses_nothing(self):
+        bad = node(x=0, y=84, entries=[entry(cls=0x0393), entry(cls=0x0494)])
+        self.assertFalse(self.run_on(bad, base={4: [((7, 7), 0, 0, 84)]})['passed'])
 
 
 class TestHierarchyBlocks(unittest.TestCase):
@@ -781,6 +785,12 @@ class TestSeams(unittest.TestCase):
 
     def test_the_missing_parcel_index_is_not_held_against_the_card(self):
         self.assertTrue(card_check.check_lev_seams({4: {(0, 1): (self.rec(0x3fff), None)}})['passed'])
+
+    def test_only_the_base_cards_own_failing_entries_are_excused(self):
+        card = {4: {(0, 1): (self.rec(0), None)}}
+        self.assertTrue(card_check.check_lev_seams(card, {4: {(0, 1): (self.rec(0), None)}})['passed'])
+        # one failure went and one came: the count is the base's, the entry is not
+        self.assertFalse(card_check.check_lev_seams(card, {4: {(9, 9): (self.rec(0), None)}})['passed'])
 
 
 class TestResultShape(unittest.TestCase):
