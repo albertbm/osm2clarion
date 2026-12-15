@@ -7,6 +7,7 @@ import unittest
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import extract_cameras
+import extract_pois
 try:
     import osm_turns
 except ImportError:
@@ -59,6 +60,19 @@ class TestCameraHeading(unittest.TestCase):
         self.assertAlmostEqual(extract_cameras.bearing(-21.9, 64.1, -21.9, 64.2), 0)
         self.assertAlmostEqual(extract_cameras.bearing(-21.9, 64.1, -21.8, 64.1), 90)
         self.assertAlmostEqual(extract_cameras.bearing(-21.9, 64.1, -21.9, 64.0), 180)
+
+
+class TestPhoneText(unittest.TestCase):
+    def test_the_first_number_of_a_list(self):
+        self.assertEqual(extract_pois.phone_text('+354 555 1234; +354 555 9999'), '+354 555 1234')
+
+    def test_only_ascii_digits_pass(self):
+        # str.isdigit() takes these, and build_point's ASCII encode then raised
+        for tag in ('٠١٢٣٤٥٦٧', '09 123 456²', '５５５１２３４'):
+            self.assertIsNone(extract_pois.phone_text(tag), tag)
+
+    def test_what_passes_encodes_as_ascii(self):
+        self.assertEqual(extract_pois.phone_text('(09) 123-4567').encode('ascii'), b'(09) 123-4567')
 
 
 if __name__ == '__main__':
