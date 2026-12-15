@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from shapely.geometry import MultiPolygon, Polygon, box
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tools' / 'addr'))
 import addr_sources  # noqa: E402
@@ -51,6 +53,17 @@ class TestOsmRow(unittest.TestCase):
         self.assertIsNone(addr_sources._osm_row(t, 61.0, 25.5, BOX))
 
 
+class TestMunicipalityLookup(unittest.TestCase):
+    def test_islands_holes_shared_edges_and_outside_points(self):
+        main = Polygon([(0, 0), (4, 0), (4, 4), (0, 4)], holes=[[(1, 1), (2, 1), (2, 2), (1, 2)]])
+        a = MultiPolygon([main, box(6, 6, 7, 7)])
+        b = box(4, 0, 5, 3)
+        lookup = addr_sources.MunicipalityLookup([('001', a), ('Neighbor', b)])
+        self.assertEqual(lookup.lookup([0.5, 1.5, 6.5, 2, 2, 9], [0.5, 1.5, 6.5, 4, 4.5, 9]),
+                         ['001', '', '001', 'Neighbor', 'Neighbor', ''])
+        self.assertEqual(addr_sources.MunicipalityLookup([]).lookup([0], [0]), [''])
+
+
 @unittest.skipUnless(subprocess.run(['which', 'osmium'], capture_output=True).returncode == 0,
                      'osmium command line tool not installed')
 class TestOsmFile(unittest.TestCase):
@@ -60,18 +73,31 @@ class TestOsmFile(unittest.TestCase):
  <node id="1" lat="62.20" lon="25.50"><tag k="addr:street" v="Testitie"/><tag k="addr:housenumber" v="5b"/><tag k="addr:postcode" v="40100"/></node>
  <node id="2" lat="62.30" lon="25.60"/><node id="3" lat="62.30" lon="25.62"/>
  <node id="4" lat="62.32" lon="25.62"/><node id="5" lat="62.32" lon="25.60"/>
+ <node id="6" lat="62.40" lon="25.60"><tag k="addr:street" v="Pois"/><tag k="addr:housenumber" v="1"/></node>
+ <node id="7" lat="62.15" lon="25.45"/><node id="8" lat="62.15" lon="25.55"/>
+ <node id="9" lat="62.25" lon="25.55"/><node id="10" lat="62.25" lon="25.45"/>
  <way id="10"><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="5"/><nd ref="2"/>
   <tag k="building" v="yes"/><tag k="addr:street" v="Mallikuja"/><tag k="addr:housenumber" v="7"/></way>
- <node id="6" lat="62.40" lon="25.60"><tag k="addr:street" v="Pois"/><tag k="addr:housenumber" v="1"/></node>
+ <way id="11"><nd ref="7"/><nd ref="8"/><nd ref="9"/></way>
+ <way id="12"><nd ref="9"/><nd ref="10"/><nd ref="7"/></way>
+ <relation id="1"><member type="way" ref="11" role="outer"/><member type="way" ref="12" role="outer"/>
+  <tag k="type" v="boundary"/><tag k="boundary" v="administrative"/><tag k="admin_level" v="8"/>
+  <tag k="ref" v="179"/><tag k="name" v="Jyväskylä"/></relation>
+ <relation id="2"><member type="way" ref="10" role="outer"/>
+  <tag k="type" v="multipolygon"/><tag k="boundary" v="administrative"/><tag k="admin_level" v="8"/>
+  <tag k="name" v="Testkunta"/><tag k="name:sv" v="Testkommun"/></relation>
 </osm>'''
         with tempfile.TemporaryDirectory() as d:
             src, out = os.path.join(d, 'a.osm'), os.path.join(d, 'a.osm.pbf')
             Path(src).write_text(xml)
             subprocess.run(['osmium', 'cat', src, '-o', out], check=True, capture_output=True)
             rows = list(addr_sources.osm_addresses(out, (62.0, 62.35, 25.0, 26.0)))
+            municipalities = addr_sources.osm_municipalities(out)
         by = {r['street']: r for r in rows}
         self.assertEqual(sorted(by), ['Mallikuja', 'Testitie'])
         self.assertEqual((by['Testitie']['num'], by['Testitie']['letter'], by['Testitie']['post']), ('5', 'B', 40100))
+        self.assertEqual((by['Testitie']['svf'], by['Mallikuja']['svf']), ('179', 'Testkunta'))
+        self.assertEqual(municipalities.names, {'179': ['Jyväskylä'], 'Testkunta': ['Testkunta', 'Testkommun']})
         self.assertAlmostEqual(by['Mallikuja']['lat'], 62.30, places=1)
         self.assertAlmostEqual(by['Mallikuja']['lon'], 25.61, places=2)
 

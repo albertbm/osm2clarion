@@ -21,6 +21,7 @@ rest drop. lane_fate ports the gates between the reader and the screen (Navi.exe
 x,y is on one ring; it keeps a flyover's two nodes apart.
 """
 import collections, math, os, struct, sys, zlib
+from collections.abc import Sequence
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_format, fa_encode, sec4_write
 from tile_scan import TileScan
@@ -486,7 +487,8 @@ def lane_problems(strings, nodes, base, fa_plain, w, sub, L, strict=True, fmt=cl
     return bad
 
 
-def check_pair(fa_plain, sec4_plain, sidecar_subs=None, strict=True, fmt=clarion_format.DEFAULT):
+def check_pair(fa_plain, sec4_plain, sidecar_subs: Sequence[sec4_write.SubRecord] | None = None,
+               strict=True, fmt=clarion_format.DEFAULT):
     """Problems in one parcel: the road record alone, then its section-4 record if any."""
     strings = fa_encode.link_strings(fa_plain)
     nodes = nodes_of(strings)
@@ -502,10 +504,10 @@ def check_pair(fa_plain, sec4_plain, sidecar_subs=None, strict=True, fmt=clarion
     if rec['toff'] == 0xffff and not 0 <= rec['nwords'] - 9 - w[3] < fmt.sec4_pad // 2: bad.append('w3 %d is not the record length - 9' % w[3])
     Ls = sec4_write.sub_offsets(rec['subs'])
     L = sec4_write.FIRST_L
-    for n, s in enumerate(rec['subs']):
+    for n in range(len(rec['subs'])):
         if L != Ls[n]: bad.append('sub %d at L=%d, layout says %d' % (n, L, Ls[n]))
-        L = w[L] if w[L] != 0xffff else None
-        if L is None and n + 1 < len(rec['subs']): bad.append('chain ends after sub %d of %d' % (n + 1, len(rec['subs'])))
+        L = w[L]
+        if L == 0xffff and n + 1 < len(rec['subs']): bad.append('chain ends after sub %d of %d' % (n + 1, len(rec['subs'])))
     keys = [s['key'] for s in rec['subs'] if 'groups' in s or 'ext' in s]
     if keys != sorted(keys): bad.append('sub-record keys not in increasing order: %s' % keys)
     signed = {}
@@ -519,7 +521,8 @@ def check_pair(fa_plain, sec4_plain, sidecar_subs=None, strict=True, fmt=clarion
         if 'ext' in s: bad += lane_problems(strings, nodes, base, fa_plain, w, s, Ls[n], strict, fmt)
         J = strings[si]['pts'][k][1:3]
         end = 1 if k == 0 else 2 if k == len(strings[si]['pts']) - 1 else None
-        for g in s.get('groups', ()):
+        if 'groups' not in s: continue
+        for g in s['groups']:
             out_side = g['hdr'] >> 4 & 3
             if out_side not in (1, 2) or end not in (None, out_side):
                 bad.append('sub L=%d group header %02x: the out link cannot leave on side %d' % (Ls[n], g['hdr'], out_side))
@@ -534,7 +537,7 @@ def check_pair(fa_plain, sec4_plain, sidecar_subs=None, strict=True, fmt=clarion
                     key = strings[nodes[cur][0]]['pts'][nodes[cur][1]][5]['key'] if cur in nodes else 0xffff
                     cur = key + base if key != 0xffff else None
                     if cur == off: cur = None   # round the ring and back: the unit stops counting here
-                if cur not in nodes:
+                if cur is None or cur not in nodes:
                     bad.append('sub L=%d dir %04x: %d steps along the ring leave it' % (Ls[n], e['dir'], e['dir'] >> 12)); continue
                 ii, ki = nodes[cur]
                 in_end = sec4_write.APPROACH_BWD if ki == 0 else sec4_write.APPROACH_FWD if ki == len(strings[ii]['pts']) - 1 else None
@@ -571,7 +574,7 @@ def check_pair(fa_plain, sec4_plain, sidecar_subs=None, strict=True, fmt=clarion
     for off, G in g_nodes.items():
         if signed.get(off) != G: bad.append('node w%d G=%d names no sub-record with that key' % (off, G))
     if sidecar_subs is not None:
-        want = sec4_write.encode(dict(code=(w[0], w[1]), country=w[8], subs=sidecar_subs), fmt)
+        want = sec4_write.encode(sec4_write.SignpostRecord(code=(w[0], w[1]), country=w[8], subs=sidecar_subs), fmt)
         if want != sec4_plain: bad.append('record differs from the sidecar')
     return bad
 

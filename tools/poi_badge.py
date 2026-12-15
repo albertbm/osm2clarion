@@ -89,9 +89,11 @@ def main(argv=None):
         rec = cb.parse_record(plain_of(r))
         added = mark(rec, icon, px, py)
         write_record(sl, i, r, cb.build_record(rec))
+        g = rec['layers'][25]
+        assert 'shapes' in g    # add_point leaves layer 25 a parsed group
         print('level %d y=%d x=%d row=%d col=%d: 0x%04x at (%d,%d) %s; layer 25 holds %d points'
               % (level, y0, x0, row, col, icon, px, py, 'added' if added else 'already there',
-                 len(rec['layers'][25]['shapes'])))
+                 len(g['shapes'])))
     out = clarion_tile.write_tile(t)
     open(a.dst, 'wb').write(out)
     print('tile %d -> %d bytes' % (len(d), len(out)))

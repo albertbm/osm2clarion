@@ -26,7 +26,7 @@ with Fat32(img) as fs:
         nf += 1
         os.makedirs(os.path.dirname(t), exist_ok=True)
         if p.endswith('.ind'):                      # make_drstr reads its first 4 bytes
-            head = next(fs.stream(fc, min(size, 4096)), b'') if size else b''
+            head = next(fs.chunks(fc, min(size, 4096)), b'') if size else b''
             with open(t, 'wb') as f: f.write(head); f.truncate(size)
         else:
             with open(t, 'wb') as f: f.truncate(size)   # sparse

@@ -28,6 +28,7 @@ import os
 import struct
 import sys
 import time
+from typing import TypedDict
 
 
 class Fat32RW:
@@ -146,10 +147,25 @@ class Fat32RW:
         return out
 
 
-def plan(fs, jobs):
+class DeleteJob(TypedDict):
+    dir: str
+    name: str
+    ent: int
+    old: list[int]
+    oldsize: int
+
+
+class WriteJob(DeleteJob):
+    src: str
+    newsize: int
+    create: bool
+    new: list[int]
+
+
+def plan(fs, jobs) -> list[WriteJob]:
     """Free the old chains, then allocate for each job. Returns [(dirname, fname, src, off,
     old_chain, new_chain, size)] without writing anything."""
-    out = []
+    out: list[WriteJob] = []
     slots = {}
     for dirname, fname, src, create in jobs:
         if create:
@@ -158,15 +174,15 @@ def plan(fs, jobs):
         slots[dirname] = fs.free_slots(dirname, names)
     for dirname, fname, src, create in jobs:
         if create:
-            out.append(dict(dir=dirname, name=fname, src=src, ent=slots[dirname][fname],
-                            old=[], oldsize=0, newsize=os.path.getsize(src), create=True))
+            out.append(WriteJob(dir=dirname, name=fname, src=src, ent=slots[dirname][fname],
+                            old=[], oldsize=0, newsize=os.path.getsize(src), create=True, new=[]))
             continue
         off, e = fs.find(dirname, fname)
         fc = struct.unpack_from('<H', e, 20)[0] << 16 | struct.unpack_from('<H', e, 26)[0]
         old = fs.chain(fc)
         size = struct.unpack_from('<I', e, 28)[0]
-        out.append(dict(dir=dirname, name=fname, src=src, ent=off, old=old, oldsize=size,
-                        newsize=os.path.getsize(src), create=False))
+        out.append(WriteJob(dir=dirname, name=fname, src=src, ent=off, old=old, oldsize=size,
+                        newsize=os.path.getsize(src), create=False, new=[]))
     for j in out:                      # free every old chain first, so the space can be reused
         for c in j['old']: fs.set(c, 0)
     free = fs.free_clusters()
@@ -194,22 +210,22 @@ def plan(fs, jobs):
     return out
 
 
-def plan_delete(fs, dirname, fname):
+def plan_delete(fs, dirname, fname) -> DeleteJob:
     """Look up the entry and its chain, without writing anything."""
     off, e = fs.find(dirname, fname)
     assert not e[11] & 0x10, '%s/%s is a directory, not a file' % (dirname, fname)
     fc = struct.unpack_from('<H', e, 20)[0] << 16 | struct.unpack_from('<H', e, 26)[0]
     size = struct.unpack_from('<I', e, 28)[0]
-    return dict(dir=dirname, name=fname, ent=off, old=fs.chain(fc), oldsize=size)
+    return DeleteJob(dir=dirname, name=fname, ent=off, old=fs.chain(fc), oldsize=size)
 
 
-def free_chain(fs, job):
+def free_chain(fs, job: DeleteJob):
     """In-memory only, so a --dry-run preview sees the space back too."""
     for c in job['old']:
         fs.set(c, 0)
 
 
-def delete(fs, job):
+def delete(fs, job: DeleteJob):
     """The disk-writing half: mark the entry 0xe5. Call after free_chain."""
     e = bytearray(fs.rd(job['ent'], 32))
     e[0] = 0xe5

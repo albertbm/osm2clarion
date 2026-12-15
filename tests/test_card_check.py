@@ -28,9 +28,39 @@ class TestEmptyInputs(unittest.TestCase):
 
     def test_run_all_on_nothing(self):
         checks = card_check.run_all({}, {}, {}, {}, {})
-        self.assertEqual(len(checks), 24)
+        self.assertEqual(len(checks), 26)
         for c in checks:
             self.assertTrue(c['passed'], c['name'])
+
+
+class TestBaseRules(unittest.TestCase):
+    def lev(self, marker, level=4):
+        return {level: {(29, 20): (None, dict(marker=marker))}, 'origin': (32, 904)}
+
+    def test_the_selector_must_equal_the_base_cards(self):
+        ok = card_check.check_marker_vs_base(self.lev(0x2100), self.lev(0x2100))
+        self.assertTrue(ok['passed'])
+        self.assertEqual(ok['counts']['L4 compared'], 1)
+        old = card_check.check_marker_vs_base(self.lev(0xa100), self.lev(0x2100))   # the finland-ze1.img values
+        self.assertFalse(old['passed'])
+        self.assertIn('0xa100', old['notes'][0])
+
+    def test_a_card_that_shares_no_parcel_holds_nothing(self):
+        r = card_check.check_marker_vs_base(self.lev(0x2100), {4: {}, 5: {}, 'origin': (32, 904)})
+        self.assertFalse(r['passed'])
+
+    def test_a_coarse_parcel_outside_the_cells_must_equal_the_base(self):
+        def lev(slot_in, slot_out):
+            rows = [None] * 44
+            rows[28] = [None] * 44
+            rows[28][24], rows[28][28] = slot_in, slot_out     # B58R048R covers cols 24..27
+            D = dict(box=(120, 32, 904, 992), cols=44, y=32, x=65416, typ=0x81, pairs=44, rows=rows)
+            return dict(fmt=clarion_format.X08_03, sections=[dict(id=2, levels=[dict(level=4, typ=0x81, dirs=[D])])])
+        import road_strip
+        sq = road_strip.cell_squares(['B58R048R'])
+        base = lev({'plain': b'old'}, {'plain': b'keep'})
+        self.assertEqual(card_check.lev_outside_cells(lev({'plain': b'ours'}, {'plain': b'keep'}), base, sq), [])
+        self.assertEqual(card_check.lev_outside_cells(lev({'plain': b'ours'}, None), base, sq), [(2, 4, 28, 28)])
 
 
 class TestL2TripleW4(unittest.TestCase):
@@ -580,6 +610,60 @@ class TestHierarchyCodes(unittest.TestCase):
         qy7 = card_check.clarion_format.get('x08-02')
         self.assertTrue(card_check.check_hierarchy_codes(L1(0x2), {(0, 0): plain}, qy7)['passed'], 'QY7: 1 for any words')
         self.assertFalse(card_check.check_hierarchy_codes(L1(0x4), {(0, 0): plain}, qy7)['passed'])
+
+
+class TestLineNodes(unittest.TestCase):
+    def rec(self, *nodes):
+        return {(0, 0): dict(nodes=list(nodes))}
+
+    def run_on(self, *nodes, base=None):
+        return card_check.check_line_nodes({}, {}, {(0, 0): (self.rec(*nodes)[(0, 0)], None)}, {}, base)
+
+    def test_a_node_on_a_line_is_in_parcel_then_edge_with_the_matching_side(self):
+        ok = node(x=0x7ff, y=40, entries=[entry(cls=0x0393), entry(cls=0xa000)])
+        self.assertTrue(self.run_on(ok)['passed'])
+        wrong_side = node(x=0x7ff, y=40, entries=[entry(cls=0x0393), entry(cls=0xe000)])
+        self.assertFalse(self.run_on(wrong_side)['passed'])
+
+    def test_an_ordinary_node_on_a_line_fails(self):
+        self.assertFalse(self.run_on(node(x=0, y=84, entries=[entry(cls=0x0393), entry(cls=0x0494)]))['passed'])
+        self.assertFalse(self.run_on(node(x=5, y=0x7ff, entries=[entry(cls=0x0393)] * 3))['passed'])
+
+    def test_an_edge_entry_off_the_line_fails(self):
+        self.assertFalse(self.run_on(node(x=9, y=40, entries=[entry(cls=0x0393), entry(cls=0xa000)]))['passed'])
+
+    def test_failures_up_to_the_base_cards_count_pass(self):
+        bad = node(x=0, y=84, entries=[entry(cls=0x0393), entry(cls=0x0494)])
+        self.assertTrue(self.run_on(bad, base={4: 1})['passed'])
+        self.assertFalse(self.run_on(bad, base={4: 0})['passed'])
+
+
+class TestHierarchyBlocks(unittest.TestCase):
+    def levs(self, flag, block):
+        a4 = dict(nodes=[node(nflags=0x2000 if flag else 0)])
+        b5 = dict(nodes=[dict(parcel=0, child=0)] if block else [])
+        return {(0, 0): (a4, None)}, {(0, 0): (None, b5)}
+
+    def test_a_flag_needs_a_block_and_a_block_a_flag(self):
+        self.assertTrue(card_check.check_hierarchy_blocks(*self.levs(True, True))['passed'])
+        self.assertTrue(card_check.check_hierarchy_blocks(*self.levs(False, False))['passed'])
+        self.assertFalse(card_check.check_hierarchy_blocks(*self.levs(True, False))['passed'])
+        self.assertFalse(card_check.check_hierarchy_blocks(*self.levs(False, True))['passed'])
+
+
+class TestSeams(unittest.TestCase):
+    def rec(self, far, cls=0xe000):
+        return dict(nodes=[node(entries=[entry(cls=0x0393), entry(other=far, cls=cls | 0x0393)])])
+
+    def test_an_edge_entry_needs_its_far_parcel_node_and_entry_back(self):
+        back = dict(nodes=[node(entries=[entry(cls=0x0393), entry(other=0, cls=0xa393)])])
+        ok = card_check.check_lev_seams({4: {(0, 1): (self.rec(0), None), (0, 0): (back, None)}})
+        self.assertTrue(ok['passed'])
+        self.assertFalse(card_check.check_lev_seams({4: {(0, 1): (self.rec(0), None)}})['passed'])
+        self.assertFalse(card_check.check_lev_seams({4: {(0, 1): (self.rec(7), None), (0, 0): (back, None)}})['passed'])
+
+    def test_the_missing_parcel_index_is_not_held_against_the_card(self):
+        self.assertTrue(card_check.check_lev_seams({4: {(0, 1): (self.rec(0x3fff), None)}})['passed'])
 
 
 class TestResultShape(unittest.TestCase):

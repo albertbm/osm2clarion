@@ -11,7 +11,8 @@ if __name__ == '__main__':
 
 img, path, dest = sys.argv[1], sys.argv[2], sys.argv[3]
 f = Fat(img); f.open_part(f.parts[0][2])
-clus, size = None, None
+clus: int | None = None
+size = 0
 for comp in path.split('/'):
     ents = f.readdir(clus)
     m = [e for e in ents if e[0].upper() == comp.upper()]

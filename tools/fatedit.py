@@ -129,7 +129,7 @@ class Editor:
 
     def alloc(self, n):
         fs = self.fs
-        run, start = 0, None
+        run, start = 0, 0
         for c in range(2, fs.nclus + 2):
             if fs.get(c) == 0:
                 if run == 0:
