@@ -940,6 +940,24 @@ class TestDedupe(unittest.TestCase):
         self.assertEqual(extract_pois.clean_name('Iceland´s Guesthouse'), "Iceland's Guesthouse")
 
 
+class TestDealerStreet(unittest.TestCase):
+    """point_add.py finds the dealer's street through addre_io, by its whole name."""
+
+    def names(self):
+        # ADDRE names are in key order, so BARMAHLÍÐ comes before HLÍÐ
+        return [addre_io.name_record('BARMAHLÍÐ', 0xb01f, 0xc30d, (0, 0, 1), refs=((2, 0x40, 10), (3, 0x40, 20))),
+                addre_io.name_record('HLÍÐ', 0xb01f, 0xc30d, (0, 0, 1), refs=((2, 0x40, 300), (3, 0x40, 320)))]
+
+    def test_a_street_that_ends_like_it_is_not_taken(self):
+        rec = addre_io.street_name_record(self.names(), 'HLÍÐ')
+        self.assertEqual(addre_io.parse_name_record(rec)['refs'], [(2, 0x40, 300), (3, 0x40, 320)])
+
+    def test_a_street_that_is_not_there_is_named(self):
+        with self.assertRaises(SystemExit) as e:
+            addre_io.street_name_record(self.names(), 'MAHLÍÐ')
+        self.assertIn('MAHLÍÐ', str(e.exception))
+
+
 class TestAddPoint(unittest.TestCase):
     """clarion_bg.add_point: the dealer and camera points join a record's icons."""
 
