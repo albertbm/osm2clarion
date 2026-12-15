@@ -181,6 +181,17 @@ class LinkCode(unittest.TestCase):
         finally:
             rd_build.INSIDE = frozenset()
 
+    def test_a_level_2_piece_cut_at_a_point_the_simplify_dropped_keeps_the_mark(self):
+        # level 2 thins the way to its two ends and cuts it at a point of the full way
+        B, mid, C = (25.0003, 60.0), (25.00045, 60.00005), (25.0006, 60.0)
+        way = dict(id=1, nodes=[list(B), list(C)], full=[list(B), list(mid), list(C)])
+        rd_build.INSIDE = frozenset({frozenset((B, C))})
+        try:
+            self.assertTrue(rd_build.inside_piece(B, mid, way))
+            self.assertTrue(rd_build.inside_piece(mid, C, way))
+        finally:
+            rd_build.INSIDE = frozenset()
+
     def test_a_shape_ends_where_the_junction_mark_changes(self):
         def l(a, b, inside): return (a, b, 60.0, 1, None, 'tertiary', None, None, [], 0, 0, None, inside)
         A, B, C, D = (10, 10), (20, 10), (30, 10), (40, 10)
