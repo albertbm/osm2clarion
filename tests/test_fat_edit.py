@@ -101,5 +101,64 @@ class TestFateditNames(Card):
             self.assertEqual(got['/MAPAL001/' + name], name.encode('utf-8'))
 
 
+class TestFateditFailsWhole(Card):
+    """A run that cannot finish leaves the files it had already taken up as they were."""
+    OLD, NEW = b'OLD-A' * 300, b'NEW-A' * 400
+
+    def test_a_missing_source_stops_the_run_before_it_writes(self):
+        self.card({'A.DAT': self.OLD, 'B.DAT': b'b' * 100})
+        new = self.source('new_a.dat', self.NEW)
+        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stdout(io.StringIO()):
+            fatedit.main([self.img, '--write', 'MAPAL001:A.DAT=' + new,
+                          'MAPAL001:B.DAT=' + os.path.join(self.dir, 'no_such_file.dat')])
+        self.assertIn('no_such_file.dat', str(stop.exception))
+        self.assertEqual(listing(self.img), {'/MAPAL001/A.DAT': self.OLD, '/MAPAL001/B.DAT': b'b' * 100})
+
+    def test_a_full_folder_refuses_the_new_name_and_keeps_the_replaced_file(self):
+        # 2 dot entries, A.DAT and 12 more: 15 of the cluster's 16 slots, the last is the end mark
+        files = dict({'A.DAT': self.OLD}, **{'F%02d.DAT' % k: b'x' * 100 for k in range(12)})
+        self.card(files)
+        ed = fatedit.Editor(self.img)
+        ed.write('MAPAL001', 'A.DAT', self.NEW)
+        with self.assertRaises(AssertionError):
+            ed.write('MAPAL001', 'NEW.DAT', b'y' * 100)
+        ed.fs.f.close()         # the tool dies here, before close() writes the directory and the FATs
+        self.assertEqual(listing(self.img), {'/MAPAL001/' + n: d for n, d in files.items()})
+
+    def test_a_folder_is_not_written_as_a_file(self):
+        self.card({'KEEP.DAT': b'k' * 100})
+        ed = fatedit.Editor(self.img)
+        with self.assertRaises(AssertionError):
+            ed.write('', 'MAPAL001', b'oops')
+        ed.close()
+        self.assertEqual(listing(self.img), {'/MAPAL001/KEEP.DAT': b'k' * 100})
+
+    def test_a_card_with_no_room_keeps_the_file(self):
+        self.card({'A.DAT': self.OLD})
+        ed = fatedit.Editor(self.img)
+        with self.assertRaises(AssertionError):
+            ed.write('MAPAL001', 'A.DAT', bytes(fatimg.NCLUS * fatimg.CSZ))
+        ed.close()
+        self.assertEqual(listing(self.img), {'/MAPAL001/A.DAT': self.OLD})
+
+
+class TestFateditZeroes(Card):
+
+    def test_freed_clusters_are_zero_after_close(self):
+        self.card({'A.DAT': b'A' * 1500, 'B.DAT': b'B' * 700, 'C.DAT': b'C' * 100})
+        ed = fatedit.Editor(self.img)
+        a, b = ed.find('MAPAL001', 'A.DAT').first, ed.find('MAPAL001', 'B.DAT').first
+        ed.write('MAPAL001', 'A.DAT', b'a' * 3000)      # 6 clusters: does not fit where the 3 old ones are
+        ed.delete('MAPAL001', 'B.DAT')
+        ed.close()
+        self.assertEqual(ed.zeroed, 3 + 2)
+        self.assertEqual(listing(self.img), {'/MAPAL001/A.DAT': b'a' * 3000, '/MAPAL001/C.DAT': b'C' * 100})
+        rw = fatwrite.Fat32RW(self.img)
+        for c in (a, a + 1, a + 2, b, b + 1):
+            self.assertEqual(rw.get(c), 0, c)
+            self.assertEqual(rw.rd(rw.coff(c), rw.csz), bytes(rw.csz), c)
+        rw.f.close()
+
+
 if __name__ == '__main__':
     unittest.main()
