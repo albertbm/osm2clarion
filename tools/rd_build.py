@@ -9,6 +9,7 @@ from clarion_bg import tile_cell, mesh_to_lon, mesh_to_lat, parcel_geo
 PSIZE = {1: (1.875 / 60, 1.25 / 60), 2: (7.5 / 60, 5 / 60)}   # degrees per parcel
 DIRM = {1: 1, 2: 4}
 SIDES = {'top': 0x8000, 'right': 0xa000, 'bottom': 0xc000, 'left': 0xe000}
+FACING = {'top': 'bottom', 'bottom': 'top', 'left': 'right', 'right': 'left'}
 
 # keeps level-2 directories on the card's existing grid (only the remainder mod directory size matters)
 ORIGIN = (32, 904)
@@ -262,7 +263,9 @@ def build_graphs(ways, cell, level=1, chain=True, force: collections.abc.Set = f
         for sd in SIDES:
             N = parcels.get(neighbour(pc, sd, level))
             mine = {k: {tuple(p) for p in v} for k, v in P['touch_pts'].items() if on_side(k, sd)}
-            theirs = {mirror(k, sd): {tuple(p) for p in v} for k, v in N['touch_pts'].items() if on_side(k, sd)} if N else {}
+            # the neighbour meets this line on its opposite side; its keys are read in this parcel's frame
+            theirs = {mirror(k, FACING[sd]): {tuple(p) for p in v}
+                      for k, v in N['touch_pts'].items() if on_side(k, FACING[sd])} if N else {}
             used = set(mine) | set(theirs)
             along = 1 if sd in ('left', 'right') else 0
             for key in sorted(used):
