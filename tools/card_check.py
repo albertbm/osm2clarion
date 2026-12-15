@@ -63,6 +63,31 @@ def two_records(fmt, level):
     return clarion_format.slot_body(2, dict(fmt.levels[2])[level]) == 512
 
 
+def cut_short(a):
+    """A parsed graph record whose node list stops before its unit does."""
+    return 'nnodes' in a and ('error' in a or a['consumed'] != a['unit_len'])
+
+
+def shape_plain(rec, level, errors):
+    """The plain bytes of a road-shape record, or None when it does not inflate or the pair
+    holds something else. A record that does not inflate, or with a shape that does not end
+    where its length word says, is counted in `errors`."""
+    try:
+        pl = rec.plain()
+    except Exception:
+        errors['SH%d' % level] += 1
+        return None
+    if len(pl) < 44 or struct.unpack_from('>H', pl, 4)[0] != 0x00fa:
+        return None
+    try:
+        whole = all(s['ok'] for s in fa_encode.parse_record(pl, level)[2])
+    except Exception:
+        whole = False
+    if not whole:
+        errors['SH%d' % level] += 1
+    return pl
+
+
 def load_road_tiles(paths, errors=None):
     """L1 {(row,col): parsed record}, L2 {(row,col): (parsed a, parsed part-b)},
     SH1 {(row,col): section-1 0x00fa Rec} over a set of tile files or bytes. Records that do
@@ -77,6 +102,8 @@ def load_road_tiles(paths, errors=None):
                 except Exception:
                     errors['L1'] += 1
                     continue
+                if cut_short(a):
+                    errors['L1'] += 1
                 if 'nnodes' in a:
                     L1[clarion_bg.parcel_rowcol(1, *a['code'])] = a
             two = two_records(t.fmt, 2)
@@ -93,6 +120,8 @@ def load_road_tiles(paths, errors=None):
                 except Exception:
                     errors['L2'] += 1
                     continue
+                if cut_short(a):
+                    errors['L2'] += 1
                 if 'nnodes' in a:
                     L2[clarion_bg.parcel_rowcol(2, *a['code'])] = (a, b)
             for ab in parts.values():
@@ -102,17 +131,19 @@ def load_road_tiles(paths, errors=None):
                 except Exception:
                     errors['L2'] += 1
                     continue
+                if cut_short(a):
+                    errors['L2'] += 1
                 if 'nnodes' in a:
                     L2[clarion_bg.parcel_rowcol(2, *a['code'])] = (a, b)
-            for pc, rec in rd_check.shape_records(t, 1).items():
-                # plain() right away: the Rec holds an mmap that TileScan closes on exit,
-                # so a Rec saved for later use outside this with-block reads from a closed
-                # map and silently throws (caught and skipped wherever it's used)
-                try:
-                    SH1[clarion_bg.parcel_rowcol(1, *pc)] = rec.plain()
-                except Exception:
-                    errors['SH1'] += 1
-                    continue
+            for level in (1, 2):
+                for rec in t.records(section=1, level=level, even_only=True):
+                    # the bytes, not the Rec: its mmap closes with the TileScan
+                    pl = shape_plain(rec, level, errors)
+                    if pl and level == 1:
+                        try:
+                            SH1[clarion_bg.parcel_rowcol(1, *struct.unpack_from('>HH', pl))] = pl
+                        except AssertionError:
+                            errors['SH1'] += 1
     return L1, L2, SH1
 
 
