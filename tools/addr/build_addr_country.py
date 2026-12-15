@@ -353,6 +353,7 @@ def main():
         return s if fmt.colon_names else shape_index.label_text(s)
     osm = addr_sources.source(P.raw['addr'], default='osm')[0] == 'osm'
     place_names = []
+    reach, links = None, addr_links.Links([])
     if not municipality:
         # the shape indexes first: read whole they outweigh a country's addresses, kept they are small
         cells = None
