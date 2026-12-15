@@ -368,12 +368,16 @@ def walk_l1(L1, start, nxt, target, budget, across=None):
 
 def expand_l2_links(L1, L2):
     """Walk every L2 link's L1 path once. Yields (pc2, k, f, status, l1len, l2len, path, cls)
-    for links whose own and far block resolve; shared by rules 1 and 6."""
+    for links whose own and far block resolve, and with the status 'no block' for a link with
+    an end that has none; shared by rules 1 and 6."""
     for pc2, (a, b) in sorted(L2.items()):
         blocks = {x['upper'] & 0x3fff: x for x in b['nodes']}
         for k, n in enumerate(a['nodes']):
             x = blocks.get(k)
             if x is None:
+                for e in n['entries']:
+                    if not e['cls'] & 0x8000:
+                        yield pc2, k, e['other'] & 0x3fff, 'no block', 0, graph_len(e['b']), [], e['cls'] & 0xf
                 continue
             own = (l1_parcel(pc2, x['parcel']), x['child'])
             if own[0] not in L1 or x['child'] >= len(L1[own[0]]['nodes']):
@@ -384,6 +388,7 @@ def expand_l2_links(L1, L2):
                 f = e['other'] & 0x3fff
                 fx = blocks.get(f)
                 if fx is None:
+                    yield pc2, k, f, 'no block', 0, graph_len(e['b']), [], e['cls'] & 0xf
                     continue
                 tgt = (l1_parcel(pc2, fx['parcel']), fx['child'])
                 if tgt[0] not in L1 or fx['child'] >= len(L1[tgt[0]]['nodes']):
@@ -406,7 +411,8 @@ EXPANSION_BAD = 191 / 34976     # the factory's worst tile, QY7 B60R050R; QY8 B5
 def check_expansion(L1, L2):
     """Every L2 link unfolds into a continuous, same-class L1 path of about the same
     length. The factory has a few that pass another L2 node or fork on the way, and none
-    that ends in a dead end: 0 of 372,268 links on four tiles of both formats."""
+    that ends in a dead end: 0 of 372,268 links on four tiles of both formats. None has an
+    end with no part-B block either (check_l2_block_order)."""
     st = collections.Counter()
     for pc2, k, f, status, l1len, l2len, path, cls in expand_l2_links(L1, L2):
         st['links'] += 1
@@ -417,7 +423,7 @@ def check_expansion(L1, L2):
         st[status] += 1
     total = st['links']
     bad = total - st['ok']
-    ok = bad <= EXPANSION_BAD * total and not st['dead end']
+    ok = bad <= EXPANSION_BAD * total and not st['dead end'] and not st['no block']
     return result('expansion', ok, st, [
         'bad/total = %d/%d (%.2f%%), pass at the factory share of %.2f%% and no dead end (%d)'
         % (bad, total, 100 * bad / total if total else 0, 100 * EXPANSION_BAD, st['dead end'])])
@@ -590,7 +596,8 @@ def check_l2_edge_triples(L2):
 
 def check_l2_block_order(L2):
     """A level-2 record's part-B blocks run by cell, then by child node, in both formats.
-    Factory: 2,948 of 2,948 records of QY7 B58R050R, 2,005 of 2,005 of QY8 B48R060R."""
+    Factory: 2,948 of 2,948 records of QY7 B58R050R, 2,005 of 2,005 of QY8 B48R060R.
+    Each node has one block: 86 of 86 records of QY8 B30R058R, 3,803 nodes."""
     st = collections.Counter()
     bad = []
     for pc, (a, b) in L2.items():
@@ -600,6 +607,9 @@ def check_l2_block_order(L2):
         st['records'] += 1
         if keys != sorted(keys):
             st['out of child order'] += 1
+            bad.append(pc)
+        if sorted(x['upper'] & 0x3fff for x in b['nodes']) != list(range(len(a['nodes']))):
+            st['not one block a node'] += 1
             bad.append(pc)
     return result('l2_block_order', not bad, st, ['wrong: %r' % bad[:5]])
 
