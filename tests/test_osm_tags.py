@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """How the extractors read OSM tags: turn restrictions, access, camera headings, phone numbers."""
+import math
 import os
 import sys
 import unittest
@@ -102,6 +103,35 @@ class TestCarAccess(unittest.TestCase):
         self.assertIsNone(self.why())
         self.assertIsNone(self.why(access='destination'))
         self.assertIsNone(self.why(motor_vehicle='agricultural'))
+
+
+try:
+    import shapely
+except ImportError:
+    shapely = None
+
+
+@unittest.skipIf(shapely is None, 'needs shapely')
+class TestMetresNotDegrees(unittest.TestCase):
+    LAT = 63.45
+
+    def east(self, metres):
+        return (-20.20 + metres / (111320 * math.cos(math.radians(self.LAT))), self.LAT)
+
+    def test_a_harbour_east_of_the_region_snaps_like_one_north(self):
+        g = shapely.box(-20.30, 63.40, -20.20, 63.50)
+        for metres in (20, 30, 45):
+            self.assertTrue(osm_roads._near(g, self.east(metres), osm_roads.FERRY_SNAP_M), metres)
+            self.assertTrue(osm_roads._near(g, (-20.25, 63.50 + metres / 111320), osm_roads.FERRY_SNAP_M), metres)
+        self.assertFalse(osm_roads._near(g, self.east(60), osm_roads.FERRY_SNAP_M))
+        self.assertFalse(osm_roads._near(g, (-20.25, 63.50 + 60 / 111320), osm_roads.FERRY_SNAP_M))
+
+    def test_the_buffer_is_as_wide_north_as_east(self):
+        b = osm_roads.region(None, box=[-22.0, 64.0, -21.9, 64.1], buffer_m=500).bounds
+        west = (-22.0 - b[0]) * 111320 * math.cos(math.radians(64.05))
+        south = (64.0 - b[1]) * 111320
+        self.assertAlmostEqual(west, 500, delta=5)
+        self.assertAlmostEqual(south, 500, delta=5)
 
 
 if __name__ == '__main__':

@@ -267,9 +267,15 @@ def region(pbf, relations=None, box=None, buffer_m=0.0):
         g = unary_union([v[1] for v in found.values()])
         REGION.names = {k: v[0] for k, v in found.items()}
     if buffer_m:
-        lat = (g.bounds[1] + g.bounds[3]) / 2
-        g = g.buffer(buffer_m / (111320 * math.cos(math.radians(lat))), 4)
+        k = math.cos(math.radians((g.bounds[1] + g.bounds[3]) / 2))
+        g = _squeeze(_squeeze(g, k).buffer(buffer_m / 111320, 4), 1 / k)
     return g
+
+
+def _squeeze(g, k):
+    """g with every longitude times k, so a degree east is as long as a degree north."""
+    from shapely.affinity import scale
+    return scale(g, xfact=k, yfact=1, origin=(0, 0))
 
 
 def predicates(g):
@@ -295,7 +301,11 @@ FERRY_SNAP_M = 50   # a ferry's harbour node sits right at the coastline the adm
 def _near(g, p, buffer_m):
     """True if point p is within buffer_m (metres) of region g."""
     import shapely
-    return g.distance(shapely.geometry.Point(p)) * 111320 <= buffer_m
+    k = math.cos(math.radians(p[1]))
+    d = g.distance(shapely.geometry.Point(p)) * 111320    # true metres lie between d * k and d
+    if d <= buffer_m or d * k > buffer_m:
+        return d <= buffer_m
+    return _squeeze(g, k).distance(shapely.geometry.Point(p[0] * k, p[1])) * 111320 <= buffer_m
 
 
 LANDING_M = 500   # a pier is shorter; a ferry over a border river must not pull in the far bank's roads
