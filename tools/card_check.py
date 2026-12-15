@@ -204,15 +204,17 @@ def load_lev(path):
     return out
 
 
-def load_lev_shapes(path):
+def load_lev_shapes(path, errors=None):
     """{level: {(row, col): [(layer, class, links, level-5 word or None, named)]}}, and under
     'codes' {level: {(row, col): {(class, link id): word-3 code}}}, of the
     level-4 and level-5 road shapes, walked as the unit walks them (Navi.exe 0x516604), a
     link as (id, first point, last point, y bits, points), or {} when path is None. Under
     'places', what level3_direction compares: {3: [([(lon, lat)], [y bits])] of each level-3
-    shape, 4: [((lon, lat), y bits)] of each level-4 link's middle point}."""
+    shape, 4: [((lon, lat), y bits)] of each level-4 link's middle point}. A record that ends
+    inside a shape is counted in `errors` (a Counter) when one is given."""
     if path is None:
         return {}
+    errors = collections.Counter() if errors is None else errors
     data = path if isinstance(path, (bytes, bytearray)) else open(path, 'rb').read()
     out = {}
     lev = lev_file.read(data, decode=True)
@@ -239,8 +241,9 @@ def load_lev_shapes(path):
                     try:
                         walked = list(coarse_walk(w[2 * w[7]:2 * (w[7] + w[8])]))
                         recs[row, col] = list(coarse_shapes(w[2 * w[7]:2 * (w[7] + w[8])]))
-                    except IndexError:
+                    except (IndexError, ValueError):
                         recs[row, col] = []
+                        errors['LEV3456R level %d' % level] += 1
                         continue
                     codes[row, col] = {(cls, lid): code for _, cls, _, _, ids, _, _, code in walked for lid, _ in ids}
                     if level == 5:
@@ -2088,7 +2091,7 @@ def main(argv):
             errors.update({'%s %s' % (cell, k): n for k, n in e.items()})
             L1.update(l1); L2.update(l2); SH1.update(sh1)
         levd = load_lev(lev)
-        checks = run_all(L1, L2, SH1, levd.get(4, {}), levd.get(5, {}), levd.get('origin'), load_lev_shapes(lev),
+        checks = run_all(L1, L2, SH1, levd.get(4, {}), levd.get(5, {}), levd.get('origin'), load_lev_shapes(lev, errors),
                          tiles_format(tiles[k] for k in sorted(tiles)), load_drawn_roads([tiles[k] for k in sorted(tiles)], lev, args.roads),
                          load_l2_shapes(tiles[k] for k in sorted(tiles)))
         checks.append(check_tiles([c for c in args.cells.split(',') if c], per_tile, errors))
@@ -2096,7 +2099,7 @@ def main(argv):
         errors = collections.Counter()
         L1, L2, SH1 = load_road_tiles(args.tiles, errors)
         levd = load_lev(args.lev)
-        checks = run_all(L1, L2, SH1, levd.get(4, {}), levd.get(5, {}), levd.get('origin'), load_lev_shapes(args.lev),
+        checks = run_all(L1, L2, SH1, levd.get(4, {}), levd.get(5, {}), levd.get('origin'), load_lev_shapes(args.lev, errors),
                          tiles_format(args.tiles), load_drawn_roads(args.tiles, args.lev, args.roads), load_l2_shapes(args.tiles))
         checks.append(check_tiles([], {'tiles': (len(L1), len(L2))}, errors))
 

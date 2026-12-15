@@ -299,6 +299,37 @@ class TestCoarseShapes(unittest.TestCase):
         self.assertTrue(card_check.check_coarse_shapes({}, {}, {})['passed'])
 
 
+class TestCoarseRecordCut(unittest.TestCase):
+    """A coarse road record that ends inside a shape is counted, not a traceback."""
+
+    def load(self, keep=None):
+        import struct
+        shape = [0x8002, 0x4000, 0, 12, 0, 0, 0x0800 | 10, 0x0800 | 20, 1, 0x3000 | 30, 40]
+        unit = [0xffff, 0] * 6 + [11, 1] + [0xffff, 0] * 4 + [len(shape) + 1] + shape
+        head = [0] * 22
+        head[2], head[7], head[8] = 0x00fa, 11, len(unit) // 2
+        words = (head + unit)[:keep]
+        rec = dict(plain=struct.pack('>%dH' % len(words), *words))
+        lev = dict(fmt=clarion_format.DEFAULT, sections=[dict(id=1, levels=[dict(level=4, typ=0, dirs=[
+            dict(cols=1, pairs=1, y=96, x=0, rows=[[rec]])])])])
+        old = card_check.lev_file.read
+        card_check.lev_file.read = lambda d, decode=False: lev
+        self.addCleanup(setattr, card_check.lev_file, 'read', old)
+        errors = collections.Counter()
+        return card_check.load_lev_shapes(b'', errors), errors
+
+    def test_a_whole_record_is_read(self):
+        out, errors = self.load()
+        self.assertEqual(len(out[4][0, 0]), 1)
+        self.assertEqual(errors, collections.Counter())
+
+    def test_a_record_cut_inside_its_first_shape_is_counted(self):
+        out, errors = self.load(keep=22 + 22 + 3)
+        self.assertEqual(out[4][0, 0], [])
+        self.assertEqual(sum(errors.values()), 1)
+        self.assertFalse(card_check.check_tiles([], {'tiles': (1, 1)}, errors)['passed'])
+
+
 class TestCoarseRingCodes(unittest.TestCase):
     def run_rule(self, w4, code):
         lev4 = {(0, 0): (dict(nodes=[node(entries=[entry(cls=0x0404, id=1, w4=w4)]),
