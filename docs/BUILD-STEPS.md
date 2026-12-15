@@ -52,6 +52,7 @@ today only the emptied stage dirs keep one out.
 | `point` | with `[build] point`: `extract_pois.py` reads the OSM facilities, then `addr/build_point.py` writes the country's POI search on the rebuilt tiles |
 | `master` | `make_mmain.py`: MMAIN001.DAT from the tile headers |
 | `card` | a copy of the base card with the tiles, the coarse file, MMAIN and the street, intersection and POI search files written on |
+| `cws` | writes `cws_url` (and `cws_apn`) from the profile or its local file into `CWS_SYS` on the card, as in generate mode; skipped when neither is set |
 | `check` | reads every written file back off the image, runs `card_check.py` on the rebuilt cells, the coarse file and the area's `roads.json` (never on a factory tile), `card_check.py --base` (the coarse selectors equal the base card's, and no tile or coarse parcel outside the cells differs from it), `drive_check.py` on the same files, `addr_resolve.py` on the rewritten street-search file (every record must land on a point of its own road), `inter_resolve.py` on the intersection file (every crossing on a node both streets share) and `point_resolve.py` on the POI file (every place on a link of the rebuilt roads), then `card_verify.py`'s version, index and MMAIN checks; renames the card on a pass |
 
 ## build_gen_lev.py

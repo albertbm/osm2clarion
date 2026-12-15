@@ -428,12 +428,19 @@ class TestAreaModeReadsTheProfile(Tmp):
     def test_a_local_file_without_inputs_is_not_mentioned(self):
         self.assertNotIn('local file', self.checks(''))
 
-    def test_cws_url_is_not_written_by_a_country_build(self):
+    def test_cws_url_in_the_local_file_is_written_by_a_country_build(self):
         r = self.checks('cws_url = "http://x"\n')['cws_url']
+        self.assertEqual(r.level, OK)
+        self.assertIn('the build writes it', r.text)
+        r = self.checks('')['cws_url']
         self.assertEqual(r.level, WARN)
-        self.assertIn('does not write', r.text)
-        self.assertIn('cws_sys.py', r.fix)
-        self.assertIn('cws_sys.py', self.checks('')['cws_url'].fix)
+        self.assertIn('local file', r.fix)
+
+    def test_a_units_own_cws_url_does_not_count_in_a_country_build(self):
+        with open(os.path.join(self.d, 'local.toml'), 'w') as f:
+            f.write('[units.ZE1]\ncws_url = "http://x"\n')
+        r = {r.name: r for r in doctor.run_checks({'profile': self.profile, 'unit': 'ZE1'}, build)}
+        self.assertEqual(r['cws_url'].level, WARN)
 
 
 class TestQuick(TestCommand):

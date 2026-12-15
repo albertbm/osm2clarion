@@ -87,8 +87,7 @@ comes with a line saying what to do, and the exit code is 1 when anything fails.
   bounding box covers the profile's areas;
 - the address, postcode, coastline and turns files, and whether `cws_url` is set. Without
   `cws_url` the card's CARWINGS and charging-station update still points at Nissan's server,
-  which is gone. An area-mode build does not write it; `doctor` names the command to run on
-  the finished card.
+  which is gone. Both build modes write it to the card in their `cws` step.
 
 It takes the flags a build takes, with the same profile and local file: `--profile`, `--base`,
 `--out`, `--work`, `--osm`, `--area` and `--local`. `--unit ZE1` names the unit when `--out` does
