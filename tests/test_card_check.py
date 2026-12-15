@@ -104,6 +104,17 @@ class TestExpansion(unittest.TestCase):
         self.assertFalse(r['passed'])
         self.assertEqual(r['counts']['dead end'], 1)
 
+    def test_a_link_of_a_node_with_no_block_fails(self):
+        # level-2 nodes 0 and 1 joined by one link; node 1 has no part-B block
+        L1 = {(0, 0): dict(nodes=[node(entries=[entry(other=1, id=1, b=100)]), node(entries=[entry(other=0, id=1, b=100)])])}
+        a = dict(nodes=[node(entries=[entry(other=1, id=1, b=100)]), node(entries=[entry(other=0, id=1, b=100)])])
+        both = [dict(upper=0, parcel=0, child=0, entries=[(1, 0, 1)]), dict(upper=1, parcel=0, child=1, entries=[(0, 0, 0)])]
+        whole = card_check.check_expansion(L1, {(0, 0): (a, dict(nodes=both))})
+        self.assertEqual(whole['counts']['links'], 2)
+        r = card_check.check_expansion(L1, {(0, 0): (a, dict(nodes=both[:1]))})
+        self.assertFalse(r['passed'])
+        self.assertEqual(r['counts']['no block'], 2)
+
 
 class TestNodeOrder(unittest.TestCase):
     @staticmethod
@@ -184,8 +195,14 @@ class TestL2EdgeTriples(unittest.TestCase):
 
 
 class TestL2BlockOrder(unittest.TestCase):
-    def blocks(self, *keys):
-        return {(0, 0): (dict(nodes=[]), dict(nodes=[dict(upper=i, parcel=p, child=c, entries=[]) for i, (p, c) in enumerate(keys)]))}
+    def blocks(self, *keys, nodes=None):
+        return {(0, 0): (dict(nodes=[node()] * (len(keys) if nodes is None else nodes)),
+                         dict(nodes=[dict(upper=i, parcel=p, child=c, entries=[]) for i, (p, c) in enumerate(keys)]))}
+
+    def test_a_node_with_no_block_fails(self):
+        r = card_check.check_l2_block_order(self.blocks((0, 2), (0, 9), (0x40, 1), nodes=4))
+        self.assertFalse(r['passed'])
+        self.assertEqual(r['counts']['not one block a node'], 1)
 
     def test_by_cell_then_child_passes(self):
         self.assertTrue(card_check.check_l2_block_order(self.blocks((0, 2), (0, 9), (0x40, 1)))['passed'])
