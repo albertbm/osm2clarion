@@ -51,12 +51,16 @@ import zlib
 
 FORMAT_OFF = 0xa0
 
+# Spellings of letters outside Latin-1 in the factory's QY7 names, matched against the 2017
+# QY8 card's UTF-8 names for the same places: Ő -> Ô 6,310 times and Ű -> Û 748 (Hungary;
+# O 3, U 0), Ł -> L in 15,037 Polish names (dropped 97). No factory name has Œ on either
+# card; they spell the words with OE (COEUR 336, BOEUF 136, SOEUR 42 in France).
+NAME_FOLD = {'Œ': 'OE', 'œ': 'oe', 'Ő': 'Ô', 'ő': 'ô', 'Ű': 'Û', 'ű': 'û', 'Ł': 'L', 'ł': 'l'}
 
-# Letters with a stroke or a ligature have no accent to drop (NFKD leaves them whole): a
-# Latin-1 card spells GENERAŁA as GENERA?A. With PLAIN_LETTERS set they take the letters of
-# PLAIN; unset, text() is as it always was. A profile's [build] plain_letters sets it when the
-# profile is loaded (plain_letters()), and through O2C_PLAIN_LETTERS in the tools build.py
-# then runs, also those that read a format off a file and never see the profile.
+
+# Extra letters without a factory spelling or a decomposable accent take the letters
+# of PLAIN when a profile enables [build] plain_letters. NAME_FOLD always applies.
+# O2C_PLAIN_LETTERS passes the option to tools that read a format from a file.
 PLAIN_ENV = 'O2C_PLAIN_LETTERS'
 PLAIN_LETTERS = os.environ.get(PLAIN_ENV) == '1'
 
@@ -70,7 +74,7 @@ def plain_letters(on):
         os.environ.pop(PLAIN_ENV, None)
 
 
-PLAIN = {'Ł': 'L', 'ł': 'l', 'Đ': 'D', 'đ': 'd', 'Ħ': 'H', 'ħ': 'h', 'ı': 'i', 'Œ': 'OE', 'œ': 'oe', 'Ŧ': 'T', 'ŧ': 't',
+PLAIN = {'Đ': 'D', 'đ': 'd', 'Ħ': 'H', 'ħ': 'h', 'ı': 'i', 'Ŧ': 'T', 'ŧ': 't',
          'ẞ': 'SS', 'Ŋ': 'N', 'ŋ': 'n', 'ĸ': 'k', 'Ŀ': 'L', 'ŀ': 'l'}
 
 
@@ -127,11 +131,13 @@ class Format:
         self.bg_by_type = bg_by_type    # a polygon or line layer opens a subgroup per shape type; else one with types mixed
 
     def text(self, s):
-        """Label bytes. A letter outside Latin-1 loses its accent rather than the label."""
+        """Label bytes. A letter outside Latin-1 takes the factory's spelling (NAME_FOLD), or
+        else loses its accent rather than the label."""
         try:
             return s.encode(self.codec)
         except UnicodeEncodeError:
             import unicodedata
+            s = ''.join(NAME_FOLD.get(c, c) for c in unicodedata.normalize('NFC', s))
             return ''.join(c if ord(c) < 256 else (PLAIN_LETTERS and PLAIN.get(c)) or unicodedata.normalize('NFKD', c)[0] for c in s).encode(self.codec, 'replace')
 
     def is_zlib(self, raw):
