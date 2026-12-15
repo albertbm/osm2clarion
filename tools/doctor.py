@@ -470,6 +470,20 @@ def check_cws(cws_url):
                    'Set `cws_url` in your local file to a server you run. Skip this if you do not use that feature.')]
 
 
+def check_cws_file(base, url, apn):
+    """The cws step runs after the card is written, so a base that cannot take the value fails here."""
+    if url is None and apn is None:
+        return []
+    import cws_sys
+    try:
+        cws_sys.write_card(base, url, apn, dry_run=True)
+    except (SystemExit, OSError, ValueError, struct.error) as e:
+        return [Result(FAIL, 'CWS_SYS', '%s; the build cannot write cws_url to this card' % e,
+                       'Use a base card that holds PRIVATE/CWS/AP/CWS_SYS, fix the value, or take `cws_url` and '
+                       '`cws_apn` out of the profile and the local file.')]
+    return [Result(OK, 'CWS_SYS', 'the base card has the file the cws step writes')]
+
+
 # ---- the command ------------------------------------------------------------------------
 
 FLAGS = ('--profile', '--base', '--out', '--work', '--osm', '--area', '--local', '--unit', '--max-age')
@@ -512,7 +526,8 @@ def area_boxes(P, raw, names):
 
 def run_checks(args, build, quick=False):
     """Every check for these flags, as a list of Result. `build` is the build.py module. `quick` keeps
-    the ones a build start needs: tools, base card, consent tool and an extract that is named."""
+    the ones a build start needs: tools, base card, its CWS_SYS when a cws_url is set, consent tool
+    and an extract that is named."""
     import clarion_profile
     P = clarion_profile.load(args['profile']) if 'profile' in args else clarion_profile.default()
     mode = P.build.get('mode', 'generate')
@@ -544,7 +559,12 @@ def run_checks(args, build, quick=False):
                 info0 = info0 or cardinfo.read(b)
             except cardinfo.CardError:
                 pass
-        results += check_base(b, P.format, units, u)
+        based = check_base(b, P.format, units, u)
+        results += based
+        if b and os.path.isfile(b) and not any(r.level == FAIL for r in based):
+            # a unit's own value wins, as in the build; a country build has no unit name to look one up by
+            own = units.get(u, {}) if u and mode != 'area' else {}
+            results += check_cws_file(b, own.get('cws_url', raw.get('cws_url')), own.get('cws_apn', raw.get('cws_apn')))
         if u and units:
             results += check_consent_cmd(u, units.get(u, {}).get('consent_cmd'),
                                          units.get(u, {}).get('consent') == 'required')
