@@ -296,6 +296,57 @@ class TestEdgeTwins(unittest.TestCase):
         a_end = [k for P in parcels.values() for l in P['links'] if l[3] == 1 for k in l[:2]]
         self.assertNotIn((2047, ends[1][0][1]), a_end, 'the dead end is not B\'s twin')
 
+    def through_corner(self, heading, off, cell='B60R080R', lon=-22.0 + 1.875 / 60 * 2, lat=64.125):
+        """A straight way that passes off units beside a four-parcel corner: (links, edge joins, unanswered)."""
+        import math
+        import rd_check
+        ux, uy = (s / 2048 for s in rd_build.PSIZE[1])
+        dx, dy = math.cos(math.radians(heading)), math.sin(math.radians(heading))
+        ox, oy = -dy * off, dx * off
+        w = dict(id=1, hw='residential', name='A', ref=None,
+                 nodes=[(lon + (ox - 300 * dx) * ux, lat + (oy - 300 * dy) * uy),
+                        (lon + (ox + 300 * dx) * ux, lat + (oy + 300 * dy) * uy)])
+        parcels = rd_build.build_graphs([w], cell, 1, True)
+        n, bad = rd_check.edge_joins([zlib_plain(r) for r in rd_build.encode_parcels(parcels, 1).values()], 1)
+        return sum(len(P['links']) for P in parcels.values()), n, bad
+
+    def test_a_road_through_a_corner_is_not_cut_in_two(self):
+        """Both crossings land on the corner key, so the parcel between them had no link."""
+        for heading in (10, 30, 45, 60, 80, 100, 135, 170):
+            for off in (0, 0.0005, -0.0005):
+                self.assertEqual(self.through_corner(heading, off), (3, 4, []), (heading, off))
+        self.assertEqual(self.through_corner(45, 0, 'B58R050R', 24.9375, 60.1875), (3, 4, []))
+
+    def test_level_2_keeps_the_road_through_a_corner_it_shares(self):
+        """Level 2 reads the level-1 cut points in units four times the size, so its corner is wider."""
+        import math
+        lon, lat = -22.0, 64.0 + 2 / 12
+        ux, uy = (s / 2048 for s in rd_build.PSIZE[1])
+        for heading, off in ((10, 0.0005), (10, -0.0005), (45, 0), (100, 0.003), (135, -0.003)):
+            dx, dy = math.cos(math.radians(heading)), math.sin(math.radians(heading))
+            ox, oy = -dy * off, dx * off
+            w = dict(id=1, hw='primary', name='A', ref='1',
+                     nodes=[[lon + (ox - 900 * dx) * ux, lat + (oy - 900 * dy) * uy],
+                            [lon + (ox + 900 * dx) * ux, lat + (oy + 900 * dy) * uy]])
+            rd_build.pin_crossings([w])
+            parcels = rd_build.build_graphs([w], 'B60R080R', 2, True)
+            sides = sorted(nd['edge'] for P in parcels.values() for nd in P['nodes'].values() if nd['edge'])
+            self.assertEqual(sum(len(P['links']) for P in parcels.values()), 3, (heading, off))
+            self.assertIn(sides, (['bottom', 'left', 'right', 'top'],), (heading, off))
+
+    def test_a_road_over_the_top_line_at_a_corner_is_a_top_crossing(self):
+        """It runs north half a thousandth of a unit west of the corner and never crosses the other line."""
+        lon, lat = -22.0 + 1.875 / 60 * 2, 64.125
+        ux, uy = (s / 2048 for s in rd_build.PSIZE[1])
+        w = dict(id=1, hw='residential', name='A', ref=None,
+                 nodes=[(lon - 0.0005 * ux, lat - 300.5 * uy), (lon - 0.0005 * ux, lat + 300.5 * uy)])
+        parcels = rd_build.build_graphs([w], 'B60R080R', 1, True)
+        sides = {pc[2]: [nd['edge'] for k, nd in P['nodes'].items() if k[1] in (0, 2047)] for pc, P in parcels.items()}
+        self.assertEqual(sides, {5: ['top'], 6: ['bottom']})
+        runs = rd_build.cut(w['nodes'], 1)
+        self.assertEqual([pc[2:] for pc, _ in runs], [(5, 1), (6, 1)], 'both halves west of the line')
+        self.assertAlmostEqual((lon - runs[1][1][0][0]) / ux, 1.0, 6, 'one unit west of the corner')
+
     def test_a_crossing_beside_a_corner_keeps_its_twin(self):
         lon, lat, u = -22.0 + 1.875 / 60 * 3, 64.125, 1.875 / 60 / 2048
         w = dict(id=1, hw='secondary', name='A', ref='26',
