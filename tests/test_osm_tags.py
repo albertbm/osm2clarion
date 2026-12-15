@@ -6,6 +6,7 @@ import unittest
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
+import extract_cameras
 try:
     import osm_turns
 except ImportError:
@@ -39,6 +40,25 @@ class TestTurnRestrictions(unittest.TestCase):
     def test_only_restrictions_are_no_bans(self):
         self.assertNotIn('only_straight_on', osm_turns.PROHIBIT)
         self.assertNotIn('only_right_turn', osm_turns.PROHIBIT)
+
+
+class TestCameraHeading(unittest.TestCase):
+    def test_degrees(self):
+        self.assertEqual(extract_cameras.heading('135'), 135.0)
+        self.assertEqual(extract_cameras.heading('22.5'), 22.5)
+
+    def test_compass_points(self):
+        self.assertEqual(extract_cameras.heading('NE'), 45.0)
+        self.assertEqual(extract_cameras.heading('wsw'), 247.5)
+
+    def test_anything_else_is_no_heading(self):
+        for v in ('forward', 'backward', '90;270', '', None):
+            self.assertIsNone(extract_cameras.heading(v), v)
+
+    def test_bearing_runs_clockwise_from_north(self):
+        self.assertAlmostEqual(extract_cameras.bearing(-21.9, 64.1, -21.9, 64.2), 0)
+        self.assertAlmostEqual(extract_cameras.bearing(-21.9, 64.1, -21.8, 64.1), 90)
+        self.assertAlmostEqual(extract_cameras.bearing(-21.9, 64.1, -21.9, 64.0), 180)
 
 
 if __name__ == '__main__':
