@@ -15,7 +15,8 @@ file under local/ for a country update (see tools/wizard.py, or `build.py init -
 
 `doctor` checks the setup before a build and runs nothing: tools, disk space, the base card, the OSM
 extract and the optional inputs, one OK, WARN or FAIL line each (see tools/doctor.py). A build runs its
-quick checks (tools, base card, a named extract) first and stops on a FAIL; --no-doctor skips them.
+quick checks (tools, base card, its CWS_SYS when a cws_url is set, a named extract) first and stops on a
+FAIL; --no-doctor skips them.
 
 Everything specific to a region, a unit or a data source is in profiles/NAME.toml. [build] mode
 picks the chain:
