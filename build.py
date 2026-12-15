@@ -68,8 +68,8 @@ import cws_sys
 import clarion_profile
 
 GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'consent', 'cws', 'check']
-AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'addr', 'inter', 'point', 'master', 'card',
-              'check']
+AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'addr', 'inter', 'point', 'master',
+              'card', 'check']
 
 
 def run(*args, env=None):
@@ -186,6 +186,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     tile_roads = {c: j(c + '.roads.DAT') for c in cells}
     roads, turns_all, turns = j('roads.json'), j('turns_all.json'), j('turns.json')
     lev_out = os.path.join(outmap, 'LEV3456R.DAT')
+    # what the coarse and sec4 steps wrote, before the background step: it starts from these each time
+    lev_roads = j('LEV3456R.roads.DAT')
+    tile_sec4 = {c: j(c + '.sec4.DAT') for c in cells}
     mmain = j('MMAIN001.DAT')
     shapes = {c: j(c + '.shapes.json') for c in cells}
     signs = {c: j(c + '.signs.json') for c in cells}
@@ -265,17 +268,40 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     def coarse():
         # With the graph on, this also writes hierarchy flags into the roads tile.
         graph = [x for c in cells for x in ('--l2-tile', tile_roads[c])] if B.get('coarse_graph') else []
-        run(tool('lev_add_roads.py'), '--profile', prof, *graph, levs, lev_out, roads)
+        run(tool('lev_add_roads.py'), '--profile', prof, *graph, levs, lev_roads, roads)
+        shutil.copyfile(lev_roads, lev_out)
 
     def sec4():
         for cell in cells:
-            dest = os.path.join(outmap, cell + '.DAT')
+            dest = tile_sec4[cell]
             if B.get('sec4'):
                 run(tool('sec4_write.py'), tile_roads[cell], dest, '--country', P.country,
                     *(['--signposts', signs[cell]] if B.get('signposts') else []))
                 if B.get('signposts'): run(tool('sec4_check.py'), dest, '--sidecar', signs[cell])
             else:
                 shutil.copyfile(tile_roads[cell], dest)
+            shutil.copyfile(dest, os.path.join(outmap, cell + '.DAT'))
+
+    def background():
+        # From the coarse and sec4 steps' own files every time, never from what an earlier run of
+        # this step left: with other themes, or with the background turned off, a resumed build
+        # must not keep the old run's water or labels.
+        pairs = [(tile_sec4[c], os.path.join(outmap, c + '.DAT'), 'sec4') for c in cells] + [(lev_roads, lev_out, 'coarse')]
+        for src, _dest, step in pairs:
+            if not os.path.exists(src):
+                raise SystemExit('no %s; run from the %s step' % (src, step))
+        themes = B.get('background')
+        if not themes:
+            for src, dest, _step in pairs:
+                shutil.copyfile(src, dest)
+            print('the card keeps its own background ([build] background is not set)')
+            return
+        areas_file = j('bg.pickle')
+        run(tool('bg_osm.py'), 'extract', need_osm(), areas_file,
+            '--relation', ','.join(map(str, A['relations'])),
+            *(['--admin', B['background_admin']] if B.get('background_admin') else []))
+        run(tool('bg_osm.py'), 'apply', '--profile', prof, areas_file, '--themes', themes,
+            *[f for src, dest, _step in pairs for f in (src, dest)])
 
     def addr():
         if os.path.isdir(addr_dir):
@@ -427,7 +453,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         print('checked; card renamed to', out)
 
     return [('factory', factory), ('osm', osm_step), ('strip', strip), ('roads', roads_step),
-            ('coarse', coarse), ('sec4', sec4), ('addr', addr), ('inter', inter), ('point', point),
+            ('coarse', coarse), ('sec4', sec4), ('background', background), ('addr', addr), ('inter', inter), ('point', point),
             ('master', master), ('card', card_step), ('check', check)]
 
 
