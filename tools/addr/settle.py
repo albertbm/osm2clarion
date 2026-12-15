@@ -36,6 +36,7 @@ import numpy as np
 import shapely
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+import addr_links  # noqa: E402
 import addre_io  # noqa: E402
 import clarion_bg  # noqa: E402
 import icode_io  # noqa: E402
@@ -94,11 +95,6 @@ def folder(fmt):
     return fold
 
 
-def xy(lat, lon):
-    """Degrees of latitude both ways, east-west shrunk by the cosine; nearest-point maths only."""
-    lat, lon = np.asarray(lat, float), np.asarray(lon, float)
-    return (lon - 25.0) * np.cos(np.radians(lat)), lat
-
 
 def factory_records(addre, fmt, tree):
     """[(kunta, street name, settlement index, lat or None, lon or None, link)] of a factory
@@ -131,8 +127,9 @@ class Centres:
         self.keys = sorted(by)
         self.counts = [by[k] for k in self.keys]
         if self.keys:
-            x, y = xy([k[0] for k in self.keys], [k[1] for k in self.keys])
-            self.tree = shapely.STRtree(np.asarray(shapely.points(x, y)))
+            lats, lons = [k[0] for k in self.keys], [k[1] for k in self.keys]
+            self.plane = addr_links.Plane(lons, lats)
+            self.tree = shapely.STRtree(self.plane.points(lons, lats))
 
     def __bool__(self):
         return bool(self.keys)
@@ -140,8 +137,8 @@ class Centres:
     def nearest(self, lat, lon, spots=False):
         """The most common label at each point's nearest position; equal distances pool their
         counts. With `spots`, (label, the positions pooled) instead."""
-        x, y = xy(lat, lon)
-        pairs = self.tree.query_nearest(shapely.points(x, y), all_matches=True)
+        x = np.atleast_1d(np.asarray(lat, float))
+        pairs = self.tree.query_nearest(self.plane.points(lon, lat), all_matches=True)
         pooled = collections.defaultdict(collections.Counter)
         where = collections.defaultdict(list)
         for i, j in zip(*pairs):
@@ -227,14 +224,15 @@ class Settler:
         if not known.any():
             return {}
         lat, lon, keys = lat[known], lon[known], keys[known]
-        tree = shapely.STRtree(np.asarray(shapely.points(*xy(lat, lon))))
+        plane = addr_links.Plane(lon, lat)
+        tree = shapely.STRtree(plane.points(lon, lat))
         out = {}
         for k in self.merged:
             pts = sorted({(la, lo) for la, lo, _ in self.located.get(k, ())})
             if not pts:
                 continue
             # no address that near: the rows cover an area the kunta is not in
-            got = tree.query_nearest(shapely.points(*xy([p[0] for p in pts], [p[1] for p in pts])),
+            got = tree.query_nearest(plane.points([p[1] for p in pts], [p[0] for p in pts]),
                                      max_distance=MERGED_REACH)[1]
             if len(got):
                 counts = collections.Counter(keys[j] for j in got)

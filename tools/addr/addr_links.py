@@ -727,13 +727,33 @@ def named_roads(links, text, midpoint=False):
     return out
 
 
+class Plane:
+    """Lon and lat as x and y in degrees of arc about the middle of some points, so that the
+    nearest on the plane is the nearest on the ground. Stereographic: angles hold, and a
+    distance is under 1% long within 1,000 km of the middle."""
+
+    def __init__(self, lons, lats):
+        lons, lats = np.asarray(lons, float), np.asarray(lats, float)
+        self.lon0 = float(lons.mean()) if lons.size else 0.0
+        self.lat0 = math.radians(float(lats.mean())) if lats.size else 0.0
+
+    def xy(self, lons, lats):
+        lam = np.radians(np.atleast_1d(np.asarray(lons, float)) - self.lon0)
+        phi = np.radians(np.atleast_1d(np.asarray(lats, float)))
+        k = 2 / (1 + math.sin(self.lat0) * np.sin(phi) + math.cos(self.lat0) * np.cos(phi) * np.cos(lam))
+        return (np.degrees(k * np.cos(phi) * np.sin(lam)),
+                np.degrees(k * (math.cos(self.lat0) * np.sin(phi) - math.sin(self.lat0) * np.cos(phi) * np.cos(lam))))
+
+    def points(self, lons, lats):
+        import shapely
+        return np.asarray(shapely.points(*self.xy(lons, lats)))
+
+
 def nearest(lons, lats, to_lons, to_lats):
     """For each point, the index of the nearest of the `to` points."""
     import shapely
-    def xy(lon, lat):
-        lon, lat = np.asarray(lon, float), np.asarray(lat, float)
-        return shapely.points(lon * np.cos(np.radians(lat)), lat)
-    return np.asarray(shapely.STRtree(np.asarray(xy(to_lons, to_lats))).nearest(xy(lons, lats)))
+    plane = Plane(to_lons, to_lats)
+    return np.asarray(shapely.STRtree(plane.points(to_lons, to_lats)).nearest(plane.points(lons, lats)))
 
 
 MAX_PIECES = 63       # a record's byte of reference words holds 126 groups, the factory's longest
