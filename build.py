@@ -51,6 +51,9 @@ of one work dir per card (default build/<name of each OUT>). Each card runs as i
 included, and the run stops at the first one that fails; rerun with the finished units dropped from the list.
 --map-from, --restamp-from, --from, --only, --stage, --prev and --list belong to one card and are refused.
 
+--addresses and --addr-area are read in area mode only; --what, --prev, --stage, --write, --map-from
+and --restamp-from in generate mode only. A flag the profile's mode does not read stops the build.
+
 --work holds everything generated (default build/<name of OUT>). The profile's `local` file, or
 --local, is merged over the profile table by table; it holds paths and values that belong to one
 machine. Each step prints the command it runs, so a step can be repeated by hand. --list names
@@ -803,6 +806,19 @@ def load_local(P, path):
 FLAGS = ('--base', '--out', '--work', '--osm', '--addresses', '--addr-area', '--area', '--local', '--what', '--prev',
          '--stage', '--write', '--map-from', '--restamp-from', '--from', '--only', '--units')
 PER_CARD = ('map-from', 'restamp-from', 'from', 'only', 'stage', 'prev')
+# flags only one mode's chain reads
+MODE_FLAGS = {'area': ('addresses', 'addr-area'),
+              'generate': ('what', 'prev', 'stage', 'write', 'map-from', 'restamp-from')}
+
+
+def check_flags(mode, args):
+    """Refuse a flag the mode's chain does not read: an ignored --map-from would start a full build."""
+    other = 'generate' if mode == 'area' else 'area'
+    bad = ['--' + k for k in MODE_FLAGS[other] if k in args]
+    if bad:
+        raise SystemExit('%s: the profile builds in %s mode, which does not read %s; %s for %s mode'
+                         % (', '.join(bad), mode, 'it' if len(bad) == 1 else 'them',
+                            'it is' if len(bad) == 1 else 'they are', other))
 
 
 def unit_plan(P, args, units):
@@ -846,6 +862,8 @@ def build_units(profile, argv, args, skip_doctor=False):
     clash = [k for k in PER_CARD if k in args]
     if clash or '--list' in argv or argv or 'out' not in args:
         raise SystemExit(('--units cannot take --%s\n\n' % ', --'.join(clash) if clash else '') + (__doc__ or ''))
+    mode = build_mode(P)
+    check_flags(mode, args)
     units = [u for u in args['units'].split(',') if u]
     plan = unit_plan(P, args, units)
     keep = [(f, args[f[2:]]) for f in ('--osm', '--addresses', '--addr-area', '--area', '--local', '--what', '--write')
@@ -858,7 +876,7 @@ def build_units(profile, argv, args, skip_doctor=False):
             cmd += [f, v]
         if skip_doctor:
             cmd.append('--no-doctor')
-        if card != first:
+        if card != first and mode == 'generate':     # area mode has no restamp; each card is built in full
             cmd += ['--restamp-from', first]
         print('\n######## %s' % u, flush=True)
         print('+', ' '.join(shlex.quote(c) for c in cmd), flush=True)
@@ -899,6 +917,7 @@ def main():
             args[flag[2:]] = argv[i + 1]
             del argv[i:i + 2]
     mode = build_mode(P)
+    check_flags(mode, args)
     names = GENERATE_STEPS if mode == 'generate' else AREA_STEPS
     if '--list' in argv:
         short = [k for k in ('map-from', 'restamp-from') if k in args]
