@@ -819,6 +819,7 @@ def check_roundabouts(L1, L2, SH1, fmt=None):
                 st['%d:ring nodes (w4 mask)' % level] += ring
                 if ring:
                     ring_nodes[level].add((pc, n['x'], n['y']))
+    ring_xy = {(x, y) for _pc, x, y in ring_nodes[1]}     # once: a country has 100,000 ring strings
     for pc, plain in SH1.items():
         try:
             code, g, shapes = fa_encode.parse_record(plain, 1)
@@ -834,7 +835,7 @@ def check_roundabouts(L1, L2, SH1, fmt=None):
             st['1:section-1 ring strings (code 7 in word 3)'] += flagged
             if flagged:
                 ends = sh['ends']
-                both_ring = all((p in {(x, y) for pc2, x, y in ring_nodes[1]}) for pair in ends for p in pair)
+                both_ring = all(p in ring_xy for pair in ends for p in pair)
                 st['1:ring strings with ring-flagged entries at both ends'] += both_ring
     # the w4&0x7000 mask and the header-word-3 flag should agree on every ring string this
     # writer produced; whether the factory's OWN two fields agree is unsettled (Koln and
@@ -1535,7 +1536,9 @@ def load_osm_roads(path, fmt=None):
         ways = json.load(f)
     roads = [Road(text('2=' + w['ref'] if w.get('ref') else '1=' + (w.get('name') or '')), None,
                   [(round((lon + 924) * per_lon * 2048), round(lat * per_lat * 2048)) for lon, lat in w['nodes']], None, ()) for w in ways]
-    return dict(scale=(1 / (2048 * per_lon), 1 / (2048 * per_lat)), roads=roads, parcels=set(), base=(0, 0), long=0)
+    # two ways meet where they share a node, not where two nodes round to one unit
+    exact = [[round(lon * 1e7) << 32 | round(lat * 1e7) & 0xffffffff for lon, lat in w['nodes']] for w in ways]
+    return dict(scale=(1 / (2048 * per_lon), 1 / (2048 * per_lat)), roads=roads, parcels=set(), base=(0, 0), long=0, exact=exact)
 
 
 def road_key(label):
@@ -1560,17 +1563,20 @@ class Joined:
         self.up[self.find(a)] = self.find(b)
 
 
-def road_pieces(roads):
-    """{road key: [points of one piece]}: shapes of a road that share a point are one piece."""
-    sets = Joined()
-    for r in roads:
+def road_pieces(roads, exact=None):
+    """{road key: [points of one piece]}: shapes of a road that share a point are one piece.
+    exact gives, per road, what tells its points apart when two that are not one share a place."""
+    sets, place = Joined(), {}
+    for n, r in enumerate(roads):
         k = road_key(r.label)
         if k:
-            for a in r.points:
-                sets.join((k, r.points[0]), (k, a))
+            ids = exact[n] if exact else r.points
+            for a, pt in zip(ids, r.points):
+                sets.join((k, ids[0]), (k, a))
+                place[k, a] = pt
     out = collections.defaultdict(lambda: collections.defaultdict(list))
-    for k, pt in list(sets.up):
-        out[k][sets.find((k, pt))].append(pt)
+    for k, a in list(sets.up):
+        out[k][sets.find((k, a))].append(place[k, a])
     return {k: list(v.values()) for k, v in out.items()}
 
 
@@ -1579,8 +1585,14 @@ def road_breaks(D, ref, tol=2):
 
     The reference joins its own pieces only where they share a point. One of our points within
     tol of two of them goes to the nearest, so a gap the reference has is not ours: the Finland
-    card had 32 places where two OSM ways of one name end a unit or two apart."""
-    mine, below = road_pieces(D['roads']), road_pieces(ref['roads'])
+    card had 32 places where two OSM ways of one name end a unit or two apart.
+
+    Where the reference tells its points apart (OSM nodes), two of its ways that end in one unit
+    without sharing a node are two pieces, and a piece of ours is held against the one most of
+    its points lie on: the first whole-Poland card had 7 such places listed as breaks, each a
+    road OSM has in two ways a metre apart, joined by a link of another name or by none."""
+    exact = ref.get('exact')
+    mine, below = road_pieces(D['roads']), road_pieces(ref['roads'], exact)
     fx, fy = D['scale'][0] / ref['scale'][0], D['scale'][1] / ref['scale'][1]
     breaks = []
     for k, ps in mine.items():
@@ -1592,6 +1604,7 @@ def road_breaks(D, ref, tol=2):
                 at[int(x / fx), int(y / fy)].add(n)
         sets = Joined()
         for n, pts in enumerate(ps):
+            votes = collections.Counter()
             for x, y in pts:
                 near = {}
                 for dx in range(-tol, tol + 1):
@@ -1599,7 +1612,9 @@ def road_breaks(D, ref, tol=2):
                         for m in at.get((x + dx, y + dy), ()):
                             near[m] = min(near.get(m, tol + 1), max(abs(dx), abs(dy)))
                 for m, d in near.items():
-                    if d == min(near.values()): sets.join(('piece', n), ('below', m))
+                    if d == min(near.values()): votes[m] += 1
+            for m, v in votes.items():
+                if not exact or v == max(votes.values()): sets.join(('piece', n), ('below', m))
         groups = collections.defaultdict(list)
         for n in range(len(ps)):
             if ('piece', n) in sets.up:
@@ -1679,7 +1694,7 @@ def check_road_continuity(drawn, L1, L2, lev4, lev5):
             ('by class', 'level 1 has whole in these classes', [r for r in drawn[1]['roads'] if r.cls in classes], CLASS_BREAKS[level])]
         told = set()
         for tag, what, roads, share in refs:
-            n, breaks = road_breaks(D, dict(drawn[1], roads=roads))
+            n, breaks = road_breaks(D, dict(drawn[1], roads=roads, exact=drawn['osm'].get('exact') if level == 1 else None))
             wide = [b for b in breaks if b[0] > GAP * (level > 1)]
             for key, v in (('roads', n), ('gaps', len(breaks)), ('breaks', len(wide))):
                 st['L%d %s %s' % (level, key, tag)] = v
