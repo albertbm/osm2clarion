@@ -117,31 +117,30 @@ class Fat32RW:
                 return off, e
         raise KeyError('%s/%s' % (dirname, fname))
 
-    def dir_end(self, dirname):
-        """Byte offset of the 0x00 terminator that ends a directory, and the slots left."""
-        clus = self.dir_first_cluster(dirname)
-        chain = self.chain(clus)
-        for n, c in enumerate(chain):
+    def tail_slots(self, dirname):
+        """Byte offsets of the 0x00 terminator that ends a directory and of every slot after it,
+        in the order of the directory's cluster chain."""
+        out = []
+        for c in self.chain(self.dir_first_cluster(dirname)):
             blk = self.rd(self.coff(c), self.csz)
             for i in range(0, self.csz, 32):
-                if blk[i] == 0x00:
-                    left = (self.csz - i) // 32 + (len(chain) - n - 1) * (self.csz // 32)
-                    return self.coff(c) + i, left
-        return None, 0
+                if out or blk[i] == 0x00:
+                    out.append(self.coff(c) + i)
+        return out
 
     def free_slots(self, dirname, names):
         """Entry offsets for new files, appended after the last live entry."""
-        off, left = self.dir_end(dirname)
-        assert off is not None, '%s has no terminator; directory is full' % dirname
-        assert left > len(names), ('%s has %d free entry slots, %d wanted plus a terminator'
-                                   % (dirname, left, len(names)))
+        tail = self.tail_slots(dirname)
+        assert tail, '%s has no terminator; directory is full' % dirname
+        assert len(tail) > len(names), ('%s has %d free entry slots, %d wanted plus a terminator'
+                                        % (dirname, len(tail), len(names)))
         have = {self.short(e) for _, e in self.entries(self.dir_first_cluster(dirname))}
         out = {}
         for k, n in enumerate(names):
             assert n not in have, '%s/%s already exists; use a replace, not a create' % (dirname, n)
             stem, _, ext = n.partition('.')
             assert len(stem) <= 8 and len(ext) <= 3 and n == n.upper(), 'not an 8.3 upper-case name: %s' % n
-            slot = off + 32 * k
+            slot = tail[k]      # the next cluster of the chain need not be the next on disk
             assert self.rd(slot, 32) == b'\0' * 32, 'entry slot %#x is not zero' % slot
             out[n] = slot
         return out
