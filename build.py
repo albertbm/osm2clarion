@@ -74,7 +74,7 @@ import cws_sys
 import clarion_profile
 
 GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'consent', 'cws', 'check']
-AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'addr', 'inter', 'point', 'ev', 'master',
+AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'addr', 'inter', 'point', 'ev', 'frway', 'master',
               'card', 'cws', 'check']
 
 
@@ -255,7 +255,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     mmain = j('MMAIN001.DAT')
     shapes = {c: j(c + '.shapes.json') for c in cells}
     signs = {c: j(c + '.signs.json') for c in cells}
-    addr_dir, inter_dir, point_dir, ev_dir = j('addr'), j('inter'), j('point'), j('ev')
+    addr_dir, inter_dir, point_dir, ev_dir, frway_dir = j('addr'), j('inter'), j('point'), j('ev'), j('frway')
     addr_area = addr_area or area
     if addr_area not in areas:
         raise SystemExit('--addr-area %s: the profile has no such area' % addr_area)
@@ -324,7 +324,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         if B.get('coarse_graph'): args += ['--coarse-words']   # the coarse step fills them
         for cell in cells:     # one roads.json for all cells, so the edge nodes of neighbours meet
             run(tool('rd_build.py'), '--profile', prof, *args,
-                *(['--shape-index', shapes[cell]] if has_addr else []),
+                *(['--shape-index', shapes[cell]] if has_addr or B.get('frway') else []),     # the frway step reads them too
                 *(['--signposts', signs[cell]] if B.get('signposts') else []),
                 tile_src[cell], tile_roads[cell], cell, roads)
 
@@ -422,14 +422,29 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         run(tool('addr/build_ev.py'), ev_dir, '--profile', prof, '--card', base, '--stations', stations,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells])
 
+    def frway():
+        """Motorway entrances and exits (REFER001 FRWAY) of the country, where the profile sets [build] frway."""
+        if os.path.isdir(frway_dir):
+            shutil.rmtree(frway_dir)
+        if not B.get('frway'):
+            print('the profile sets no [build] frway; the card keeps its motorway entrance and exit list')
+            return
+        same_base()
+        os.makedirs(frway_dir)
+        ramps = os.path.join(frway_dir, 'ramps.json')
+        run(tool('extract_frway.py'), need_osm(), ramps, *(['--refs', B['frway_refs']] if B.get('frway_refs') else []))
+        run(tool('addr/build_frway.py'), frway_dir, '--profile', prof, '--card', base, '--ramps', ramps,
+            '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells], '--shapes', *[shapes[c] for c in cells])
+
     def addr_card():
-        """What the addr, inter, point and ev steps left for the card: {card path: file} and {DIR:NAME: plain size}.
-        Only of the steps the profile has on: what an earlier run with ev on left in the work
-        folder does not go onto a card resumed with it off."""
+        """What the addr, inter, point, ev and frway steps left for the card: {card path: file} and {DIR:NAME: plain
+        size}. Only of the steps the profile has on: what an earlier run with ev or frway on left in
+        the work folder does not go onto a card resumed with it off."""
         files, index = {}, {}
         for d, wanted, step in ((addr_dir, has_addr, 'addr'), (inter_dir, B.get('inter'), 'inter'),
-                                (point_dir, B.get('point') and P.fmt.refer_v5, 'point'), (ev_dir, B.get('ev'), 'ev')):
-            if step == 'ev' and not wanted:
+                                (point_dir, B.get('point') and P.fmt.refer_v5, 'point'), (ev_dir, B.get('ev'), 'ev'),
+                                (frway_dir, B.get('frway'), 'frway')):
+            if step in ('ev', 'frway') and not wanted:
                 continue
             try:
                 with open(os.path.join(d, 'card.json')) as f:
@@ -552,7 +567,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         print('checked; card renamed to', out)
 
     return [('factory', factory), ('osm', osm_step), ('strip', strip), ('roads', roads_step),
-            ('coarse', coarse), ('sec4', sec4), ('background', background), ('addr', addr), ('inter', inter), ('point', point), ('ev', ev),
+            ('coarse', coarse), ('sec4', sec4), ('background', background), ('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway),
             ('master', master), ('card', card_step), ('cws', cws_step), ('check', check)]
 
 
