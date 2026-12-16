@@ -9,11 +9,30 @@ from the card's own MMAIN001.DAT.
 
     ./make_mmain.py --profile iceland CARD_MMAIN001.DAT OUT.DAT TILE.DAT... [--lev LEV3456R.DAT]
     --bounds latmax,latmin,lonmin,lonmax   overrides the profile's
+    --map-year YY   the year in this file's DATA VERSION stamp. A 2011 QY7 unit builds the
+                    "Map Version" line of Information > Navigation Version from it and nothing
+                    else: stamp year 11 reads "11-12YEAR", 26 reads "26-27YEAR" (measured).
 """
 import struct, sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_profile
 from clarion_tile import walk
+
+
+STAMP = 'DATA VERSION '.encode('utf-16-be')
+
+
+def map_year(d, year):
+    """d with the year of its DATA VERSION stamp (YY/MM/DD/NN, UTF-16BE) set to `year`."""
+    if not 0 <= year <= 98: raise SystemExit('--map-year wants 0..98, not %r' % year)
+    at = bytes(d).find(STAMP)
+    if at < 0: raise SystemExit('MMAIN001.DAT carries no DATA VERSION stamp')
+    at += len(STAMP)
+    old = bytes(d[at:at + 6]).decode('utf-16-be')
+    if not (old[:2].isdigit() and old[2] == '/'): raise SystemExit('unexpected DATA VERSION %r' % old)
+    d = bytearray(d); d[at:at + 4] = ('%02d' % year).encode('utf-16-be')
+    print('DATA VERSION year %s -> %02d' % (old[:2], year))
+    return d
 
 
 def main():
@@ -24,6 +43,9 @@ def main():
         i = argv.index('--lev'); lev = argv[i + 1]; del argv[i:i + 2]
     if '--bounds' in argv:
         i = argv.index('--bounds'); BOUNDS = tuple(int(v) for v in argv[i + 1].split(',')); del argv[i:i + 2]
+    year = None
+    if '--map-year' in argv:
+        i = argv.index('--map-year'); year = int(argv[i + 1]); del argv[i:i + 2]
     args = argv
     src, dest, tiles = args[0], args[1], args[2:]
     d = bytearray(open(src, 'rb').read())
@@ -53,6 +75,7 @@ def main():
     d[0x1ac + len(out):end] = b'\0' * (end - 0x1ac - len(out)) if end > 0x1ac + len(out) else b''
     struct.pack_into('>hhhh', d, 0x184, *BOUNDS)
     struct.pack_into('>hh', d, 0x5d0, BOUNDS[1], BOUNDS[2])
+    if year is not None: d = map_year(d, year)
     open(dest, 'wb').write(d)
     print('wrote', dest, len(d))
 

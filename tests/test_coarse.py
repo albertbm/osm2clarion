@@ -588,6 +588,16 @@ class TestLevel5OnePiece(unittest.TestCase):
         self.assertEqual(fa_encode.coarse_levels('ferry', None, None, 3), (4,))
         self.assertEqual(fa_encode.coarse_levels('ferry', None, None, 4), (5, 4))
 
+    def test_a_short_motorway_of_another_number_between_two_level_5_roads_goes_up(self):
+        # the through carriageway of a junction numbered on its own, and a long road that is not
+        ways = [self.way(1, 'A1', [(0, 60), (1, 60)], 'motorway'), self.way(2, 'A1', [(1.01, 60), (2, 60)], 'motorway'),
+                self.way(3, 'S9', [(1, 60), (1.01, 60)], 'motorway'),
+                self.way(4, 'S8', [(0, 60), (1, 61), (2, 60)], 'motorway')]
+        fa_encode.pick_level5(ways, share=0.3)
+        self.assertEqual(fa_encode.coarse_levels('motorway', 'S9', None, 3), (5, 4))
+        self.assertEqual(fa_encode.coarse_levels('motorway', 'S8', None, 4), (4,))
+        fa_encode.ON5 = frozenset()
+
     def test_two_large_parts_both_stay(self):
         ways = [self.way(1, '1', [(0, 60), (2, 60)]), self.way(2, '1', [(5, 60), (6, 60)])]
         fa_encode.pick_level5(ways, share=1.0)
