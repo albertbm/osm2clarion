@@ -285,7 +285,9 @@ def data_box_arcmin(level, dirs: list[clarion_tile.Dir]):
                 lat0 = b if lat0 is None else min(lat0, b); lat1 = b + h if lat1 is None else max(lat1, b + h)
     if lat0 is None or lat1 is None or lon0 is None or lon1 is None:
         raise ValueError('level %d has no populated record to take a box from' % level)
-    return (int(math.ceil(lat1 * 60)), int(math.floor(lat0 * 60)), int(math.floor(lon0 * 60)), int(math.ceil(lon1 * 60)))
+    # parcel edges are whole fractions of a minute; round the float noise off before floor and ceil
+    lat1, lat0, lon0, lon1 = (round(v * 60, 6) for v in (lat1, lat0, lon0, lon1))
+    return math.ceil(lat1), math.floor(lat0), math.floor(lon0), math.ceil(lon1)
 
 def build_tile(name, template, land, coast_lines, coverage, sea_name, db_bounds=None):
     """Return tile bytes. template: bytes of a real tile whose 0x1000 header is reused."""
