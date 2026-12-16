@@ -15,7 +15,8 @@ file under local/ for a country update (see tools/wizard.py, or `build.py init -
 
 `doctor` checks the setup before a build and runs nothing: tools, disk space, the base card, the OSM
 extract and the optional inputs, one OK, WARN or FAIL line each (see tools/doctor.py). A build runs its
-quick checks (tools, base card, a named extract) first and stops on a FAIL; --no-doctor skips them.
+quick checks (tools, base card, its CWS_SYS when a cws_url is set, a named extract) first and stops on a
+FAIL; --no-doctor skips them.
 
 Everything specific to a region, a unit or a data source is in profiles/NAME.toml. [build] mode
 picks the chain:
@@ -36,6 +37,8 @@ picks the chain:
             search is written from the rebuilt roads (build_inter.py),
             and with [build] point its POI search from OSM (build_point.py). Every other
             address file stays the card's. --base is the card image, only read.
+            With cws_url (or cws_apn) set in the profile or its local file, the cws step
+            writes the CARWINGS server into the card, as in generate mode.
             The factory step clears the work dir's copies of an earlier base; later steps
             refuse to run on them.
 
@@ -50,6 +53,9 @@ removes a .partial left by an earlier run and says so; a finished OUT is never o
 of one work dir per card (default build/<name of each OUT>). Each card runs as its own build.py, checks
 included, and the run stops at the first one that fails; rerun with the finished units dropped from the list.
 --map-from, --restamp-from, --from, --only, --stage, --prev and --list belong to one card and are refused.
+
+--addresses and --addr-area are read in area mode only; --what, --prev, --stage, --write, --map-from
+and --restamp-from in generate mode only. A flag the profile's mode does not read stops the build.
 
 --work holds everything generated (default build/<name of OUT>). The profile's `local` file, or
 --local, is merged over the profile table by table; it holds paths and values that belong to one
@@ -68,8 +74,8 @@ import cws_sys
 import clarion_profile
 
 GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'consent', 'cws', 'check']
-AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'addr', 'inter', 'point', 'frway', 'master',
-              'card', 'check']
+AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'addr', 'inter', 'point', 'frway', 'master',
+              'card', 'cws', 'check']
 
 
 def run(*args, env=None):
@@ -159,7 +165,8 @@ def profile_with_cells(P, prof, base, work):
                       text, count=1, flags=re.M)
     if not n:
         raise SystemExit('profile %s has no [grid] table' % P.name)
-    # one level below the work dir, so the profile's relative paths still resolve to its parent
+    if 'root' not in P.raw:     # the copy lies in the work dir; its relative paths stay the profile's
+        text = 'root = %s\n' % json.dumps(os.path.normpath(P.root)) + text
     path = os.path.join(work, 'profiles', os.path.basename(P.path))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, 'w', encoding='utf-8') as f:
@@ -167,7 +174,13 @@ def profile_with_cells(P, prof, base, work):
     return clarion_profile.load(path), path
 
 
-def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=None):
+def area_cws(P, args):
+    """(cws_url, cws_apn) for an area build: the profile's, or its local file's, which wins."""
+    raw = merge(P.raw, load_local(P, args.get('local')))
+    return raw.get('cws_url'), raw.get('cws_apn')
+
+
+def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=None, cws=(None, None)):
     """The steps for a profile in area mode: factory tiles stay, one area's roads are rebuilt."""
     areas = P.areas
     if area is None and len(areas) == 1: area = next(iter(areas))
@@ -186,6 +199,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     tile_roads = {c: j(c + '.roads.DAT') for c in cells}
     roads, turns_all, turns = j('roads.json'), j('turns_all.json'), j('turns.json')
     lev_out = os.path.join(outmap, 'LEV3456R.DAT')
+    # what the coarse and sec4 steps wrote, before the background step: it starts from these each time
+    lev_roads = j('LEV3456R.roads.DAT')
+    tile_sec4 = {c: j(c + '.sec4.DAT') for c in cells}
     mmain = j('MMAIN001.DAT')
     shapes = {c: j(c + '.shapes.json') for c in cells}
     signs = {c: j(c + '.signs.json') for c in cells}
@@ -265,17 +281,41 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     def coarse():
         # With the graph on, this also writes hierarchy flags into the roads tile.
         graph = [x for c in cells for x in ('--l2-tile', tile_roads[c])] if B.get('coarse_graph') else []
-        run(tool('lev_add_roads.py'), '--profile', prof, *graph, levs, lev_out, roads)
+        # the seams are sealed towards the cells the strip step cut, which are the area's
+        run(tool('lev_add_roads.py'), '--profile', prof, '--cells', ','.join(cells), *graph, levs, lev_roads, roads)
+        shutil.copyfile(lev_roads, lev_out)
 
     def sec4():
         for cell in cells:
-            dest = os.path.join(outmap, cell + '.DAT')
+            dest = tile_sec4[cell]
             if B.get('sec4'):
                 run(tool('sec4_write.py'), tile_roads[cell], dest, '--country', P.country,
                     *(['--signposts', signs[cell]] if B.get('signposts') else []))
                 if B.get('signposts'): run(tool('sec4_check.py'), dest, '--sidecar', signs[cell])
             else:
                 shutil.copyfile(tile_roads[cell], dest)
+            shutil.copyfile(dest, os.path.join(outmap, cell + '.DAT'))
+
+    def background():
+        # From the coarse and sec4 steps' own files every time, never from what an earlier run of
+        # this step left: with other themes, or with the background turned off, a resumed build
+        # must not keep the old run's water or labels.
+        pairs = [(tile_sec4[c], os.path.join(outmap, c + '.DAT'), 'sec4') for c in cells] + [(lev_roads, lev_out, 'coarse')]
+        for src, _dest, step in pairs:
+            if not os.path.exists(src):
+                raise SystemExit('no %s; run from the %s step' % (src, step))
+        themes = B.get('background')
+        if not themes:
+            for src, dest, _step in pairs:
+                shutil.copyfile(src, dest)
+            print('the card keeps its own background ([build] background is not set)')
+            return
+        areas_file = j('bg.pickle')
+        run(tool('bg_osm.py'), 'extract', need_osm(), areas_file,
+            '--relation', ','.join(map(str, A['relations'])),
+            *(['--admin', B['background_admin']] if B.get('background_admin') else []))
+        run(tool('bg_osm.py'), 'apply', '--profile', prof, areas_file, '--themes', themes,
+            *[f for src, dest, _step in pairs for f in (src, dest)])
 
     def addr():
         if os.path.isdir(addr_dir):
@@ -313,7 +353,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         same_base()
         os.makedirs(point_dir)
         pois = os.path.join(point_dir, 'pois.json')
-        run(tool('extract_pois.py'), need_osm(), pois)
+        run(tool('extract_pois.py'), need_osm(), pois, *(['--genres', B['poi_genres']] if B.get('poi_genres') else []))
         run(tool('addr/build_point.py'), point_dir, '--profile', prof, '--card', base, '--pois', pois,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells])
 
@@ -386,6 +426,16 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         run(tool('drstr_refresh.py'), part, *['MAPAL001:' + os.path.basename(t) for t in tiles()],
             'MAPAL001:LEV3456R.DAT', *['%s=%d' % e for e in sorted(addr_card()[1].items())])
 
+    def cws_step():
+        """The server URL (and APN) written into CWS_SYS, as the generate chain does."""
+        url, apn = cws
+        if url is None and apn is None:
+            print('no cws_url: CWS_SYS stays as the base has it')
+            return
+        if not os.path.exists(part):
+            raise SystemExit('no card in progress (%s); run from the card step' % part)
+        cws_sys.report(cws_sys.write_card(part, url, apn))
+
     def check():
         """The card is renamed to OUT only when every file reads back as built, the rebuilt
         cell has roads that parse, and the index, MMAIN and DATA VERSION agree."""
@@ -417,7 +467,10 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             fn = name.split(':')[1]
             if fn.startswith('ADDRE'):
                 # every street record of the rewritten file lands on a point of its own road
-                run(tool('addr_resolve.py'), part, '--only', fn)
+                names = os.path.join(addr_dir, 'place_streets.json')
+                share = P.raw.get('addr', {}).get('joined')     # [addr] joined: the check's share for this source
+                run(tool('addr_resolve.py'), part, *(['--place-streets', names] if os.path.exists(names) else []),
+                    *(['--joined', str(share)] if share is not None else []), '--only', fn)
                 if country_addr:
                     run(tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country))
             elif fn.startswith('INTER'):
@@ -442,8 +495,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         print('checked; card renamed to', out)
 
     return [('factory', factory), ('osm', osm_step), ('strip', strip), ('roads', roads_step),
-            ('coarse', coarse), ('sec4', sec4), ('addr', addr), ('inter', inter), ('point', point), ('frway', frway),
-            ('master', master), ('card', card_step), ('check', check)]
+            ('coarse', coarse), ('sec4', sec4), ('background', background), ('addr', addr), ('inter', inter), ('point', point), ('frway', frway),
+            ('master', master), ('card', card_step), ('cws', cws_step), ('check', check)]
 
 
 def consent_ok(code, output):
@@ -777,8 +830,7 @@ def load_local(P, path):
     lp = path or P.build.get('local')
     if not lp:
         return {}
-    lp = expand(lp)
-    lp = lp if os.path.isabs(lp) else os.path.join(os.path.dirname(os.path.dirname(P.path)), lp)
+    lp = P.resolve(expand(lp))
     if os.path.exists(lp):
         import tomllib
         with open(lp, 'rb') as f:
@@ -791,6 +843,19 @@ def load_local(P, path):
 FLAGS = ('--base', '--out', '--work', '--osm', '--addresses', '--addr-area', '--area', '--local', '--what', '--prev',
          '--stage', '--write', '--map-from', '--restamp-from', '--from', '--only', '--units')
 PER_CARD = ('map-from', 'restamp-from', 'from', 'only', 'stage', 'prev')
+# flags only one mode's chain reads
+MODE_FLAGS = {'area': ('addresses', 'addr-area'),
+              'generate': ('what', 'prev', 'stage', 'write', 'map-from', 'restamp-from')}
+
+
+def check_flags(mode, args):
+    """Refuse a flag the mode's chain does not read: an ignored --map-from would start a full build."""
+    other = 'generate' if mode == 'area' else 'area'
+    bad = ['--' + k for k in MODE_FLAGS[other] if k in args]
+    if bad:
+        raise SystemExit('%s: the profile builds in %s mode, which does not read %s; %s for %s mode'
+                         % (', '.join(bad), mode, 'it' if len(bad) == 1 else 'them',
+                            'it is' if len(bad) == 1 else 'they are', other))
 
 
 def unit_plan(P, args, units):
@@ -834,6 +899,8 @@ def build_units(profile, argv, args, skip_doctor=False):
     clash = [k for k in PER_CARD if k in args]
     if clash or '--list' in argv or argv or 'out' not in args:
         raise SystemExit(('--units cannot take --%s\n\n' % ', --'.join(clash) if clash else '') + (__doc__ or ''))
+    mode = build_mode(P)
+    check_flags(mode, args)
     units = [u for u in args['units'].split(',') if u]
     plan = unit_plan(P, args, units)
     keep = [(f, args[f[2:]]) for f in ('--osm', '--addresses', '--addr-area', '--area', '--local', '--what', '--write')
@@ -846,7 +913,7 @@ def build_units(profile, argv, args, skip_doctor=False):
             cmd += [f, v]
         if skip_doctor:
             cmd.append('--no-doctor')
-        if card != first:
+        if card != first and mode == 'generate':     # area mode has no restamp; each card is built in full
             cmd += ['--restamp-from', first]
         print('\n######## %s' % u, flush=True)
         print('+', ' '.join(shlex.quote(c) for c in cmd), flush=True)
@@ -887,6 +954,7 @@ def main():
             args[flag[2:]] = argv[i + 1]
             del argv[i:i + 2]
     mode = build_mode(P)
+    check_flags(mode, args)
     names = GENERATE_STEPS if mode == 'generate' else AREA_STEPS
     if '--list' in argv:
         short = [k for k in ('map-from', 'restamp-from') if k in args]
@@ -908,7 +976,7 @@ def main():
     if mode == 'area':
         plan = area_steps(P, prof, base, out, work, args.get('area'), args.get('osm'),
                           args.get('addresses') and os.path.abspath(expand(args['addresses'])),
-                          args.get('addr-area'))
+                          args.get('addr-area'), cws=area_cws(P, args))
     else:
         local = load_local(P, args.get('local'))
         plan, before = generate_steps(P, prof, base, out, work, args.get('area'), args.get('osm'), local, args)

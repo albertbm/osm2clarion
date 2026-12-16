@@ -96,10 +96,50 @@ class TestUnits(unittest.TestCase):
         with unittest.mock.patch.object(sys, 'argv', argv), self.assertRaises(SystemExit):
             build.main()
 
+    def test_a_flag_generate_mode_does_not_read_is_refused_before_any_card(self):
+        calls = []
+        argv = ['build.py', '--profile', 'iceland', '--units', 'ZE1,ZE0', '--out', self.out, '--local', self.local,
+                '--base', self.args['base'], '--addresses', 'a.csv']
+        with unittest.mock.patch.object(sys, 'argv', argv), \
+                unittest.mock.patch.object(subprocess, 'run', lambda c: calls.append(c) or subprocess.CompletedProcess(c, 0)), \
+                self.assertRaises(SystemExit) as e:
+            build.main()
+        self.assertEqual(calls, [])
+        self.assertIn('--addresses', str(e.exception))
+
     def test_help_exits_zero_and_names_units(self):
         r = subprocess.run([sys.executable, os.path.join(ROOT, 'build.py'), '--help'], capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stderr), (0, ''))
         self.assertIn('--units', r.stdout)
+
+
+class TestModeFlags(unittest.TestCase):
+    """A flag the profile's mode does not read stops the build instead of being ignored."""
+
+    def run_main(self, *argv):
+        with unittest.mock.patch.object(sys, 'argv', ['build.py', *argv]), \
+                unittest.mock.patch.object(build, 'need_deps', lambda: self.fail('the build went on')):
+            build.main()
+
+    def test_area_mode_refuses_the_generate_flags(self):
+        for flag in ('--what', '--prev', '--stage', '--write', '--map-from', '--restamp-from'):
+            with self.assertRaises(SystemExit, msg=flag) as e:
+                self.run_main('--profile', 'finland', '--base', 'b.img', '--out', 'o.img', flag, 'x')
+            self.assertIn(flag, str(e.exception))
+            self.assertIn('area', str(e.exception))
+
+    def test_generate_mode_refuses_the_area_flags(self):
+        for flag in ('--addresses', '--addr-area'):
+            with self.assertRaises(SystemExit, msg=flag) as e:
+                self.run_main('--profile', 'iceland', '--base', 'b.img', '--out', 'o.img', flag, 'x')
+            self.assertIn(flag, str(e.exception))
+
+    def test_flags_both_modes_read_pass(self):
+        build.check_flags('area', {'base': 'b', 'out': 'o', 'work': 'w', 'osm': 'x', 'area': 'a', 'local': 'l',
+                                   'addresses': 'c', 'addr-area': 't', 'from': 's', 'only': 's'})
+        build.check_flags('generate', {'base': 'b', 'out': 'o', 'work': 'w', 'osm': 'x', 'area': 'a', 'local': 'l',
+                                       'what': 'w', 'prev': 'p', 'stage': 's', 'write': 'lev', 'map-from': 'm',
+                                       'restamp-from': 'r', 'from': 's', 'only': 's'})
 
 
 if __name__ == '__main__':
