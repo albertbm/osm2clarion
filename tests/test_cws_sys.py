@@ -225,5 +225,141 @@ class TestChain(unittest.TestCase):
         self.assertIn('cws', build.GENERATE_STEPS)
 
 
+AREA_PROFILE = ('name = "demo"\ncountry = 246\nformat = "x08-02"\n%s[build]\nmode = "area"\nlocal = "local.toml"\n'
+                '[source]\nosm = "x.osm.pbf"\n[areas.demo]\nrelations = [1]\ncells = ["B58R050R"]\n'
+                'bbox = [25.0, 61.0, 26.0, 62.0]\n[grid]\ncells = ["B58R050R"]\n')
+
+
+class TestAreaChain(unittest.TestCase):
+    """An area build writes cws_url itself, from the profile or its local file, as a generate build does."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.d = Path(d.name)
+
+    def profile(self, own='', local=''):
+        (self.d / 'profiles').mkdir(exist_ok=True)
+        p = self.d / 'profiles' / 'demo.toml'
+        p.write_text(AREA_PROFILE % own)
+        (self.d / 'local.toml').write_text(local)
+        return clarion_profile.load(str(p))
+
+    def plan(self, cws):
+        P = self.profile()
+        out = str(self.d / 'o.img')
+        return dict(build.area_steps(P, P.path, '/b.img', out, str(self.d), 'demo', None, cws=cws)), out + '.partial'
+
+    def test_the_step_runs_between_card_and_check(self):
+        self.assertEqual(build.AREA_STEPS[-3:], ['card', 'cws', 'check'])
+        self.assertEqual(list(self.plan((None, None))[0])[-3:], ['card', 'cws', 'check'])
+
+    def test_the_url_comes_from_the_local_file_the_profile_names(self):
+        P = self.profile(local='cws_url = "http://example.org/gw/"\ncws_apn = "net"\n')
+        self.assertEqual(build.area_cws(P, {}), ('http://example.org/gw/', 'net'))
+
+    def test_the_profile_may_set_it_and_the_local_file_wins(self):
+        self.assertEqual(build.area_cws(self.profile(own='cws_url = "http://p/"\n'), {}), ('http://p/', None))
+        P = self.profile(own='cws_url = "http://p/"\n', local='cws_url = "http://l/"\n')
+        self.assertEqual(build.area_cws(P, {}), ('http://l/', None))
+
+    def test_local_flag_names_another_file(self):
+        (self.d / 'other.toml').write_text('cws_url = "http://o/"\n')
+        self.assertEqual(build.area_cws(self.profile(), {'local': str(self.d / 'other.toml')}), ('http://o/', None))
+
+    def test_none_set_is_none(self):
+        self.assertEqual(build.area_cws(self.profile(), {}), (None, None))
+
+    def test_the_step_writes_the_card_in_progress(self):
+        plan, part = self.plan(('http://example.org/gw/', None))
+        Path(part).write_bytes(exfat_card(bytes(blank())))
+        with mock.patch('builtins.print'):
+            plan['cws']()
+        self.assertEqual(cws_sys.write_card(part, url='http://example.org/gw/', dry_run=True)[0][1],
+                         'http://example.org/gw/', 'the card already holds the URL')
+
+    def test_no_url_leaves_the_card_alone(self):
+        plan, part = self.plan((None, None))
+        Path(part).write_bytes(exfat_card(bytes(blank())))
+        before = Path(part).read_bytes()
+        with mock.patch('builtins.print') as said:
+            plan['cws']()
+        self.assertEqual(Path(part).read_bytes(), before)
+        self.assertIn('no cws_url', said.call_args[0][0])
+
+    def test_no_card_in_progress_is_said(self):
+        plan, _ = self.plan(('http://x/', None))
+        with self.assertRaisesRegex(SystemExit, 'card step'):
+            plan['cws']()
+
+
+class TestBaseHasTheFile(unittest.TestCase):
+    """A build that will write cws_url is stopped at its start when the base card cannot take it."""
+
+    def setUp(self):
+        import doctor
+        self.doctor = doctor
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.d = Path(d.name)
+        self.good = str(self.d / 'good.img')
+        Path(self.good).write_bytes(exfat_card(bytes(blank())))
+        self.bare = str(self.d / 'bare.img')
+        Path(self.bare).write_bytes(exfat_card(bytes(blank()), path=('PRIVATE', 'CWS', 'AP', 'OTHER')))
+
+    def profile(self, local):
+        (self.d / 'profiles').mkdir(exist_ok=True)
+        p = self.d / 'profiles' / 'demo.toml'
+        p.write_text(AREA_PROFILE % '')
+        (self.d / 'local.toml').write_text(local)
+        return str(p)
+
+    def test_a_base_with_the_file_is_ok_and_is_not_written(self):
+        before = Path(self.good).read_bytes()
+        r = self.doctor.check_cws_file(self.good, 'http://example.org/gw/', None)
+        self.assertEqual([(x.level, x.name) for x in r], [(self.doctor.OK, 'CWS_SYS')])
+        self.assertEqual(Path(self.good).read_bytes(), before)
+
+    def test_a_base_without_the_file_fails(self):
+        r = self.doctor.check_cws_file(self.bare, 'http://example.org/gw/', None)
+        self.assertEqual([(x.level, x.name) for x in r], [(self.doctor.FAIL, 'CWS_SYS')])
+        self.assertIn('PRIVATE/CWS/AP/CWS_SYS', r[0].text)
+        self.assertIn('cws_url', r[0].fix)
+
+    def test_a_url_too_long_for_its_field_fails(self):
+        r = self.doctor.check_cws_file(self.good, 'h' * 0x84, None)
+        self.assertEqual(r[0].level, self.doctor.FAIL)
+
+    def test_nothing_to_write_is_not_checked(self):
+        self.assertEqual(self.doctor.check_cws_file(self.bare, None, None), [])
+
+    def start(self, base, local):
+        """What build.start_checks does for an area build on this base: (stopped, text)."""
+        with mock.patch.object(self.doctor, 'check_base', lambda *a, **k: []), \
+                mock.patch.object(self.doctor, 'check_tools', lambda *a, **k: []), \
+                mock.patch.object(self.doctor, 'check_osm', lambda *a, **k: []), \
+                mock.patch('builtins.print') as said:
+            try:
+                build.start_checks(self.profile(local), {'base': base})
+                return False, ' '.join(str(c[0][0]) for c in said.call_args_list)
+            except SystemExit:
+                return True, ' '.join(str(c[0][0]) for c in said.call_args_list)
+
+    def test_the_build_stops_before_any_work_when_the_base_lacks_it(self):
+        stopped, text = self.start(self.bare, 'cws_url = "http://example.org/gw/"\n')
+        self.assertTrue(stopped)
+        self.assertIn('FAIL  CWS_SYS', text)
+
+    def test_the_build_goes_on_with_the_file_or_with_no_url(self):
+        self.assertEqual(self.start(self.good, 'cws_url = "http://example.org/gw/"\n'), (False, ''))
+        self.assertEqual(self.start(self.bare, ''), (False, ''))
+
+    def test_doctor_reports_it(self):
+        with mock.patch.object(self.doctor, 'check_base', lambda *a, **k: []):
+            r = {x.name: x for x in self.doctor.run_checks(
+                {'profile': self.profile('cws_url = "http://example.org/gw/"\n'), 'base': self.bare}, build)}
+        self.assertEqual(r['CWS_SYS'].level, self.doctor.FAIL)
+
+
 if __name__ == '__main__':
     unittest.main()

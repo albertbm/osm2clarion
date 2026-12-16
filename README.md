@@ -48,6 +48,8 @@ needs its own reader in `tools/addr/addr_sources.py`. See
 
 Iceland is a country added to a card that lacked it. Finland replaces the roads of one town,
 or of the whole country, on a card that already has it. Updating a whole country is untested.
+Poland is the third example. An area build can also replace the card's old woods, water, towns
+and labels with ones drawn from OSM.
 
 ## Install
 
@@ -87,7 +89,8 @@ comes with a line saying what to do, and the exit code is 1 when anything fails.
   bounding box covers the profile's areas;
 - the address, postcode, coastline and turns files, and whether `cws_url` is set. Without
   `cws_url` the card's CARWINGS and charging-station update still points at Nissan's server,
-  which is gone.
+  which is gone. Both build modes write it to the card in their `cws` step, so with `cws_url`
+  set the base card must hold `CWS_SYS`; a build stops at its start when it does not.
 
 It takes the flags a build takes, with the same profile and local file: `--profile`, `--base`,
 `--out`, `--work`, `--osm`, `--area` and `--local`. `--unit ZE1` names the unit when `--out` does

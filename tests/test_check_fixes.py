@@ -79,6 +79,21 @@ class TestLevFile(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no populated record'):
             bg_encode.data_box_arcmin(1, [dict(_recs={}, y=0, x=0)])
 
+    def test_a_box_edge_on_a_whole_arc_minute_stays_on_it(self):
+        """Float noise must not push the box of a cell at y mesh 98 one minute out."""
+        from fractions import Fraction as F
+        import math
+        from clarion_bg import LEVELS, tile_cell
+        yb, xb = tile_cell('B62R047R')
+        L = LEVELS[1]
+        n = L['dir_meshes']
+        w, h = F(n, L['cols']), F(n, L['rows']) / F(3, 2)
+        for row in range(L['rows']):
+            for col in range(L['cols']):
+                lon, lat = F(xb - 924) + col * w, F(yb) / F(3, 2) + row * h
+                want = (math.ceil((lat + h) * 60), math.floor(lat * 60), math.floor(lon * 60), math.ceil((lon + w) * 60))
+                self.assertEqual(bg_encode.data_box_arcmin(1, [dict(_recs={row: [col]}, y=yb, x=xb)]), want, (row, col))
+
 
 class TestDoctorPbf(unittest.TestCase):
     def read(self, raw):

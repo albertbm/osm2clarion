@@ -29,6 +29,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fatwrite import Fat32RW, fat_time
 
 
+SHORT_PUNCT = "$%'-_@~`!(){}^#&"     # what an 8.3 name may hold besides letters and digits
+
+
 def lfn_checksum(short11):
     s = 0
     for b in short11:
@@ -71,6 +74,7 @@ class Editor:
         self.fs = Fat32RW(img, write=True)
         self.dirs = {}
         self.zeroed = 0
+        self.stale = set()      # freed clusters whose old bytes are still on the card
 
     def load(self, dirname):
         if dirname in self.dirs:
@@ -106,12 +110,19 @@ class Editor:
         return None
 
     def zero_chain(self, chain):
-        fs = self.fs
-        z = b'\0' * fs.csz
+        """Free a chain. close() zeroes it after the FATs are written, so a run that stops
+        early leaves the file the card's directory still names."""
         for c in chain:
-            fs.wr(fs.coff(c), z)
-            fs.set(c, 0)
+            self.fs.set(c, 0)
+        self.stale.update(chain)
         self.zeroed += len(chain)
+
+    def room(self, dirname, more):
+        """Refuse entries that would not fit: a directory is never grown, and keeps its end mark."""
+        clus, groups = self.load(dirname)
+        cap = len(self.fs.chain(clus)) * self.fs.csz
+        need = sum(len(g.bytes()) for g in groups) + more
+        assert need < cap, '%s needs %d bytes, has %d' % (dirname or '/', need, cap)
 
     def guard(self, dirname):
         """A QY7 card's VER_INFO (HDD_INFO.TXT) is its version record and stays as shipped."""
@@ -149,9 +160,11 @@ class Editor:
         stem, _, ext = name.rpartition('.')
         if not stem:
             stem, ext = ext, ''
-        base = ''.join(ch for ch in stem.upper() if ch.isalnum())
-        ext = ''.join(ch for ch in ext.upper() if ch.isalnum())[:3]
-        if len(base) <= 8 and stem.upper() == stem and '.' not in stem and name == name.upper():
+        def legal(s):
+            return ''.join(ch for ch in s.upper() if ch.isascii() and (ch.isalnum() or ch in SHORT_PUNCT))
+        whole = len(stem) <= 8 and legal(stem) == stem and legal(ext)[:3] == ext
+        base, ext = legal(stem), legal(ext)[:3]
+        if whole:      # the name is its own 8.3 form and needs no long name
             cand = base.ljust(8).encode() + ext.ljust(3).encode()
             if cand not in have:
                 return cand, False
@@ -168,8 +181,24 @@ class Editor:
         ht, hd = fat_time(time.time())
         g = self.find(dirname, name)
         if g is not None:
-            self.zero_chain(fs.chain(g.first) if g.first else [])
-        else:
+            assert not g.short[11] & 0x10, '%s/%s is a directory' % (dirname, name)
+        old = fs.chain(g.first) if g is not None and g.first else []
+        n = -(-len(data) // fs.csz)
+        # every check comes before the first change, so a refused write changes nothing
+        had = [(c, fs.get(c)) for c in old]
+        self.zero_chain(old)
+        try:
+            if g is None:
+                long_name = self.short_alias(dirname, name)[1]
+                self.room(dirname, 32 * (1 + (-(-(len(name.encode('utf-16-le')) + 2) // 26) if long_name else 0)))
+            chain = self.alloc(n) if n else []
+        except AssertionError:
+            for c, v in had:
+                fs.set(c, v)
+            self.stale.difference_update(old)
+            self.zeroed -= len(old)
+            raise
+        if g is None:
             short, need_lfn = self.short_alias(dirname, name)
             e = bytearray(32)
             e[0:11] = short
@@ -194,8 +223,7 @@ class Editor:
                     lfn.append(bytes(le))
             g = Group(lfn, e)
             self.dirs[dirname][1].append(g)
-        n = -(-len(data) // fs.csz)
-        chain = self.alloc(n) if n else []
+        self.stale.difference_update(chain)
         for k, c in enumerate(chain):
             fs.set(c, 0x0fffffff if k == n - 1 else chain[k + 1])
             blk = data[k * fs.csz:(k + 1) * fs.csz]
@@ -236,6 +264,8 @@ class Editor:
             self.flush_dir(d)
         for i in range(fs.nfat):
             fs.wr(fs.fat0 + i * fs.spf * fs.bps, bytes(fs.fat))
+        for c in sorted(self.stale):
+            fs.wr(fs.coff(c), b'\0' * fs.csz)
         free = fs.nfree()
         fi = bytearray(fs.rd(fs.base + fs.fsinfo_sec * fs.bps, 512))
         struct.pack_into('<I', fi, 488, free)
@@ -250,9 +280,12 @@ class Editor:
 def main(argv):
     img = argv[0]
     assert argv[1] == '--write'
+    args = argv[2:]
+    missing = [a.split('=', 1)[1] for a in args if '=' in a and not os.path.isfile(a.split('=', 1)[1])]
+    if missing:
+        raise SystemExit('no such source file: %s; nothing written' % ', '.join(missing))
     ed = Editor(img)
     zero_free = False
-    args = argv[2:]
     i = 0
     while i < len(args):
         a = args[i]
