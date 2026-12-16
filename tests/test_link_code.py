@@ -192,6 +192,17 @@ class LinkCode(unittest.TestCase):
         finally:
             rd_build.INSIDE = frozenset()
 
+    def test_a_link_that_ends_a_carriageway_is_the_motorway(self):
+        def way(i, hw, pts, ref=None): return dict(id=i, hw=hw, dir=1, ref=ref, nodes=[[x, 64.0 + y] for x, y in pts])
+        # a divided road narrows to one: carriageway 2 ends at a link onto the joint of 1 and 3
+        ways = [way(1, 'motorway', [(0, 0), (1, 0)], 'S5'), way(2, 'motorway', [(0, .01), (.9, .01)], 'S5'),
+                way(3, 'motorway', [(1, 0), (2, 0)], 'S5'), way(10, 'motorway_link', [(.9, .01), (1, 0)]),
+                way(11, 'motorway_link', [(.2, 0), (.3, -.01), (.4, 0)]),        # off the road and back on
+                way(4, 'trunk', [(5, 0), (6, 0)], '11'), way(12, 'motorway_link', [(2, 0), (5, 0)])]   # the motorway ends at an exit
+        self.assertEqual(rd_build.carriageway_links(ways), {10})
+        self.assertEqual((ways[3]['hw'], ways[3]['ref']), ('motorway', 'S5'))
+        self.assertEqual(ways[4]['hw'], 'motorway_link')
+
     def test_a_shape_ends_where_the_junction_mark_changes(self):
         def l(a, b, inside): return (a, b, 60.0, 1, None, 'tertiary', None, None, [], 0, 0, None, inside)
         A, B, C, D = (10, 10), (20, 10), (30, 10), (40, 10)
