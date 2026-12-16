@@ -104,9 +104,16 @@ def run_many(cmds, jobs, gb=None):
     lock = threading.Condition()
     busy = {}       # index -> GB
     def work(i):
-        res = one(cmds[i])
+        try:
+            res = one(cmds[i])
+        except Exception as e:       # a program that cannot be started: a failure like any other, not a hang
+            res = ('\n$ ' + ' '.join(str(a) for a in cmds[i]) + '\n%s: %s\n' % (type(e).__name__, e), 127,
+                   [str(a) for a in cmds[i]])
+        finally:
+            with lock:
+                del busy[i]; lock.notify_all()
         with lock:
-            done[i] = res; del busy[i]; lock.notify_all()
+            done[i] = res
     threads = []
     for i in sorted(range(len(cmds)), key=lambda i: -need[i]):      # the largest first, the small ones beside it
         with lock:
@@ -129,12 +136,14 @@ def free_gb():
         return None
 
 
-def jobs_for(B, n, gb):
+def jobs_for(B, n, gb=None):
     """How many of n processes of about `gb` GB each to run at once: [build] jobs, else what the
-    cores and the free memory allow."""
+    cores and the free memory allow. Without gb the caller weighs the memory itself (run_many's
+    gb). Where the system does not say its free memory (macOS), one."""
     if B.get('jobs') is not None: return max(1, int(B['jobs']))
     free = free_gb()
-    return max(1, min(n, os.cpu_count() or 1, int(free // gb) if free is not None else 1))
+    if free is None: return 1
+    return max(1, min(n, os.cpu_count() or 1, *([int(free // gb)] if gb else [])))
 
 
 def tool(name):
@@ -550,7 +559,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             elif fn.startswith('POINT'):
                 # every place lands on a link of our roads, and the search frames hold every place
                 checks.append((1, tool('point_resolve.py'), part, '--only', fn))
-        run_many([c[1:] for c in checks], B.get('jobs') or os.cpu_count() or 1, [c[0] for c in checks])
+        run_many([c[1:] for c in checks], jobs_for(B, len(checks)), [c[0] for c in checks])
         versions = set()
         for n in os.listdir(fac):
             st = card_verify.Stamps()
