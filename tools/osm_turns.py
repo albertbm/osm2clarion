@@ -8,7 +8,8 @@ Only `type=restriction` relations with a single **node** via member and one `fro
 `to` way are kept: those are the ones that land on a junction node of the road graph, which
 is where the card's regulation records live (KIWI 1.22 10.7.1.2). A way via member means the
 restriction spans an intermediate link and needs a path, not a node; those are counted and
-dropped. `only_*` restrictions are also counted and dropped: they prohibit every turn
+dropped. So is a restriction for other vehicles only (`restriction:hgv`) and one that
+`except` frees cars from. `only_*` restrictions are also counted and dropped: they prohibit every turn
 except one, which is an expansion over the node's other links rather than a straight
 translation, and doing it wrong would block roads that are open.
 
@@ -18,6 +19,18 @@ import collections, json, sys
 import osmium
 
 PROHIBIT = {'no_left_turn', 'no_right_turn', 'no_straight_on', 'no_u_turn', 'no_entry', 'no_exit'}
+CARS = {'motorcar', 'motor_vehicle'}
+
+
+def car_restriction(tags):
+    """(kind, None) of the restriction a relation puts on cars, or ('', why) when it binds none."""
+    if CARS & {v.strip() for v in (tags.get('except') or '').split(';')}:
+        return '', 'cars are exempt'
+    kind = next((tags.get(k) for k in ('restriction', 'restriction:motorcar', 'restriction:motor_vehicle')
+                 if tags.get(k)), '')
+    if not kind and any(k.startswith('restriction:') and v for k, v in dict(tags).items()):
+        return '', 'for other vehicles only'
+    return kind, None
 
 
 class Pass1(osmium.SimpleHandler):
@@ -31,12 +44,13 @@ class Pass1(osmium.SimpleHandler):
     def relation(self, r):
         if (r.tags.get('type') or '') != 'restriction':
             return
-        kind = (r.tags.get('restriction') or r.tags.get('restriction:motorcar')
-                or r.tags.get('restriction:hgv') or '')
+        kind, why = car_restriction({t.k: t.v for t in r.tags})
         frm = [m.ref for m in r.members if m.role == 'from' and m.type == 'w']
         to = [m.ref for m in r.members if m.role == 'to' and m.type == 'w']
         via_n = [m.ref for m in r.members if m.role == 'via' and m.type == 'n']
         via_w = [m for m in r.members if m.role == 'via' and m.type == 'w']
+        if why:
+            self.drop[why] += 1; return
         if kind not in PROHIBIT:
             self.drop['kind ' + (kind or '(none)')] += 1; return
         if via_w:

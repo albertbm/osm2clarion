@@ -104,6 +104,17 @@ class TestExpansion(unittest.TestCase):
         self.assertFalse(r['passed'])
         self.assertEqual(r['counts']['dead end'], 1)
 
+    def test_a_link_of_a_node_with_no_block_fails(self):
+        # level-2 nodes 0 and 1 joined by one link; node 1 has no part-B block
+        L1 = {(0, 0): dict(nodes=[node(entries=[entry(other=1, id=1, b=100)]), node(entries=[entry(other=0, id=1, b=100)])])}
+        a = dict(nodes=[node(entries=[entry(other=1, id=1, b=100)]), node(entries=[entry(other=0, id=1, b=100)])])
+        both = [dict(upper=0, parcel=0, child=0, entries=[(1, 0, 1)]), dict(upper=1, parcel=0, child=1, entries=[(0, 0, 0)])]
+        whole = card_check.check_expansion(L1, {(0, 0): (a, dict(nodes=both))})
+        self.assertEqual(whole['counts']['links'], 2)
+        r = card_check.check_expansion(L1, {(0, 0): (a, dict(nodes=both[:1]))})
+        self.assertFalse(r['passed'])
+        self.assertEqual(r['counts']['no block'], 2)
+
 
 class TestNodeOrder(unittest.TestCase):
     @staticmethod
@@ -184,8 +195,14 @@ class TestL2EdgeTriples(unittest.TestCase):
 
 
 class TestL2BlockOrder(unittest.TestCase):
-    def blocks(self, *keys):
-        return {(0, 0): (dict(nodes=[]), dict(nodes=[dict(upper=i, parcel=p, child=c, entries=[]) for i, (p, c) in enumerate(keys)]))}
+    def blocks(self, *keys, nodes=None):
+        return {(0, 0): (dict(nodes=[node()] * (len(keys) if nodes is None else nodes)),
+                         dict(nodes=[dict(upper=i, parcel=p, child=c, entries=[]) for i, (p, c) in enumerate(keys)]))}
+
+    def test_a_node_with_no_block_fails(self):
+        r = card_check.check_l2_block_order(self.blocks((0, 2), (0, 9), (0x40, 1), nodes=4))
+        self.assertFalse(r['passed'])
+        self.assertEqual(r['counts']['not one block a node'], 1)
 
     def test_by_cell_then_child_passes(self):
         self.assertTrue(card_check.check_l2_block_order(self.blocks((0, 2), (0, 9), (0x40, 1)))['passed'])
@@ -280,6 +297,37 @@ class TestCoarseShapes(unittest.TestCase):
 
     def test_nothing_loaded_passes(self):
         self.assertTrue(card_check.check_coarse_shapes({}, {}, {})['passed'])
+
+
+class TestCoarseRecordCut(unittest.TestCase):
+    """A coarse road record that ends inside a shape is counted, not a traceback."""
+
+    def load(self, keep=None):
+        import struct
+        shape = [0x8002, 0x4000, 0, 12, 0, 0, 0x0800 | 10, 0x0800 | 20, 1, 0x3000 | 30, 40]
+        unit = [0xffff, 0] * 6 + [11, 1] + [0xffff, 0] * 4 + [len(shape) + 1] + shape
+        head = [0] * 22
+        head[2], head[7], head[8] = 0x00fa, 11, len(unit) // 2
+        words = (head + unit)[:keep]
+        rec = dict(plain=struct.pack('>%dH' % len(words), *words))
+        lev = dict(fmt=clarion_format.DEFAULT, sections=[dict(id=1, levels=[dict(level=4, typ=0, dirs=[
+            dict(cols=1, pairs=1, y=96, x=0, rows=[[rec]])])])])
+        old = card_check.lev_file.read
+        card_check.lev_file.read = lambda d, decode=False: lev
+        self.addCleanup(setattr, card_check.lev_file, 'read', old)
+        errors = collections.Counter()
+        return card_check.load_lev_shapes(b'', errors), errors
+
+    def test_a_whole_record_is_read(self):
+        out, errors = self.load()
+        self.assertEqual(len(out[4][0, 0]), 1)
+        self.assertEqual(errors, collections.Counter())
+
+    def test_a_record_cut_inside_its_first_shape_is_counted(self):
+        out, errors = self.load(keep=22 + 22 + 3)
+        self.assertEqual(out[4][0, 0], [])
+        self.assertEqual(sum(errors.values()), 1)
+        self.assertFalse(card_check.check_tiles([], {'tiles': (1, 1)}, errors)['passed'])
 
 
 class TestCoarseRingCodes(unittest.TestCase):
@@ -441,6 +489,30 @@ class TestRoadBreaksAgainstOsmNodes(unittest.TestCase):
         osm = self.level([[(100, 100), (93, 103), (60, 130)], [(120, 85), (117, 87), (100, 100)]],
                          exact=[['a', 'b', 'c'], ['d', 'e', 'a']])
         self.assertEqual([b[0] for b in card_check.road_breaks(card, osm)[1]], [1])
+class TestRoundabouts(unittest.TestCase):
+    """A ring string needs ring links at its ends in its own parcel."""
+
+    def setUp(self):
+        import fa_encode
+        self.shape = fa_encode.build_record(1, 96, 898, 7, 9, [(100, 100), (300, 300)], [[(1, 0, 1, [])]],
+                                            hws=['primary'], country=352, rings=[True])[0]
+
+    def graph(self, w4):
+        return dict(nodes=[node(x=100, y=100, entries=[entry(other=1, w4=w4, id=1, cls=0x0999)]),
+                           node(x=300, y=300, entries=[entry(other=0, w4=w4, id=0x2001, cls=0x0999)])])
+
+    def test_ring_links_under_a_ring_string_pass(self):
+        c = card_check.check_roundabouts({(5, 5): self.graph(0x7002)}, {}, {(5, 5): self.shape})
+        self.assertTrue(c['passed'])
+
+    def test_plain_links_under_a_ring_string_fail(self):
+        c = card_check.check_roundabouts({(5, 5): self.graph(0x0002)}, {}, {(5, 5): self.shape})
+        self.assertFalse(c['passed'])
+
+    def test_ring_nodes_of_another_parcel_do_not_count(self):
+        L1 = {(5, 5): self.graph(0x0002), (45, 45): self.graph(0x7002)}
+        c = card_check.check_roundabouts(L1, {}, {(5, 5): self.shape})
+        self.assertFalse(c['passed'])
 
 
 class TestNoJunctionOnParcelLine(unittest.TestCase):
@@ -478,6 +550,80 @@ class TestBitNote(unittest.TestCase):
 
     def test_zero_is_silent(self):
         self.assertEqual(card_check.bit_note(0), '')
+
+
+class FakeRec:
+    def __init__(self, plain, k=0):
+        self.data, self.k, self.dir_off, self.slot = plain, k, 0, 0
+
+    def plain(self):
+        if self.data is None:
+            raise ValueError('incorrect header check')
+        return self.data
+
+
+class FakeScan:
+    """Stands in for TileScan: {(section, level): [FakeRec]}."""
+    fmt = clarion_format.DEFAULT
+
+    def __init__(self, recs):
+        self.recs = recs
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def records(self, section=None, level=None, even_only=False):
+        return iter(self.recs.get((section, level), []))
+
+
+class TestUnreadRecords(unittest.TestCase):
+    """A record the loader cannot read is counted, and the tiles rule fails on the count."""
+
+    def setUp(self):
+        import fa_encode
+        import rd_encode
+        self.scan, card_check.TileScan = card_check.TileScan, lambda p: p
+        self.addCleanup(setattr, card_check, 'TileScan', self.scan)
+        self.shape = fa_encode.build_record(1, 96, 898, 7, 9, [(100, 100), (300, 300), (500, 300)],
+                                            [[(1, 0, 1, [])], [(2, 1, 2, [])]], hws=['primary', 'primary'], country=352)[0]
+        self.last = fa_encode.parse_record(self.shape, 1)[2][-1]['at']
+        nodes = [(100, 100), (300, 300), (500, 300)]
+        self.graph = rd_encode.build_record(1, 96, 898, 7, 9, nodes, [(0, 1, 500), (1, 2, 400)], country=352)[0]
+
+    def errors(self, graph, shape):
+        e = collections.Counter()
+        L1, L2, SH1 = card_check.load_road_tiles([FakeScan({(2, 1): [FakeRec(graph)], (1, 1): [FakeRec(shape)]})], e)
+        return e, card_check.check_tiles([], {'tiles': (1, 1)}, e)
+
+    def test_whole_records_count_nothing(self):
+        e, rule = self.errors(self.graph, self.shape)
+        self.assertEqual(e, collections.Counter())
+        self.assertTrue(rule['passed'])
+
+    def test_a_shape_record_that_does_not_inflate(self):
+        e, rule = self.errors(self.graph, None)
+        self.assertEqual(e['SH1'], 1)
+        self.assertFalse(rule['passed'])
+
+    def test_a_shape_record_cut_inside_its_last_shape(self):
+        e, rule = self.errors(self.graph, self.shape[:2 * self.last + 6])
+        self.assertEqual(e['SH1'], 1)
+        self.assertFalse(rule['passed'])
+
+    def test_a_graph_record_cut_inside_an_entry(self):
+        import clarion_rd
+        import struct
+        o, n = clarion_rd.parse_record(self.graph)['pairs'][0]
+        for words, said in ((1, True), (3, False)):     # inside the last entry; too little left for a node
+            cut = bytearray(self.graph[:2 * (o + n - words)])
+            struct.pack_into('>II', cut, 12, o, n - words)
+            self.assertEqual('error' in clarion_rd.parse_record(bytes(cut)), said)
+            e, rule = self.errors(bytes(cut), self.shape)
+            self.assertEqual(e['L1'], 1, words)
+            self.assertFalse(rule['passed'])
 
 
 class TestTiles(unittest.TestCase):
@@ -654,10 +800,14 @@ class TestLineNodes(unittest.TestCase):
     def test_an_edge_entry_off_the_line_fails(self):
         self.assertFalse(self.run_on(node(x=9, y=40, entries=[entry(cls=0x0393), entry(cls=0xa000)]))['passed'])
 
-    def test_failures_up_to_the_base_cards_count_pass(self):
+    def test_a_failure_the_base_card_has_too_passes(self):
         bad = node(x=0, y=84, entries=[entry(cls=0x0393), entry(cls=0x0494)])
-        self.assertTrue(self.run_on(bad, base={4: 1})['passed'])
-        self.assertFalse(self.run_on(bad, base={4: 0})['passed'])
+        self.assertTrue(self.run_on(bad, base={4: [((0, 0), 0, 0, 84)]})['passed'])
+        self.assertFalse(self.run_on(bad, base={4: []})['passed'])
+
+    def test_a_base_failure_at_another_node_excuses_nothing(self):
+        bad = node(x=0, y=84, entries=[entry(cls=0x0393), entry(cls=0x0494)])
+        self.assertFalse(self.run_on(bad, base={4: [((7, 7), 0, 0, 84)]})['passed'])
 
 
 class TestHierarchyBlocks(unittest.TestCase):
@@ -686,6 +836,12 @@ class TestSeams(unittest.TestCase):
 
     def test_the_missing_parcel_index_is_not_held_against_the_card(self):
         self.assertTrue(card_check.check_lev_seams({4: {(0, 1): (self.rec(0x3fff), None)}})['passed'])
+
+    def test_only_the_base_cards_own_failing_entries_are_excused(self):
+        card = {4: {(0, 1): (self.rec(0), None)}}
+        self.assertTrue(card_check.check_lev_seams(card, {4: {(0, 1): (self.rec(0), None)}})['passed'])
+        # one failure went and one came: the count is the base's, the entry is not
+        self.assertFalse(card_check.check_lev_seams(card, {4: {(9, 9): (self.rec(0), None)}})['passed'])
 
 
 class TestResultShape(unittest.TestCase):

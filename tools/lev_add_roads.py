@@ -12,7 +12,8 @@ With --l2-tile the coarse graph goes in as well: lev_graph.build makes the level
 level-5 graph records from the level-2 graph of the tiles named, as lev_build.py does for a
 clean-room file, and writes the hierarchy flags into those tiles.
 
-    lev_add_roads.py --profile NAME [--l2-tile TILE ...] IN.DAT OUT.DAT [roads.json]
+    lev_add_roads.py --profile NAME [--l2-tile TILE ...] [--cells A,B] IN.DAT OUT.DAT [roads.json]
+    --cells   the cells road_strip.py cut from IN.DAT, when not all of the profile's
 """
 import json
 import os
@@ -40,7 +41,22 @@ def merge_dirs(old, new):
     return [D]
 
 
-def add(src, out, P, ways, l2_tiles=()):
+def seal(lev, dirs, cells):
+    """Seal the kept parcels' edge entries into the cells road_strip cut. The seam stats."""
+    import lev_graph
+    import road_strip
+    squares = road_strip.cell_squares(cells)
+    graph = {L['level']: L['dirs'][0] for L in lev_file.section(lev, 1)['levels'] if L['level'] in dirs and L['dirs']}
+    span = {lv: [(i, c) for i, row in enumerate(D['rows']) for c in range(D['cols'])] for lv, D in graph.items()}
+    cut = {lv: {(i, c) for i, c in span[lv] if road_strip.parcel_in_cells(lv, graph[lv], i, c, squares, lev['fmt'].x_base)} for lv in graph}
+    ours = {lv: {(i, c) for i, row in enumerate(dirs[lv]['rows']) if row for c in range(dirs[lv]['cols'])
+                 if row[2 * c if lev_graph.two_records(lev['fmt'], lv) else c] is not None} for lv in graph}
+    return lev_graph.seal_seams(graph, ours, cut, lev['fmt'])
+
+
+def add(src, out, P, ways, l2_tiles=(), cells=None):
+    """cells: the cells cut from src, the profile's when None. A kept parcel inside them is
+    taken for cut and is not sealed, so an area build passes the area's."""
     with open(src, 'rb') as f:
         lev = lev_file.read(f.read())
     if lev['fmt'] is not P.fmt:
@@ -58,20 +74,12 @@ def add(src, out, P, ways, l2_tiles=()):
         had_graph = any(L['dirs'] for L in lev_file.section(lev, 1)['levels'])
         for L in lev_file.section(lev, 1)['levels']:
             if L['level'] in dirs: L['dirs'] = merge_dirs(L['dirs'], dirs[L['level']])
-        if had_graph and P.cells:
-            import road_strip
-            squares = road_strip.cell_squares(P.cells)
-            graph = {L['level']: L['dirs'][0] for L in lev_file.section(lev, 1)['levels'] if L['level'] in dirs and L['dirs']}
-            span = {lv: [(i, c) for i, row in enumerate(D['rows']) for c in range(D['cols'])] for lv, D in graph.items()}
-            cut = {lv: {(i, c) for i, c in span[lv] if road_strip.parcel_in_cells(lv, graph[lv], i, c, squares, lev['fmt'].x_base)} for lv in graph}
-            ours = {lv: {(i, c) for i, row in enumerate(dirs[lv]['rows']) if row for c in range(dirs[lv]['cols'])
-                         if row[2 * c if lev_graph.two_records(lev['fmt'], lv) else c] is not None} for lv in graph}
-            stats.update({'seam %s' % k: v for k, v in lev_graph.seal_seams(graph, ours, cut, lev['fmt']).items()})
-        cells = lev_build.arcmin(*lev_build.cells_box(P.cells))
+        if had_graph and (cells or P.cells):
+            stats.update({'seam %s' % k: v for k, v in seal(lev, dirs, cells or P.cells).items()})
         if not had_graph:   # a file that kept its graph keeps its boxes
             fields = lev['fields'].copy()
             fields['box_rows'] = [(sid, r) for sid, r in fields['box_rows'] if sid != 2] + [
-                (2, [(5, 0, tuple(P.bounds)), (4, 0, cells)])]
+                (2, [(5, 0, tuple(P.bounds)), (4, 0, lev_build.arcmin(*lev_build.cells_box(P.cells)))])]
             lev['fields'] = fields
         stats.update({'graph %d' % k: gstats.counts[k] for k in (4, 5)})
     b = lev_file.write(lev)
@@ -80,19 +88,21 @@ def add(src, out, P, ways, l2_tiles=()):
     return stats, len(b)
 
 
-if __name__ == '__main__':
-    import cli_help; cli_help.help_exit(__doc__)
-    argv = sys.argv[1:]
+def main(argv):
     P = clarion_profile.take_arg(argv)
-    l2_tiles = []
+    l2_tiles, cells = [], None
     while '--l2-tile' in argv:
         i = argv.index('--l2-tile'); l2_tiles.append(argv[i + 1]); del argv[i:i + 2]
+    if '--cells' in argv:
+        i = argv.index('--cells'); cells = [c for c in argv[i + 1].split(',') if c]; del argv[i:i + 2]
     if len(argv) not in (2, 3):
         sys.exit(__doc__)
     rpath = argv[2] if len(argv) > 2 else P.roads
     if not rpath:
         raise SystemExit('no road set: set source.roads in the profile or pass roads.json')
-    stats, size = add(argv[0], argv[1], P, json.load(open(rpath)), l2_tiles)
+    with open(rpath) as f:
+        ways = json.load(f)
+    stats, size = add(argv[0], argv[1], P, ways, l2_tiles, cells)
     for level in (3, 4, 5):
         print('level %d roads: %d records, %d shapes, %d points, %d route labels' % ((level,) + tuple(stats[level])))
     for k in sorted(k for k in stats if isinstance(k, str) and k.startswith('seam ')):
@@ -101,3 +111,8 @@ if __name__ == '__main__':
         if 'graph %d' % level in stats:
             print('level %d graph: %d records, %d nodes, %d links' % ((level,) + tuple(stats['graph %d' % level])))
     print('wrote %s %d B' % (argv[1], size))
+
+
+if __name__ == '__main__':
+    import cli_help; cli_help.help_exit(__doc__)
+    main(sys.argv[1:])
