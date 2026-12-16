@@ -100,6 +100,14 @@ def route(ways, start=None, goal=None, weigh='distance'):
     raise SystemExit('no route from %s to %s' % (start, goal))
 
 
+def join_point(ways, path, loc, start, goal):
+    """Where the route reaches the goal street; two streets that share a node have no link between them."""
+    if path:
+        return loc[path[-1][1]]
+    def on(name): return {n for w in ways if w['name'] == name for n, _, _ in w['nodes']}
+    return loc[min(on(start) & on(goal))]
+
+
 def main():
     start, goal = roads_poc()['start'], roads_poc()['goal']
     argv = sys.argv[1:]; reach = 400.0; also = set()
@@ -112,7 +120,7 @@ def main():
     pbf, turns_in, roads_out, turns_out = argv[:4]
     h = Ways(); h.apply_file(pbf, locations=True)
     length, path, loc = route(h.ways)
-    join = loc[path[-1][1]]
+    join = join_point(h.ways, path, loc, start, goal)
     on_path = list(dict.fromkeys(wid for _, _, wid in path))
     byid = {w['id']: w for w in h.ways}
     extra = []      # (street, cost, ways in order) per --to route

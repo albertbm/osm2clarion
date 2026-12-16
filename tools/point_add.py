@@ -88,8 +88,7 @@ def main(argv=None):
     items = b''
     if a.addre:
         A = addre_io.Addre(inflate(open(a.addre[0], 'rb').read(), open(a.addre[1], 'rb').read()))
-        want = a.street.encode('utf-8')
-        rec = next(n for n in A.names if n.rstrip(b'\0').endswith(want))
+        rec = addre_io.street_name_record(A.names, a.street)
         sla, slo = struct.unpack_from('>HH', rec, 4)
         nref = (rec[2] * 2 - 4) // 4
         refs = tuple(struct.unpack_from('>BBH', rec, 8 + 4 * i) for i in range(nref))

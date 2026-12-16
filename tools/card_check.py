@@ -63,6 +63,31 @@ def two_records(fmt, level):
     return clarion_format.slot_body(2, dict(fmt.levels[2])[level]) == 512
 
 
+def cut_short(a):
+    """A parsed graph record whose node list stops before its unit does."""
+    return 'nnodes' in a and ('error' in a or a['consumed'] != a['unit_len'])
+
+
+def shape_plain(rec, level, errors):
+    """The plain bytes of a road-shape record, or None when it does not inflate or the pair
+    holds something else. A record that does not inflate, or with a shape that does not end
+    where its length word says, is counted in `errors`."""
+    try:
+        pl = rec.plain()
+    except Exception:
+        errors['SH%d' % level] += 1
+        return None
+    if len(pl) < 44 or struct.unpack_from('>H', pl, 4)[0] != 0x00fa:
+        return None
+    try:
+        whole = all(s['ok'] for s in fa_encode.parse_record(pl, level)[2])
+    except Exception:
+        whole = False
+    if not whole:
+        errors['SH%d' % level] += 1
+    return pl
+
+
 def load_road_tiles(paths, errors=None):
     """L1 {(row,col): parsed record}, L2 {(row,col): (parsed a, parsed part-b)},
     SH1 {(row,col): section-1 0x00fa Rec} over a set of tile files or bytes. Records that do
@@ -77,6 +102,8 @@ def load_road_tiles(paths, errors=None):
                 except Exception:
                     errors['L1'] += 1
                     continue
+                if cut_short(a):
+                    errors['L1'] += 1
                 if 'nnodes' in a:
                     L1[clarion_bg.parcel_rowcol(1, *a['code'])] = a
             two = two_records(t.fmt, 2)
@@ -93,6 +120,8 @@ def load_road_tiles(paths, errors=None):
                 except Exception:
                     errors['L2'] += 1
                     continue
+                if cut_short(a):
+                    errors['L2'] += 1
                 if 'nnodes' in a:
                     L2[clarion_bg.parcel_rowcol(2, *a['code'])] = (a, b)
             for ab in parts.values():
@@ -102,17 +131,19 @@ def load_road_tiles(paths, errors=None):
                 except Exception:
                     errors['L2'] += 1
                     continue
+                if cut_short(a):
+                    errors['L2'] += 1
                 if 'nnodes' in a:
                     L2[clarion_bg.parcel_rowcol(2, *a['code'])] = (a, b)
-            for pc, rec in rd_check.shape_records(t, 1).items():
-                # plain() right away: the Rec holds an mmap that TileScan closes on exit,
-                # so a Rec saved for later use outside this with-block reads from a closed
-                # map and silently throws (caught and skipped wherever it's used)
-                try:
-                    SH1[clarion_bg.parcel_rowcol(1, *pc)] = rec.plain()
-                except Exception:
-                    errors['SH1'] += 1
-                    continue
+            for level in (1, 2):
+                for rec in t.records(section=1, level=level, even_only=True):
+                    # the bytes, not the Rec: its mmap closes with the TileScan
+                    pl = shape_plain(rec, level, errors)
+                    if pl and level == 1:
+                        try:
+                            SH1[clarion_bg.parcel_rowcol(1, *struct.unpack_from('>HH', pl))] = pl
+                        except AssertionError:
+                            errors['SH1'] += 1
     return L1, L2, SH1
 
 
@@ -173,15 +204,17 @@ def load_lev(path):
     return out
 
 
-def load_lev_shapes(path):
+def load_lev_shapes(path, errors=None):
     """{level: {(row, col): [(layer, class, links, level-5 word or None, named)]}}, and under
     'codes' {level: {(row, col): {(class, link id): word-3 code}}}, of the
     level-4 and level-5 road shapes, walked as the unit walks them (Navi.exe 0x516604), a
     link as (id, first point, last point, y bits, points), or {} when path is None. Under
     'places', what level3_direction compares: {3: [([(lon, lat)], [y bits])] of each level-3
-    shape, 4: [((lon, lat), y bits)] of each level-4 link's middle point}."""
+    shape, 4: [((lon, lat), y bits)] of each level-4 link's middle point}. A record that ends
+    inside a shape is counted in `errors` (a Counter) when one is given."""
     if path is None:
         return {}
+    errors = collections.Counter() if errors is None else errors
     data = path if isinstance(path, (bytes, bytearray)) else open(path, 'rb').read()
     out = {}
     lev = lev_file.read(data, decode=True)
@@ -208,8 +241,9 @@ def load_lev_shapes(path):
                     try:
                         walked = list(coarse_walk(w[2 * w[7]:2 * (w[7] + w[8])]))
                         recs[row, col] = list(coarse_shapes(w[2 * w[7]:2 * (w[7] + w[8])]))
-                    except IndexError:
+                    except (IndexError, ValueError):
                         recs[row, col] = []
+                        errors['LEV3456R level %d' % level] += 1
                         continue
                     codes[row, col] = {(cls, lid): code for _, cls, _, _, ids, _, _, code in walked for lid, _ in ids}
                     if level == 5:
@@ -337,12 +371,16 @@ def walk_l1(L1, start, nxt, target, budget, across=None):
 
 def expand_l2_links(L1, L2):
     """Walk every L2 link's L1 path once. Yields (pc2, k, f, status, l1len, l2len, path, cls)
-    for links whose own and far block resolve; shared by rules 1 and 6."""
+    for links whose own and far block resolve, and with the status 'no block' for a link with
+    an end that has none; shared by rules 1 and 6."""
     for pc2, (a, b) in sorted(L2.items()):
         blocks = {x['upper'] & 0x3fff: x for x in b['nodes']}
         for k, n in enumerate(a['nodes']):
             x = blocks.get(k)
             if x is None:
+                for e in n['entries']:
+                    if not e['cls'] & 0x8000:
+                        yield pc2, k, e['other'] & 0x3fff, 'no block', 0, graph_len(e['b']), [], e['cls'] & 0xf
                 continue
             own = (l1_parcel(pc2, x['parcel']), x['child'])
             if own[0] not in L1 or x['child'] >= len(L1[own[0]]['nodes']):
@@ -353,6 +391,7 @@ def expand_l2_links(L1, L2):
                 f = e['other'] & 0x3fff
                 fx = blocks.get(f)
                 if fx is None:
+                    yield pc2, k, f, 'no block', 0, graph_len(e['b']), [], e['cls'] & 0xf
                     continue
                 tgt = (l1_parcel(pc2, fx['parcel']), fx['child'])
                 if tgt[0] not in L1 or fx['child'] >= len(L1[tgt[0]]['nodes']):
@@ -375,7 +414,8 @@ EXPANSION_BAD = 191 / 34976     # the factory's worst tile, QY7 B60R050R; QY8 B5
 def check_expansion(L1, L2):
     """Every L2 link unfolds into a continuous, same-class L1 path of about the same
     length. The factory has a few that pass another L2 node or fork on the way, and none
-    that ends in a dead end: 0 of 372,268 links on four tiles of both formats."""
+    that ends in a dead end: 0 of 372,268 links on four tiles of both formats. None has an
+    end with no part-B block either (check_l2_block_order)."""
     st = collections.Counter()
     for pc2, k, f, status, l1len, l2len, path, cls in expand_l2_links(L1, L2):
         st['links'] += 1
@@ -386,7 +426,7 @@ def check_expansion(L1, L2):
         st[status] += 1
     total = st['links']
     bad = total - st['ok']
-    ok = bad <= EXPANSION_BAD * total and not st['dead end']
+    ok = bad <= EXPANSION_BAD * total and not st['dead end'] and not st['no block']
     return result('expansion', ok, st, [
         'bad/total = %d/%d (%.2f%%), pass at the factory share of %.2f%% and no dead end (%d)'
         % (bad, total, 100 * bad / total if total else 0, 100 * EXPANSION_BAD, st['dead end'])])
@@ -559,7 +599,8 @@ def check_l2_edge_triples(L2):
 
 def check_l2_block_order(L2):
     """A level-2 record's part-B blocks run by cell, then by child node, in both formats.
-    Factory: 2,948 of 2,948 records of QY7 B58R050R, 2,005 of 2,005 of QY8 B48R060R."""
+    Factory: 2,948 of 2,948 records of QY7 B58R050R, 2,005 of 2,005 of QY8 B48R060R.
+    Each node has one block: 86 of 86 records of QY8 B30R058R, 3,803 nodes."""
     st = collections.Counter()
     bad = []
     for pc, (a, b) in L2.items():
@@ -569,6 +610,9 @@ def check_l2_block_order(L2):
         st['records'] += 1
         if keys != sorted(keys):
             st['out of child order'] += 1
+            bad.append(pc)
+        if sorted(x['upper'] & 0x3fff for x in b['nodes']) != list(range(len(a['nodes']))):
+            st['not one block a node'] += 1
             bad.append(pc)
     return result('l2_block_order', not bad, st, ['wrong: %r' % bad[:5]])
 
@@ -606,7 +650,8 @@ def line_node_failures(recs):
 def check_line_nodes(L1, L2, lev4, lev5, base=None):
     """The parcel-line rule at levels 1, 2, 4 and 5 (Navi.exe 0x33b814 takes a node with under three
     entries on a line for a parcel-line node, so an ordinary one there sends a search into the west
-    parcel). The failures may not outnumber the base card's, {level: count}; none on a generated card."""
+    parcel). A node that fails on the base card too is not held against the card, {level: the
+    base's line_node_failures}; a generated card may have none."""
     st = collections.Counter()
     notes = []
     for level, recs in ((1, L1), (2, L2nodes(L2)), (4, {pc: a for pc, (a, b) in lev4.items()}),
@@ -614,9 +659,11 @@ def check_line_nodes(L1, L2, lev4, lev5, base=None):
         bad = line_node_failures(recs)
         st['L%d nodes' % level] = sum(len(a['nodes']) for a in recs.values())
         st['L%d failing' % level] = len(bad)
-        allowed = (base or {}).get(level, 0)
-        if len(bad) > allowed:
-            notes.append('L%d: %d nodes break the parcel-line rule, the base has %d; first %s' % (level, len(bad), allowed, bad[:3]))
+        theirs = set((base or {}).get(level, ()))
+        new = [f for f in bad if f not in theirs]
+        if new:
+            notes.append('L%d: %d nodes break the parcel-line rule, %d of them not on the base; first %s'
+                         % (level, len(bad), len(new), new[:3]))
     return result('line_nodes', not notes, st, notes)
 
 
@@ -663,15 +710,18 @@ def lev_seam_failures(level, recs):
 
 def check_lev_seams(lev_card, lev_base=None):
     """No level-4 or level-5 edge entry of the card leads into a parcel, node or entry that is not
-    there: the factory parcels beside a rebuilt area held indexes of the nodes it replaced."""
+    there: the factory parcels beside a rebuilt area held indexes of the nodes it replaced. A node
+    whose entry leads nowhere on the base card too is not held against the card."""
     st = collections.Counter()
     notes = []
     for level in (4, 5):
         bad = lev_seam_failures(level, {pc: a for pc, (a, b) in lev_card.get(level, {}).items()})
-        allowed = len(lev_seam_failures(level, {pc: a for pc, (a, b) in lev_base.get(level, {}).items()})) if lev_base else 0
+        theirs = {f[:2] for f in lev_seam_failures(level, {pc: a for pc, (a, b) in (lev_base or {}).get(level, {}).items()})}
+        new = [f for f in bad if f[:2] not in theirs]
         st['L%d failing' % level] = len(bad)
-        if len(bad) > allowed:
-            notes.append('L%d: %d edge entries lead nowhere, the base has %d; first %s' % (level, len(bad), allowed, bad[:3]))
+        if new:
+            notes.append('L%d: %d edge entries lead nowhere, %d of them not on the base; first %s'
+                         % (level, len(bad), len(new), new[:3]))
     return result('lev_seams', not notes, st, notes)
 
 
@@ -834,7 +884,7 @@ def check_roundabouts(L1, L2, SH1, fmt=None):
             st['1:section-1 ring strings (code 7 in word 3)'] += flagged
             if flagged:
                 ends = sh['ends']
-                both_ring = all((p in {(x, y) for pc2, x, y in ring_nodes[1]}) for pair in ends for p in pair)
+                both_ring = all((pc, *p) in ring_nodes[1] for pair in ends for p in pair)
                 st['1:ring strings with ring-flagged entries at both ends'] += both_ring
     # the w4&0x7000 mask and the header-word-3 flag should agree on every ring string this
     # writer produced; whether the factory's OWN two fields agree is unsettled (Koln and
@@ -2019,7 +2069,7 @@ def main(argv):
             cards[tag] = load_lev(fs.read(next(p for p, size, clus, mt in fs.walk()
                                                if size is not None and p.upper().endswith('/LEV3456R.DAT'))))
             fs.close()
-        base_bad = {lv: len(line_node_failures({k: v[0] for k, v in cards['base'].get(lv, {}).items()})) for lv in (4, 5)}
+        base_bad = {lv: line_node_failures({k: v[0] for k, v in cards['base'].get(lv, {}).items()}) for lv in (4, 5)}
         checks = [check_marker_vs_base(cards['card'], cards['base']), check_area_untouched(args.card, args.base, cells),
                   check_line_nodes({}, {}, cards['card'].get(4, {}), cards['card'].get(5, {}), base_bad),
                   check_hierarchy_blocks(cards['card'].get(4, {}), cards['card'].get(5, {})),
@@ -2041,7 +2091,7 @@ def main(argv):
             errors.update({'%s %s' % (cell, k): n for k, n in e.items()})
             L1.update(l1); L2.update(l2); SH1.update(sh1)
         levd = load_lev(lev)
-        checks = run_all(L1, L2, SH1, levd.get(4, {}), levd.get(5, {}), levd.get('origin'), load_lev_shapes(lev),
+        checks = run_all(L1, L2, SH1, levd.get(4, {}), levd.get(5, {}), levd.get('origin'), load_lev_shapes(lev, errors),
                          tiles_format(tiles[k] for k in sorted(tiles)), load_drawn_roads([tiles[k] for k in sorted(tiles)], lev, args.roads),
                          load_l2_shapes(tiles[k] for k in sorted(tiles)))
         checks.append(check_tiles([c for c in args.cells.split(',') if c], per_tile, errors))
@@ -2049,7 +2099,7 @@ def main(argv):
         errors = collections.Counter()
         L1, L2, SH1 = load_road_tiles(args.tiles, errors)
         levd = load_lev(args.lev)
-        checks = run_all(L1, L2, SH1, levd.get(4, {}), levd.get(5, {}), levd.get('origin'), load_lev_shapes(args.lev),
+        checks = run_all(L1, L2, SH1, levd.get(4, {}), levd.get(5, {}), levd.get('origin'), load_lev_shapes(args.lev, errors),
                          tiles_format(args.tiles), load_drawn_roads(args.tiles, args.lev, args.roads), load_l2_shapes(args.tiles))
         checks.append(check_tiles([], {'tiles': (len(L1), len(L2))}, errors))
 

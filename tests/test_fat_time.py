@@ -28,6 +28,12 @@ class FatTime(unittest.TestCase):
         self.assertEqual(fatwrite.fat_time(1577836800.0), fatwrite.fat_time(1577836800.0))
         self.assertNotEqual(fatwrite.fat_time(1577836800.0), fatwrite.fat_time(1577836800.0 + 86400))
 
+    def test_every_field_sits_where_fat_puts_it(self):
+        # 2021-03-04 05:06:08 UTC: no two fields are equal, so a swapped pair shows
+        t, d = fatwrite.fat_time(1614834368.0)
+        self.assertEqual(int.from_bytes(t, 'little'), 5 << 11 | 6 << 5 | 8 // 2)
+        self.assertEqual(int.from_bytes(d, 'little'), (2021 - 1980) << 9 | 3 << 5 | 4)
+
     def test_the_time_zone_does_not_matter(self):
         os.environ['SOURCE_DATE_EPOCH'] = '946684800'      # 2000-01-01 00:00 UTC
         old = os.environ.get('TZ')

@@ -91,7 +91,10 @@ class TestFinlandQY7(unittest.TestCase):
         loc = r.local_file('finland.toml')
         self.assertEqual(loc['cws_url'], 'https://cws.example/x')
         self.assertEqual(loc['init']['country'], 'FI')
-        self.assertIn('./build.py --profile', r.text.splitlines()[-2])
+        lines = r.text.splitlines()
+        build_at = next(i for i, l in enumerate(lines) if l.startswith('  ./build.py --profile'))
+        self.assertIn('writes the CARWINGS URL to the card', lines[build_at + 1])
+        self.assertNotIn('cws_sys.py', r.text)
         self.assertEqual(r.downloads, ['https://download.geofabrik.de/europe/finland/finland-latest.osm.pbf'])
         self.assertTrue(os.path.exists(os.path.join(r.d, 'data', 'finland-latest.osm.pbf')))
 
