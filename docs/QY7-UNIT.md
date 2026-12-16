@@ -66,6 +66,15 @@ program matches a DATA VERSION, and `MMAIN001.DAT` is read for its length only. 
 the unit checks the stamp against its own memory; on this 2011 unit that was not seen, and a
 QY8 unit may well behave differently.
 
+**Map version on screen.** Information > Navigation Version shows `Map Version: 11-12YEAR` with
+the 2011 European card. The two numbers are the year of the DATA VERSION stamp in
+`MMAIN001.DAT` (UTF-16BE at 0xe0, `DATA VERSION 11/06/27/01`) and that year plus one; `YEAR`
+is a fixed text of the interface. Measured in leaf-hu-emulator on a card built on the
+2011 base: with the stamp year set to 26 in `MMAIN001.DAT` alone (the 101 other stamped map
+files left at 11) the line reads `26-27YEAR`, and the map, names and roads still draw. Lines 3
+and 5 of `HDD_INFO.TXT`, in the file and in the raw copy, do not change the line. `[build]
+map_year` in a profile sets the year (`make_mmain.py --map-year`). Not yet tried in a car.
+
 ## A European card on a North American unit
 
 With both strings on the card set to the unit's values, the 2011 US unit starts the 2011 EU
