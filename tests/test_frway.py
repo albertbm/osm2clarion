@@ -201,5 +201,40 @@ class TestPlacement(unittest.TestCase):
         self.assertEqual([(n, len(recs)) for n, recs in frway_io.Frway(d).routes], [(b'A18', 1), (b'A4', 2)])
 
 
+class TestBuildSteps(unittest.TestCase):
+    """The frway step reads the roads step's shape sidecars, so the roads step writes them for it."""
+
+    def roads_runs(self, frway, addr):
+        import tempfile
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+        import build
+        import clarion_profile
+        P = clarion_profile.load('finland')
+        P.build['frway'] = frway
+        if not addr:
+            P.raw.pop('addr', None)
+        with tempfile.TemporaryDirectory() as d:
+            plan = dict(build.area_steps(P, P.path, '/b.img', os.path.join(d, 'o.img'), d, 'jyvaskyla', None))
+            seen = []
+            with mock.patch.object(build, 'run', lambda *args, **kw: seen.append(args)):
+                plan['roads']()
+            cells = P.areas['jyvaskyla']['cells']
+            runs = [a for a in seen if a[0].endswith('rd_build.py')]
+            self.assertEqual(len(runs), len(cells))
+            return [os.path.basename(a[a.index('--shape-index') + 1]) if '--shape-index' in a else None for a in runs], cells
+
+    def test_frway_without_addresses_still_gets_the_sidecars(self):
+        got, cells = self.roads_runs(frway=True, addr=False)
+        self.assertEqual(got, [c + '.shapes.json' for c in cells])
+
+    def test_neither_addresses_nor_frway_writes_none(self):
+        got, cells = self.roads_runs(frway=False, addr=False)
+        self.assertEqual(got, [None] * len(cells))
+
+    def test_addresses_alone_write_them_as_before(self):
+        got, cells = self.roads_runs(frway=False, addr=True)
+        self.assertEqual(got, [c + '.shapes.json' for c in cells])
+
+
 if __name__ == '__main__':
     unittest.main()
