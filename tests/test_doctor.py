@@ -162,7 +162,8 @@ class TestDisk(unittest.TestCase):
 
 class TestBase(Tmp):
     def test_ze1_card_for_ze1(self):
-        r = doctor.check_base(self.card(), 'x08-03', UNITS, 'ZE1')
+        # root can write a read-only file, so say it outright
+        r = doctor.check_base(self.card(), 'x08-03', UNITS, 'ZE1', writable=False)
         self.assertEqual(levels(r)[0], OK)
         self.assertIn('G218', r[0].text)
         self.assertEqual([x.name for x in r], ['base card', 'card size', 'card space'])   # a tiny image

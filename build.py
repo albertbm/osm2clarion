@@ -74,7 +74,7 @@ import cws_sys
 import clarion_profile
 
 GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'consent', 'cws', 'check']
-AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'addr', 'inter', 'point', 'frway', 'master',
+AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'addr', 'inter', 'point', 'ev', 'frway', 'master',
               'card', 'cws', 'check']
 
 
@@ -205,7 +205,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     mmain = j('MMAIN001.DAT')
     shapes = {c: j(c + '.shapes.json') for c in cells}
     signs = {c: j(c + '.signs.json') for c in cells}
-    addr_dir, inter_dir, point_dir, frway_dir = j('addr'), j('inter'), j('point'), j('frway')
+    addr_dir, inter_dir, point_dir, ev_dir, frway_dir = j('addr'), j('inter'), j('point'), j('ev'), j('frway')
     addr_area = addr_area or area
     if addr_area not in areas:
         raise SystemExit('--addr-area %s: the profile has no such area' % addr_area)
@@ -357,6 +357,21 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         run(tool('addr/build_point.py'), point_dir, '--profile', prof, '--card', base, '--pois', pois,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells])
 
+    def ev():
+        """Charging stations (REFER002) of the country, where the profile sets [build] ev."""
+        if os.path.isdir(ev_dir):
+            shutil.rmtree(ev_dir)
+        if not B.get('ev'):
+            print('the profile sets no [build] ev; the card keeps its charging stations')
+            return
+        same_base()
+        os.makedirs(ev_dir)
+        stations = os.path.join(ev_dir, 'stations.json')
+        run(tool('extract_ev.py'), need_osm(), stations, '--relations', ','.join(map(str, A['relations'])),
+            *(['--plugs', B['ev_plugs']] if B.get('ev_plugs') else []))
+        run(tool('addr/build_ev.py'), ev_dir, '--profile', prof, '--card', base, '--stations', stations,
+            '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells])
+
     def frway():
         """Motorway entrances and exits (REFER001 FRWAY) of the country, where the profile sets [build] frway."""
         if os.path.isdir(frway_dir):
@@ -372,13 +387,14 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells], '--shapes', *[shapes[c] for c in cells])
 
     def addr_card():
-        """What the addr, inter, point and frway steps left for the card: {card path: file} and {DIR:NAME: plain
-        size}. Only of the steps the profile has on: what an earlier run with frway on left in the
-        work folder does not go onto a card resumed with it off."""
+        """What the addr, inter, point, ev and frway steps left for the card: {card path: file} and {DIR:NAME: plain
+        size}. Only of the steps the profile has on: what an earlier run with ev or frway on left in
+        the work folder does not go onto a card resumed with it off."""
         files, index = {}, {}
         for d, wanted, step in ((addr_dir, has_addr, 'addr'), (inter_dir, B.get('inter'), 'inter'),
-                                (point_dir, B.get('point') and P.fmt.refer_v5, 'point'), (frway_dir, B.get('frway'), 'frway')):
-            if step == 'frway' and not wanted:
+                                (point_dir, B.get('point') and P.fmt.refer_v5, 'point'), (ev_dir, B.get('ev'), 'ev'),
+                                (frway_dir, B.get('frway'), 'frway')):
+            if step in ('ev', 'frway') and not wanted:
                 continue
             try:
                 with open(os.path.join(d, 'card.json')) as f:
@@ -399,7 +415,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     def master():
         same_base()
         run(tool('make_mmain.py'), '--profile', prof, os.path.join(fac, 'MMAIN001.DAT'), mmain, *tiles(),
-            '--lev', lev_out)
+            '--lev', lev_out, *(['--map-year', str(B['map_year'])] if B.get('map_year') is not None else []))
 
     part = out + '.partial'
     map_files = lambda: [('MAPAL001/' + os.path.basename(t), t) for t in tiles()] + \
@@ -464,6 +480,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         run(tool('card_check.py'), '--card', part, '--base', base, '--cells', ','.join(cells))
         run(tool('drive_check.py'), '--tiles', *ours, '--lev', lev_cells)
         for name in sorted(addr_card()[1]):
+            if not name.startswith('REFER001:'):
+                continue
             fn = name.split(':')[1]
             if fn.startswith('ADDRE'):
                 # every street record of the rewritten file lands on a point of its own road
@@ -495,7 +513,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         print('checked; card renamed to', out)
 
     return [('factory', factory), ('osm', osm_step), ('strip', strip), ('roads', roads_step),
-            ('coarse', coarse), ('sec4', sec4), ('background', background), ('addr', addr), ('inter', inter), ('point', point), ('frway', frway),
+            ('coarse', coarse), ('sec4', sec4), ('background', background), ('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway),
             ('master', master), ('card', card_step), ('cws', cws_step), ('check', check)]
 
 

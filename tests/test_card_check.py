@@ -469,6 +469,26 @@ class TestRoadContinuity(unittest.TestCase):
         self.assertTrue(card_check.check_road_continuity(None, {}, {}, {}, {})['passed'])
 
 
+class TestRoadBreaksAgainstOsmNodes(unittest.TestCase):
+    """OSM has a street as two ways whose ends are two nodes in one level-1 unit (Osiedle Jana III
+    Sobieskiego in Poznan: 0.4 m apart, joined by nothing). The card keeps them a unit apart."""
+
+    def level(self, roads, exact=None):
+        d = dict(scale=(1, 1), roads=[card_check.Road('1=X', 8, pts, (0, 0), ()) for pts in roads], parcels={(0, 0)}, base=(0, 0), long=0)
+        if exact: d['exact'] = exact
+        return d
+
+    def test_two_ways_ending_at_two_nodes_in_one_unit_are_no_break(self):
+        card = self.level([[(100, 100), (93, 103), (60, 130)], [(99, 99), (117, 87), (120, 85)]])
+        osm = self.level([[(100, 100), (93, 103), (60, 130)], [(120, 85), (117, 87), (100, 100)]],
+                         exact=[['a', 'b', 'c'], ['d', 'e', 'f']])
+        self.assertEqual(card_check.road_breaks(card, osm)[1], [])
+
+    def test_the_same_gap_is_a_break_where_the_ways_share_the_node(self):
+        card = self.level([[(100, 100), (93, 103), (60, 130)], [(99, 99), (117, 87), (120, 85)]])
+        osm = self.level([[(100, 100), (93, 103), (60, 130)], [(120, 85), (117, 87), (100, 100)]],
+                         exact=[['a', 'b', 'c'], ['d', 'e', 'a']])
+        self.assertEqual([b[0] for b in card_check.road_breaks(card, osm)[1]], [1])
 class TestRoundabouts(unittest.TestCase):
     """A ring string needs ring links at its ends in its own parcel."""
 
