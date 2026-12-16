@@ -50,6 +50,7 @@ today only the emptied stage dirs keep one out.
 | `addr` | with an `[addr]` table: checks the shape index against the finished tile, then `addr/build_addr_country.py` writes the country's street search from the addresses inside the area, or inside `--addr-area` when that names a smaller one |
 | `inter` | with `[build] inter`: `addr/build_inter.py` writes the country's intersection search from the rebuilt roads |
 | `point` | with `[build] point`: `extract_pois.py` reads the OSM facilities, then `addr/build_point.py` writes the country's POI search on the rebuilt tiles |
+| `ev` | with `[build] ev`: `extract_ev.py` reads the OSM charging stations a car with the `ev_plugs` sockets can use (default: a 2011 Leaf's), then `addr/build_ev.py` writes the country's `REFER002/POINT<nnn>.DAT` and its entry in `REFER002/COORD001.DAT`; a country the card had no stations for gets a new file and index row. Only stations inside the area's relations and within 300 m of a rebuilt road are written; the card's own stations of that country outside the rebuilt cells are kept as they are. A node and the area drawn around it within 25 m are one station |
 | `master` | `make_mmain.py`: MMAIN001.DAT from the tile headers |
 | `card` | a copy of the base card with the tiles, the coarse file, MMAIN and the street, intersection and POI search files written on |
 | `cws` | writes `cws_url` (and `cws_apn`) from the profile or its local file into `CWS_SYS` on the card, as in generate mode; skipped when neither is set |
