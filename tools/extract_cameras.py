@@ -30,6 +30,20 @@ def bearing(lon0, lat0, lon1, lat1):
     return math.degrees(math.atan2((lon1 - lon0) * kx, lat1 - lat0)) % 360
 
 
+COMPASS = ('N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW')
+
+
+def heading(v):
+    """Degrees of a `direction` tag, or None for one that names no heading (forward, a list)."""
+    v = (v or '').strip().upper()
+    if v in COMPASS:
+        return COMPASS.index(v) * 22.5
+    try:
+        return float(v)
+    except ValueError:
+        return None
+
+
 def main(argv):
     import osmium
     boxes = []
@@ -99,7 +113,7 @@ def main(argv):
     for nid, (lon, lat, tags) in nodes.items():
         if tags.get('highway') != 'speed_camera' or nid in used_devices:
             continue
-        dirn = float(tags['direction']) if 'direction' in tags else None
+        dirn = heading(tags.get('direction'))
         cams.append(dict(id='node%d' % nid, lat=lat, lon=lon, type='speed',
                           direction_bearing_deg=dirn, speed_limit_kmh=_kmh(tags.get('maxspeed')),
                           osm_source=dict(node=nid, tags=tags)))

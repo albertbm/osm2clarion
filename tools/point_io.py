@@ -38,11 +38,15 @@ def _read_frame(d, base, tail_off):
     per = u16(d, tail_off)
     blocks = []
     o = tail_off + 4
-    while True:
+    end = 0
+    while o + 12 <= len(d):
         st, cw, uw = struct.unpack_from('>III', d, o)
-        if cw == 0:
+        # A block starts where the last one ended. A table of 512 bytes has no padding behind
+        # its zero word, so that word and the next table's header read as one more block.
+        if cw == 0 or st != end:
             break
         blocks.append((st, cw, uw))
+        end = st + cw
         o += 12
     raw = b''.join(zlib.decompress(d[base + st * 2:base + st * 2 + cw * 2])
                    for st, cw, uw in blocks)

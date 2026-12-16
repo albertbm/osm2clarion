@@ -563,6 +563,14 @@ def parse_name_record(r, fmt: clarion_format.Format | None = None) -> AddrName:
     return out
 
 
+def street_name_record(names, street, fmt: clarion_format.Format | None = None):
+    """The first name record of a street, by its whole name: HLÍÐ is not BARMAHLÍÐ."""
+    for n in names:
+        if parse_name_record(n, fmt)['name'] == street:
+            return n
+    raise SystemExit('no street named %s in the ADDRE file' % street)
+
+
 def street_record(flags, name_idx, levels, rel=0x7f7f, sid=0xffffffff):
     """One 22-byte ADDRE street record: the trie's leaf, pointing at a name record.
 

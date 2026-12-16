@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A card is made under a .partial name: a new run clears a stale one, never a finished card,
 and the cards log is made when missing."""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -209,6 +211,47 @@ class TestAreaStripScope(unittest.TestCase):
             tiles = [a for a in args if a.startswith(fac)]
             self.assertEqual(sorted(os.path.basename(t) for t in tiles), sorted([cells[0] + '.DAT', 'LEV3456R.DAT']))
 
+
+class TestProfileCopyPaths(unittest.TestCase):
+    def test_the_copy_reads_relative_paths_where_the_profile_did(self):
+        P = clarion_profile.load('finland')
+        self.assertFalse(P.cells, 'the copy is only made for a profile that lists no cells')
+        old = build.card_tiles
+        build.card_tiles = lambda base: list(P.areas['finland']['cells'])
+        self.addCleanup(setattr, build, 'card_tiles', old)
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            P2, prof = build.profile_with_cells(P, P.path, '/b.img', d)
+            self.assertTrue(prof.startswith(d))
+            self.assertEqual(P2.cells, P.areas['finland']['cells'])
+            self.assertEqual(P2.osm, P.osm)
+            self.assertEqual(P2.resolve(P2.raw['data']['addresses']), P.resolve(P.raw['data']['addresses']))
+            self.assertEqual(clarion_profile.load(prof).resolve('build/x.csv'), P.resolve('build/x.csv'))
+            with self.assertRaises(SystemExit) as e:
+                build.load_local(P2, 'local/none.toml')
+            self.assertIn(P.resolve('local/none.toml'), str(e.exception))
+
+
+class TestAreaCoarseScope(unittest.TestCase):
+    def test_the_coarse_step_names_the_areas_cells(self):
+        with tempfile.TemporaryDirectory() as d:
+            P = clarion_profile.load('finland')
+            plan = dict(build.area_steps(P, P.path, '/b.img', os.path.join(d, 'o.img'), d, 'jyvaskyla', None))
+            seen = []
+            old = build.run
+            def run(*args):
+                seen.append(args)
+                Path(args[-2]).write_bytes(b'coarse roads')
+            build.run = run
+            Path(d, 'MAPAL001').mkdir()
+            try:
+                plan['coarse']()
+            finally:
+                build.run = old
+            args = seen[0]
+            self.assertIn('lev_add_roads.py', args[0])
+            self.assertEqual(args[args.index('--cells') + 1], ','.join(P.areas['jyvaskyla']['cells']))
+
+            self.assertEqual(Path(d, 'MAPAL001', 'LEV3456R.DAT').read_bytes(), b'coarse roads')
 
 class TestCloneMakesFolder(unittest.TestCase):
     def test_parent_folder_is_created(self):

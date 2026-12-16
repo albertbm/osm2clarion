@@ -70,6 +70,32 @@ def km(a, b):
     return math.hypot((a[0] - b[0]) * 111.2, (a[1] - b[1]) * 111.2 * math.cos(math.radians(a[0])))
 
 
+class TestTailTableEnd(unittest.TestCase):
+    """A frame's block table is read to its own end, whatever lies behind it."""
+
+    def frame(self, nblocks):
+        recs = [struct.pack('>HH', 2, i) for i in range(nblocks)]
+        cmp_, tail, blocks = point_io._pack_frame(recs, 1)
+        return recs, cmp_, tail
+
+    def read(self, nblocks, behind):
+        recs, cmp_, tail = self.frame(nblocks)
+        got, blocks, per = point_io._read_frame(cmp_ + tail + behind, 0, len(cmp_))
+        self.assertEqual(got, recs)
+        self.assertEqual(len(blocks), nblocks)
+
+    def test_a_table_of_512_bytes_with_the_next_table_right_behind_it(self):
+        self.assertEqual(len(self.frame(42)[2]), 512)
+        self.read(42, self.frame(3)[2])
+
+    def test_a_table_at_the_end_of_the_file(self):
+        self.read(42, b'')
+
+    def test_padding_behind_the_table(self):
+        self.read(41, bytes(12))
+        self.read(0, bytes(12))
+
+
 class TestFormatCheck(unittest.TestCase):
     """point_io.Point reads the X08-03 layout only."""
 
@@ -405,6 +431,41 @@ class TestPoiPoint(unittest.TestCase):
         self.assertEqual(keys('GARÐABÆR (ÁLFTANES)'), ['GARDABAR ALFTANES', 'ALFTANES'], 'as the factory keys TARNÓW (GMINA)')
         self.assertEqual(keys('ADRIANO & CO'), ['ADRIANO & CO', 'CO'])
         self.assertEqual(keys('Daddi’s Pizza'), ["DADDI'S PIZZA", 'PIZZA'])
+
+
+class TestOrphanLadder(unittest.TestCase):
+    """A POI moved to the nearest town moves in the category search too."""
+
+    def test_the_category_records_take_the_new_ladder(self):
+        import contextlib, io
+        import shapely
+        from shapely.geometry import box
+        import build_poicap
+        for name, mod in (('point_io', point_io), ('cb', clarion_bg)):
+            self.addCleanup(setattr, build_poicap, name, getattr(build_poicap, name, None))
+            setattr(build_poicap, name, mod)
+        munis = {'Reykjavíkurborg': box(-22.1, 64.0, -21.6, 64.3), 'Akureyrarbær': box(-18.3, 65.6, -18.0, 65.75),
+                 'Hörgársveit': box(-18.6, 65.76, -18.0, 65.95)}     # no settlement point of its own
+        for g in munis.values():
+            shapely.prepare(g)
+        pois = [dict(name='Hótel Hjalteyri', cat=5, sub=3500, lat=65.85, lon=-18.19, muni='Hörgársveit')]
+        with contextlib.redirect_stdout(io.StringIO()):
+            merged, _ = poi_point.merge(TestPoiPoint.base_file(TestPoiPoint()), pois, TestPoiPoint.FOLD,
+                                        municipalities=list(munis.items()), allow_placeholder_refs=True,
+                                        allow_missing_ladder=True)
+            final = build_poicap.fix_orphan_ladders(merged, munis, pois)
+        p = point_io.Point(final)
+        hotel = len(p.names) - 1
+        akureyri = (0, 3, 0)
+        self.assertEqual(tuple(point_io.parse_name_record(p.names[hotel])['levels'][:3]), akureyri)
+        for slot in (278, 279):
+            runs = point_io.category_table(final, slot)
+            self.assertTrue(runs, slot)
+            for e in runs:
+                recs = [point_io.parse_data_record(final[e['rec_at'] + 40 * i:e['rec_at'] + 40 * i + 40]) for i in range(e['nrec'])]
+                mine = [r for r in recs if r['name_idx'] == hotel]
+                self.assertTrue(mine, slot)
+                self.assertEqual({tuple(r['levels'][:3]) for r in mine}, {akureyri}, slot)
 
 
 class TestNonLatinKeys(unittest.TestCase):
@@ -879,6 +940,24 @@ class TestDedupe(unittest.TestCase):
         self.assertEqual(extract_pois.clean_name('Iceland´s Guesthouse'), "Iceland's Guesthouse")
 
 
+class TestDealerStreet(unittest.TestCase):
+    """point_add.py finds the dealer's street through addre_io, by its whole name."""
+
+    def names(self):
+        # ADDRE names are in key order, so BARMAHLÍÐ comes before HLÍÐ
+        return [addre_io.name_record('BARMAHLÍÐ', 0xb01f, 0xc30d, (0, 0, 1), refs=((2, 0x40, 10), (3, 0x40, 20))),
+                addre_io.name_record('HLÍÐ', 0xb01f, 0xc30d, (0, 0, 1), refs=((2, 0x40, 300), (3, 0x40, 320)))]
+
+    def test_a_street_that_ends_like_it_is_not_taken(self):
+        rec = addre_io.street_name_record(self.names(), 'HLÍÐ')
+        self.assertEqual(addre_io.parse_name_record(rec)['refs'], [(2, 0x40, 300), (3, 0x40, 320)])
+
+    def test_a_street_that_is_not_there_is_named(self):
+        with self.assertRaises(SystemExit) as e:
+            addre_io.street_name_record(self.names(), 'MAHLÍÐ')
+        self.assertIn('MAHLÍÐ', str(e.exception))
+
+
 class TestAddPoint(unittest.TestCase):
     """clarion_bg.add_point: the dealer and camera points join a record's icons."""
 
@@ -1077,6 +1156,80 @@ class TestPoiCheckFactoryTolerance(unittest.TestCase):
         # more than a handful of matches
         self.assertGreaterEqual(stats[(1, 'matched')], 850, 'the factory pairs should match within tolerance')
         self.assertEqual(stats[(1, 'wrong code')], 0, 'nothing should sit closer by code mismatch at level 1')
+
+
+
+OSM = """<?xml version='1.0' encoding='UTF-8'?>
+<osm version="0.6" generator="test">
+ <node id="1" version="1" lat="51.10" lon="17.03"><tag k="amenity" v="restaurant"/><tag k="name" v="Pod Papugami"/><tag k="cuisine" v="pizza"/></node>
+ <node id="2" version="1" lat="51.11" lon="17.04"><tag k="healthcare" v="hospital"/><tag k="name" v="Szpital"/></node>
+ <node id="3" version="1" lat="51.12" lon="17.05"><tag k="tourism" v="hotel"/><tag k="name" v="Monopol"/></node>
+ <node id="4" version="1" lat="51.13" lon="17.06"><tag k="amenity" v="fast_food"/></node>
+ <node id="5" version="1" lat="51.14" lon="17.07"><tag k="name" v="Nothing a card lists"/><tag k="natural" v="tree"/></node>
+ <node id="6" version="1" lat="51.15" lon="17.08"><tag k="shop" v="supermarket"/><tag k="name" v="Sklep"/></node>
+ <node id="7" version="1" lat="51.16" lon="17.09"><tag k="amenity" v="fuel"/><tag k="brand" v="Orlen"/></node>
+ <node id="10" version="1" lat="51.200" lon="17.100"/>
+ <node id="11" version="1" lat="51.200" lon="17.101"/>
+ <node id="12" version="1" lat="51.201" lon="17.101"/>
+ <node id="13" version="1" lat="51.201" lon="17.100"/>
+ <node id="20" version="1" lat="51.300" lon="17.200"/>
+ <node id="21" version="1" lat="51.300" lon="17.201"/>
+ <node id="22" version="1" lat="51.301" lon="17.201"/>
+ <way id="100" version="1"><nd ref="10"/><nd ref="11"/><nd ref="12"/><nd ref="13"/><nd ref="10"/>
+  <tag k="highway" v="rest_area"/><tag k="name" v="MOP Krajkow"/></way>
+ <way id="101" version="1"><nd ref="20"/><nd ref="21"/><nd ref="22"/><nd ref="20"/>
+  <tag k="building" v="yes"/><tag k="name" v="A house"/></way>
+ <way id="102" version="1"><nd ref="20"/><nd ref="21"/><nd ref="22"/><nd ref="20"/>
+  <tag k="amenity" v="hospital"/><tag k="name" v="Klinika"/></way>
+</osm>
+"""
+
+
+class TestExtractFilter(unittest.TestCase):
+    """The reader hands Python only the objects with one of KEYS; what comes out must be what
+    reading every object gives."""
+
+    def run_extract(self, tmp, name, *args):
+        import contextlib, io, json
+        dest = os.path.join(tmp, name)
+        with contextlib.redirect_stdout(io.StringIO()):
+            extract_pois.main([os.path.join(tmp, 'in.osm'), dest, *args])
+        with open(dest) as f:
+            return json.load(f)
+
+    def setUp(self):
+        try:
+            import osmium, shapely  # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest('needs osmium and shapely')
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(setattr, extract_pois, '_more', None)
+        Path(self.tmp.name, 'in.osm').write_text(OSM)
+
+    def test_the_default_output_is_the_same_with_and_without_the_key_filter(self):
+        fast = self.run_extract(self.tmp.name, 'fast.json')
+        with unittest.mock.patch.object(extract_pois, 'KEYS', None):
+            slow = self.run_extract(self.tmp.name, 'slow.json')
+        self.assertEqual(fast, slow)
+        self.assertEqual(sorted(p['name'] for p in fast), ['Klinika', 'MOP Krajkow', 'Monopol', 'Pod Papugami', 'Szpital'])
+
+    def test_the_wider_genres_are_the_same_too_and_only_on_request(self):
+        fast = self.run_extract(self.tmp.name, 'fast.json', '--genres', 'eu2011')
+        with unittest.mock.patch.object(extract_pois, 'KEYS', None):
+            slow = self.run_extract(self.tmp.name, 'slow.json', '--genres', 'eu2011')
+        self.assertEqual(fast, slow)
+        self.assertEqual(sorted(p['name'] for p in fast),
+                         ['Klinika', 'MOP Krajkow', 'Monopol', 'Orlen', 'Pod Papugami', 'Sklep', 'Szpital'])
+
+    def test_every_key_the_rules_read_is_a_key_the_reader_lets_through(self):
+        yes = [{'amenity': 'restaurant'}, {'amenity': 'cafe'}, {'amenity': 'fast_food'}, {'tourism': 'hotel'},
+               {'amenity': 'hospital'}, {'healthcare': 'hospital'}, {'highway': 'rest_area'}, {'highway': 'services'},
+               {'amenity': 'fuel'}, {'amenity': 'bank'}, {'shop': 'mall'}, {'tourism': 'museum'}, {'railway': 'station'}]
+        for tags in yes:
+            self.assertIsNotNone(extract_pois.classify_base(tags) or extract_pois.classify_eu2011(tags), tags)
+            self.assertTrue(set(tags) & set(extract_pois.KEYS), tags)
 
 
 if __name__ == '__main__':

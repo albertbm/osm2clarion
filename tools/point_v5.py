@@ -28,6 +28,7 @@ from typing import TypedDict
 
 import inter_io
 from addre_io import ALIGN, V5_PER, addr, build_trie, unaddr
+from clarion_format import NAME_FOLD
 from point_io import _bcd, _read_frame
 
 CR, KW = 12, 1
@@ -215,12 +216,6 @@ def parse_name_record(r) -> NameRecord:
         out['address'] = out['address'][:-1]
     return out
 
-
-# Spellings of letters outside Latin-1 in the factory's QY7 names, matched against the 2017
-# QY8 card's UTF-8 names for the same places: Ő -> Ô 6,310 times and Ű -> Û 748 (Hungary;
-# O 3, U 0), Ł -> L in 15,037 Polish names (dropped 97). No factory name has Œ on either
-# card; they spell the words with OE (COEUR 336, BOEUF 136, SOEUR 42 in France).
-NAME_FOLD = {'Œ': 'OE', 'œ': 'oe', 'Ő': 'Ô', 'ő': 'ô', 'Ű': 'Û', 'ű': 'û', 'Ł': 'L', 'ł': 'l'}
 
 
 def facility_text(name: str):
