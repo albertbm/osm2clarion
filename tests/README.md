@@ -162,3 +162,20 @@ the same way. No card data is involved.
 and QY7 images, a Japanese card, mixed stamps, the free-space count and stock size. `test_doctor.py`
 runs each check on its own (tools, disk, base card, OSM extract, optional inputs), then the
 command on a synthetic setup and checks its output and exit code.
+
+## test_fat_edit.py
+
+`fatwrite.py` and `fatedit.py` on a 34 MB FAT32 image that `fatimg.py` builds in a temp dir:
+replace, create and delete, long names, entry times, a folder whose cluster chain is
+fragmented, and runs that must stop without changing the card. The result is read back through
+`fatread`, and checked with `fsck_msdos` where that is installed.
+
+## test_osm_tags.py
+
+How the extractors read OSM tags: which turn restrictions bind cars, car access, a camera's
+direction, phone numbers, and distances in metres at 64 N.
+
+## test_small_writers.py
+
+Byte layouts nothing else reads back: the bounds and level counts of `MMAIN001.DAT`, a
+building outline, a camera's record slot.

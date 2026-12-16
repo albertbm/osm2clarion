@@ -273,9 +273,17 @@ def fix_orphan_ladders(plain, municipalities, pois):
     out, _, _ = point_io.assemble(p.prefix, p.df, p.keys, recs, names, list(p.tels),
                                    p.cr, p.kw, p.area, p.nlevel)
     out = restore_slots(out, plain)
-    full = out + p.extra
+    full = bytearray(out + p.extra)
     assert len(full) == len(plain)
-    return full
+    # the category and sub-category searches read their own copies of the data records
+    size = 2 * point_io.REC_W
+    for slot in (278, 279):
+        for e in point_io.category_table(full, slot):
+            for at in range(e['rec_at'], e['rec_at'] + size * e['nrec'], size):
+                lv = touched.get(point_io.parse_data_record(full[at:at + size])['name_idx'])
+                if lv is not None:
+                    struct.pack_into('>6H', full, at, *tuple(lv) + (0xffff,) * (6 - len(lv)))
+    return bytes(full)
 
 
 def add_icons(tile_plains, pois_json, allow_placeholder_refs=False):

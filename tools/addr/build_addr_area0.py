@@ -321,11 +321,19 @@ def settlement_ladder(town):
 
 
 def groups(address_path=None, postcode_path=None, municipalities=None):
-    """(street, town) -> addresses, the town upper case as ICODE spells it."""
+    """(street, town) -> addresses, the town upper case as ICODE spells it.
+
+    A row whose postcode is blank or not in the postcode file has no town and is left out."""
     tn = towns(postcode_path)
     g = collections.defaultdict(list)
+    lost = 0
     for r in addresses(address_path, municipalities=None if municipalities is None else set(municipalities)):
+        if r['post'] not in tn:
+            lost += 1
+            continue
         g[(r['street'], tn[r['post']].upper())].append(r)
+    if lost:
+        print('%d address rows left out: the postcode is blank or not in the postcode file' % lost)
     return g
 
 

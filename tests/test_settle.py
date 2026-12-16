@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """settle: the kunta and settlement of a register address, rule by rule, on a made-up tree."""
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -41,6 +42,65 @@ MUNICIPALITIES = {398: ['Lahti', 'Lahti', 'Lahtis'], 837: ['Tampere', 'Tampere',
 
 def row(street, svf, lat, lon, swe=''):
     return dict(street=street, street_swe=swe, svf=svf, lat=lat, lon=lon)
+
+
+class RepeatedNames(unittest.TestCase):
+    """Two rows of one name (Poland has OSIEK four times): the second's key carries its ladder."""
+    SECOND = 'OSIEK' + settle.KUNTA_SEP + '6.2.9'
+    TREE = {'OSIEK': ((6, 1, 4), {'OSIEK': 0}), SECOND: ((6, 2, 9), {'OSIEK': 0, 'LIPA': 1}),
+            'LAHTI': ((6, 1, 1), {'LAHTI': 0})}
+    RECORDS = [('OSIEK', 'POLNA', 0, 50.52, 21.44), (SECOND, 'POLNA', 0, 53.72, 18.49), (SECOND, 'LIPOWA', 1, 53.75, 18.52),
+               ('LAHTI', 'KAUPPAKATU', 0, 60.98, 25.66)]
+    NUMBERS = {1: ['Osiek'], 2: ['Osiek'], 3: ['Lahti']}
+
+    def test_a_number_finds_its_own_row_of_the_name_by_position(self):
+        S = settle.Settler(self.TREE, self.RECORDS, self.NUMBERS, settle.folder(V5))
+        self.assertEqual(S.kunta_of, {3: 'LAHTI'}, 'the name alone does not say which OSIEK a number means')
+        rows = [row('Polna', '1', 50.521, 21.441), row('Polna', '2', 53.721, 18.491), row('Lipowa', '2', 53.751, 18.521),
+                row('Kauppakatu', '3', 60.98, 25.66)]
+        out, home = S.assign(rows)
+        self.assertEqual(S.among, {1: ['OSIEK', self.SECOND], 2: ['OSIEK', self.SECOND]}, 'both rows stand for either number')
+        self.assertEqual(home, {}, 'a row whose name is shared is not one merged away')
+        self.assertEqual([(k, s) for k, s, _kh, _h in out], [('OSIEK', 0), (self.SECOND, 0), (self.SECOND, 1), ('LAHTI', 0)])
+        self.assertEqual([self.TREE[k][0] for k, *_ in out], [(6, 1, 4), (6, 2, 9), (6, 2, 9), (6, 1, 1)])
+
+
+class Gmina(unittest.TestCase):
+    """Poland: the boundary of a rural gmina is `gmina X` in OSM, X (GMINA) or X on the card."""
+    TREE = {'LIPNO': ((6, 1, 1), {'LIPNO': 0}), 'LIPNO (GMINA)': ((6, 1, 2), {'WOLA': 0}), 'OSIEK': ((6, 1, 3), {'OSIEK': 0}),
+            'BRESLAU': ((6, 1, 4), {'WROCLAW': 0})}
+    RECORDS = [('LIPNO', 'POLNA', 0, 52.84, 19.17), ('LIPNO (GMINA)', 'POLNA', 0, 52.80, 19.10), ('OSIEK', 'POLNA', 0, 50.52, 21.44),
+               ('BRESLAU', 'POLNA', 0, 51.11, 17.03)]
+    NAMES = {'Lipno': ['Lipno'], 'gmina Lipno': ['gmina Lipno'], 'gmina Osiek': ['gmina Osiek'], 'Wrocław': ['Wrocław'],
+             'gmina Nowa': ['gmina Nowa']}
+
+    def test_the_card_spelling_of_a_gmina(self):
+        S = settle.Settler(self.TREE, self.RECORDS, self.NAMES, settle.folder(V5))
+        self.assertEqual(S.kunta_of, {'lipno': 'LIPNO', 'gmina osiek': 'OSIEK'})
+        self.assertEqual(S.among, {'gmina lipno': ['LIPNO', 'LIPNO (GMINA)']}, 'either spelling may be the row elsewhere')
+        out, _ = S.assign([row('Polna', 'gmina Lipno', 52.84, 19.17), row('Polna', 'Lipno', 52.80, 19.10)], boundary_keys=True)
+        self.assertEqual([k for k, *_ in out], ['LIPNO (GMINA)', 'LIPNO'], 'the boundary decides, not the nearer record')
+
+    def test_the_same_gmina_name_in_two_parts_of_the_country(self):
+        # the card has the far rural gmina as a second LIPNO, with no (GMINA) row beside it
+        far = 'LIPNO' + settle.KUNTA_SEP + '6.9.5'
+        tree = dict(self.TREE, **{far: ((6, 9, 5), {'RADOMICE': 0})})
+        records = self.RECORDS + [(far, 'POLNA', 0, 51.92, 16.57)]
+        S = settle.Settler(tree, records, self.NAMES, settle.folder(V5))
+        self.assertEqual(S.among['gmina lipno'], sorted(['LIPNO', 'LIPNO (GMINA)', far]))
+        out, _ = S.assign([row('Polna', 'gmina Lipno', 51.921, 16.571), row('Polna', 'gmina Lipno', 52.84, 19.17),
+                           row('Polna', 'Lipno', 52.841, 19.171)], boundary_keys=True)
+        self.assertEqual([k for k, *_ in out], [far, 'LIPNO (GMINA)', 'LIPNO'])
+
+    def test_a_boundary_no_row_is_named_after(self):
+        rows = [row('Polna', 'Wrocław', 51.11, 17.03), row('Polna', 'gmina Nowa', 50.53, 21.45)]
+        with self.assertRaises(SystemExit):
+            settle.Settler(self.TREE, self.RECORDS, {'gmina Nowa': ['gmina Nowa']}, settle.folder(V5)).assign(
+                [row('Polna', 'gmina Nowa', 54.5, 18.5)], boundary_keys=True)
+        S = settle.Settler(self.TREE, self.RECORDS, self.NAMES, settle.folder(V5), town_first=True)
+        out, home = S.assign(rows, boundary_keys=True)
+        self.assertEqual(home, {'BRESLAU': 'wrocław'}, 'a row under another name is found as a merged one is: by its records')
+        self.assertEqual([(k, kh) for k, _s, kh, _h in out], [('BRESLAU', settle.KUNTA_PATHS[0]), ('OSIEK', settle.KUNTA_PATHS[2])])
 
 
 class Rules(unittest.TestCase):
@@ -160,6 +220,43 @@ class FromTheCard(unittest.TestCase):
         for g in got:     # the parcel centre, within half a parcel of the point
             self.assertLess(abs(g[3] - lat), 1 / 96)
             self.assertLess(abs(g[4] - lon), 1 / 64)
+
+
+class TestNearestOnTheGround(unittest.TestCase):
+    """The nearest of two points is the nearer one on the ground, wherever the data lies."""
+    PLACES = (('Jyväskylä', 25.75, 62.24), ('Lisbon', -9.14, 38.72), ('Reykjavik', -21.90, 64.10), ('Tromsø', 18.96, 69.65))
+
+    @staticmethod
+    def offset(p, east_m, north_m):
+        return p[0] + east_m / (111320 * math.cos(math.radians(p[1]))), p[1] + north_m / 111320
+
+    def pairs(self):
+        """(place, here, the nearer point, the farther point): 424 m against 566 m, then 400 m against 500 m."""
+        for name, lon, lat in self.PLACES:
+            here = (lon, lat)
+            yield name, here, self.offset(here, 300, 300), self.offset(here, -400, 400)
+            yield name, here, self.offset(here, -300, 300), self.offset(here, 400, 400)
+            yield name, here, self.offset(here, 0, 400), self.offset(here, 500, 0)
+            yield name, here, self.offset(here, 400, 0), self.offset(here, 0, 500)
+
+    def test_addr_links_nearest(self):
+        for name, here, a, b in self.pairs():
+            got = int(addr_links.nearest([here[0]], [here[1]], [b[0], a[0]], [b[1], a[1]])[0])
+            self.assertEqual(got, 1, name)
+
+    def test_settle_centres(self):
+        for name, here, a, b in self.pairs():
+            cen = settle.Centres([(a[1], a[0], 'near'), (b[1], b[0], 'far')])
+            self.assertEqual(cen.nearest([here[1]], [here[0]])[0], 'near', name)
+
+    def test_point_ladders(self):
+        import build_point
+        for name, here, a, b in self.pairs():
+            fields = []
+            for (lon, lat), lv in ((a, 'near'), (b, 'far')):
+                la, lo, y, x = addre_io.parcel_point(lat, lon)
+                fields.append(dict(lat=la, lon=lo, xw=0x800 | x, y=y, levels=lv))
+            self.assertEqual(build_point.Ladders(fields)(here[1], here[0]), 'near', name)
 
 
 if __name__ == '__main__':
