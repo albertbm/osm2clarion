@@ -2,7 +2,7 @@
 """The link code of a one-way slip road: shape word 3's top nibble, 3 on both formats."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools'))
-import clarion_format, fa_encode, rd_build, rd_encode
+import clarion_format, clarion_profile, fa_encode, rd_build, rd_encode
 
 
 def link(hw, d, junction=None):
@@ -191,6 +191,31 @@ class LinkCode(unittest.TestCase):
         self.assertEqual(rd_build.carriageway_links(ways), {10})
         self.assertEqual((ways[3]['hw'], ways[3]['ref']), ('motorway', 'S5'))
         self.assertEqual(ways[4]['hw'], 'motorway_link')
+
+    def test_near_cell_keeps_the_ways_in_reach_of_the_cell(self):
+        x0, y0, x1, y1 = clarion_profile.cell_box('B50R050R')
+        def way(i, pts): return dict(id=i, nodes=[list(p) for p in pts])
+        ways = [way(1, [(x0 + 1, y0 + 1), (x0 + 2, y0 + 1)]),                    # inside
+                way(2, [(x0 - 2, y0 + 1), (x0 - 0.4, y0 + 1)]),                  # ends in the margin
+                way(3, [(x0 - 2, y0 + 1), (x0 - 0.6, y0 + 1)]),                  # stays outside it
+                way(4, [(x1 + 3, y1 + 3), (x1 + 0.1, y1 + 0.1), (x1 + 3, y1)])]  # dips into the margin
+        self.assertEqual([w['id'] for w in rd_build.near_cell(ways, 'B50R050R')], [1, 2, 4])
+
+    def test_the_level_5_pick_passes_through_json(self):
+        import json
+        keep = fa_encode.level5_state()
+        try:
+            fa_encode.LEVEL5_ROUTES, fa_encode.PIECES = {'A1', 'S5'}, {7: (5, 4), 8: (4,), 9: ()}
+            fa_encode.OFF5, fa_encode.OFF4, fa_encode.ON5 = frozenset({1}), frozenset({2, 3}), frozenset({4})
+            state = json.loads(json.dumps(fa_encode.level5_state()))
+            fa_encode.level5_state(dict(routes=None, pieces=None, off5=[], off4=[], on5=[]))
+            self.assertIsNone(fa_encode.LEVEL5_ROUTES)
+            fa_encode.level5_state(state)
+            self.assertEqual(fa_encode.LEVEL5_ROUTES, {'A1', 'S5'})
+            self.assertEqual(fa_encode.PIECES, {7: (5, 4), 8: (4,), 9: ()})
+            self.assertEqual((fa_encode.OFF5, fa_encode.OFF4, fa_encode.ON5), ({1}, {2, 3}, {4}))
+        finally:
+            fa_encode.level5_state(keep)
 
     def test_a_shape_ends_where_the_junction_mark_changes(self):
         def l(a, b, inside): return (a, b, 60.0, 1, None, 'tertiary', None, None, [], 0, 0, None, inside)

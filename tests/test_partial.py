@@ -263,5 +263,40 @@ class TestCloneMakesFolder(unittest.TestCase):
             self.assertEqual(Path(dst).read_bytes(), b'x')
 
 
+class TestAreaRoadsStep(unittest.TestCase):
+    def test_the_road_set_is_split_once_and_each_cell_reads_its_own_ways(self):
+        with tempfile.TemporaryDirectory() as d:
+            P = clarion_profile.load('finland')
+            plan = dict(build.area_steps(P, P.path, '/b.img', os.path.join(d, 'o.img'), d, 'finland', None))
+            cells = P.areas['finland']['cells']
+            one, many = [], []
+
+            def run(*args, **_kw):
+                one.append(args)
+                # --split DIR CELL,CELL roads.json leaves each cell its ways
+                for c in args[args.index('--split') + 2].split(','):
+                    Path(args[args.index('--split') + 1], c + '.ways.json').write_text('{}')
+
+            def run_many(cmds, jobs, gb=None):
+                many.extend(cmds)
+                for c in cmds:
+                    self.assertTrue(os.path.exists(c[-1]), c[-1])
+            old = build.run, build.run_many
+            build.run, build.run_many = run, run_many
+            try:
+                plan['roads']()
+            finally:
+                build.run, build.run_many = old
+            self.assertEqual(len(one), 1)
+            self.assertEqual(one[0][one[0].index('--split') + 2], ','.join(cells))
+            self.assertEqual([c[-2] for c in many], cells)
+            self.assertEqual([os.path.basename(c[-1]) for c in many], [c + '.ways.json' for c in cells])
+            # the flags of the split and of the cells are the same but for what a cell alone writes
+            flags = lambda a: [x for x in a[1:a.index('--split')]]
+            for c in many:
+                self.assertEqual([x for x in c[1:len(flags(one[0])) + 1]], flags(one[0]))
+            self.assertEqual([n for n in os.listdir(d) if n.endswith('.ways.json')], [])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -87,6 +87,56 @@ def run(*args, env=None):
     subprocess.run(cmd, check=True, env=env)
 
 
+def run_many(cmds, jobs, gb=None):
+    """Run commands side by side, each one's output printed whole and in the order given; one
+    that fails stops the build once all have ended. At most `jobs` at once; with gb, the GB
+    each is expected to take, as many as fit the memory free at the start (always one)."""
+    import threading
+    def one(args):
+        cmd = [str(a) for a in args]
+        if cmd[0].endswith('.py'): cmd.insert(0, sys.executable)
+        shown = ['python3' if c == sys.executable else os.path.relpath(c, HERE) if c.startswith(HERE) else c for c in cmd]
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return '\n$ ' + ' '.join(shown) + '\n' + r.stdout, r.returncode, cmd
+    need = list(gb) if gb else [0] * len(cmds)
+    room = free_gb() if gb else None
+    done: dict[int, tuple[str, int, list[str]]] = {}
+    lock = threading.Condition()
+    busy = {}       # index -> GB
+    def work(i):
+        res = one(cmds[i])
+        with lock:
+            done[i] = res; del busy[i]; lock.notify_all()
+    threads = []
+    for i in sorted(range(len(cmds)), key=lambda i: -need[i]):      # the largest first, the small ones beside it
+        with lock:
+            while busy and (len(busy) >= max(1, jobs) or room is not None and sum(busy.values()) + need[i] > room):
+                lock.wait()
+            busy[i] = need[i]
+        t = threading.Thread(target=work, args=(i,)); t.start(); threads.append(t)
+    for t in threads: t.join()
+    for i in range(len(cmds)): print(done[i][0], end='', flush=True)
+    for i in range(len(cmds)):
+        if done[i][1]: raise subprocess.CalledProcessError(done[i][1], done[i][2])
+
+
+def free_gb():
+    """The memory free for new processes, in GB, or None where the system does not say."""
+    try:
+        with open('/proc/meminfo') as f:
+            return next(int(l.split()[1]) for l in f if l.startswith('MemAvailable:')) / 1e6
+    except (OSError, StopIteration):
+        return None
+
+
+def jobs_for(B, n, gb):
+    """How many of n processes of about `gb` GB each to run at once: [build] jobs, else what the
+    cores and the free memory allow."""
+    if B.get('jobs') is not None: return max(1, int(B['jobs']))
+    free = free_gb()
+    return max(1, min(n, os.cpu_count() or 1, int(free // gb) if free is not None else 1))
+
+
 def tool(name):
     return os.path.join(TOOLS, name)
 
@@ -272,11 +322,16 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         args = ['--keep-names'] * bool(B.get('keep_names')) + ['--upper-names'] * bool(B.get('upper_names'))
         if B.get('turn_restrictions'): args += ['--turn-restrictions', turns]
         if B.get('coarse_graph'): args += ['--coarse-words']   # the coarse step fills them
-        for cell in cells:     # one roads.json for all cells, so the edge nodes of neighbours meet
-            run(tool('rd_build.py'), '--profile', prof, *args,
-                *(['--shape-index', shapes[cell]] if has_addr else []),
-                *(['--signposts', signs[cell]] if B.get('signposts') else []),
-                tile_src[cell], tile_roads[cell], cell, roads)
+        # one roads.json for all cells, so the edge nodes of neighbours meet. What needs every
+        # way of it is worked out once; each cell then reads its own ways, the cells side by side
+        run(tool('rd_build.py'), '--profile', prof, *args, '--split', work, ','.join(cells), roads)
+        near = {c: j(c + '.ways.json') for c in cells}
+        run_many([(tool('rd_build.py'), '--profile', prof, *args,
+                   *(['--shape-index', shapes[cell]] if has_addr else []),
+                   *(['--signposts', signs[cell]] if B.get('signposts') else []),
+                   tile_src[cell], tile_roads[cell], cell, near[cell]) for cell in cells],
+                 jobs_for(B, len(cells), 6))     # a dense cell (eastern Poland, 760,000 ways) peaks at 5.9 GB
+        for c in cells: os.remove(near[c])
 
     def coarse():
         # With the graph on, this also writes hierarchy flags into the roads tile.

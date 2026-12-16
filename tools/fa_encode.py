@@ -226,6 +226,18 @@ def coarse_levels(hw, ref=None, junction=None, wid=None):
     if wid in ON5: return (5, 4)
     return (5, 4) if LEVEL5_ROUTES & set(routes(ref)) and wid not in OFF5 else (4,)
 
+def level5_state(state=None):
+    """What pick_level5 decided, as JSON can hold it; given one, set it. A build picks once
+    for all its cells and each cell's process takes the pick from there."""
+    global LEVEL5_ROUTES, PIECES, OFF5, OFF4, ON5
+    if state is None:
+        return dict(routes=None if LEVEL5_ROUTES is None else sorted(LEVEL5_ROUTES),
+                    pieces=None if PIECES is None else [[k, list(v)] for k, v in PIECES.items()],
+                    off5=sorted(OFF5), off4=sorted(OFF4), on5=sorted(ON5))
+    LEVEL5_ROUTES = None if state['routes'] is None else set(state['routes'])
+    PIECES = None if state['pieces'] is None else {k: tuple(v) for k, v in state['pieces']}
+    OFF5, OFF4, ON5 = frozenset(state['off5']), frozenset(state['off4']), frozenset(state['on5'])
+
 def routes(ref):
     """The route numbers of one ref tag ('4;13' is on two routes)."""
     return [re.sub(r'^E\s+', 'E', t.strip()) for t in ref.split(';') if t.strip()]
