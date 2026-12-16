@@ -74,6 +74,30 @@ def with_info(f: Station, info: int) -> Station:
     return g
 
 
+class OtherForm(Exception):
+    """The card's REFER002 is not laid out as the 2011 card's, which is all this reads and writes."""
+
+
+def check_form(names):
+    """Raise OtherForm unless every FACILITY record is the 2011 form: one that parse_station
+    reads and station_record gives back byte for byte. A 2014 QY7 card's records have no
+    guide parcel words and would come back 4 bytes longer."""
+    for i, r in enumerate(names):
+        try:
+            same = station_record(**parse_station(r)) == r
+        except (AssertionError, struct.error, IndexError):
+            same = False
+        if not same:
+            raise OtherForm('FACILITY record %d of %d does not read as a 2011 record' % (i, len(names)))
+
+
+def reindexed(r, info):
+    """A stored FACILITY record of the 2011 form with another INFORMATION index and every
+    other byte as it was."""
+    o = 16 + (r[10] * 2 - 4) + r[11] * 2 + 2
+    return r[:o] + struct.pack('>H', info) + r[o + 2:]
+
+
 class Content:
     """What assemble needs of a file: a Stations read from a card, or one built from new records."""
     prefix: bytes
@@ -252,12 +276,15 @@ class Stations(Content):
 
 def _read_frame_plain(d, base, tail_off):
     """An INFORMATION frame: its records start with a plain length, no flag bits."""
-    blocks, o = [], tail_off + 4
-    while True:
+    blocks, o, end = [], tail_off + 4, 0
+    while o + 12 <= len(d):
         st, cw, uw = struct.unpack_from('>III', d, o)
-        if cw == 0:
+        # as point_io._read_frame: a block starts where the last one ended, and a table of
+        # 512 bytes (42 blocks) has no zero word behind it
+        if cw == 0 or st != end:
             break
         blocks.append((st, cw, uw))
+        end = st + cw
         o += 12
     raw = b''.join(zlib.decompress(d[base + st * 2:base + st * 2 + cw * 2]) for st, cw, uw in blocks)
     out, q = [], 0

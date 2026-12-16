@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Charging stations from an OSM extract, for the card's REFER002 layer.
 
-    extract_ev.py OSM.pbf OUT.json [--plugs chademo,type2,type1,schuko] [--relations ID,ID]
+    extract_ev.py OSM.pbf OUT.json [--plugs chademo,type1,type2,schuko] [--relations ID,ID]
 
 Takes every amenity=charging_station that a car with the given plugs can use: one with a
 socket:* tag for any of them, or with no socket tag at all. A station that names only
 other sockets (CCS, Tesla), or whose every socket tag says no, is left out. The default
-plugs are a 2011 Leaf's: CHAdeMO for quick charging; Type 1 on the car, and Type 2 or a
-household socket by cable. With --relations only stations inside those boundary relations
+plugs are a 2011 Leaf's: CHAdeMO for quick charging; its Type 1 inlet, which takes a
+station's Type 1 cable or the car's own cable in a Type 2 or household socket. A tethered
+Type 2 cable (type2_cable) does not fit it: name that in --plugs for a car with a Type 2 inlet. With --relations only stations inside those boundary relations
 are taken, so one across the border does not go into this country's file.
 
 Each station: id, lat, lon, name (name, else operator, brand or network; may be empty),
@@ -23,8 +24,9 @@ import math
 import sys
 
 QUICK = ('chademo',)
-DEFAULT = 'chademo,type2,type2_cable,type1,type1_cable,schuko,typee'
+DEFAULT = 'chademo,type1,type1_cable,type2,schuko,typee'
 DUP_M = 25
+CELLS = 2000        # merge_twins' grid: cells of 1/2000 degree, 55.6 m of latitude
 
 
 def count(v):
@@ -67,8 +69,10 @@ def merge_twins(stations):
     rank = {'n': 0, 'w': 1, 'r': 1}
     kept, cells, twins = [], {}, 0
     for s in sorted(stations, key=lambda s: (rank[s['id'][0]], s['id'])):
-        cy, cx = int(s['lat'] * 2000), int(s['lon'] * 2000)
-        near = [q for dy in (-1, 0, 1) for dx in (-1, 0, 1) for q in cells.get((cy + dy, cx + dx), ())
+        cy, cx = math.floor(s['lat'] * CELLS), math.floor(s['lon'] * CELLS)
+        # a longitude cell narrows with latitude: 24 m at 64 degrees north, under DUP_M
+        span = math.ceil(DUP_M / (111195 / CELLS * max(math.cos(math.radians(s['lat'])), 0.01)))
+        near = [q for dy in (-1, 0, 1) for dx in range(-span, span + 1) for q in cells.get((cy + dy, cx + dx), ())
                 if rank[q['id'][0]] != rank[s['id'][0]] and metres(s, q) <= DUP_M]
         if near:
             q = min(near, key=lambda q: metres(s, q))

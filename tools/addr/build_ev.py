@@ -30,6 +30,7 @@ import json
 import math
 import struct
 import sys
+import zlib
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent.parent
@@ -123,7 +124,7 @@ def build(template, ladder, stations, tile_recs, area, old=None, boxes=()):
             st["the card's stations in the rebuilt cells, replaced"] += 1
             continue
         if old is not None:
-            recs.append((f, old.infos[f['info']]))
+            recs.append((f, old.infos[f['info']], r))
         st["the card's stations outside the rebuilt cells, kept"] += 1
     for s in stations:
         la, lo, y, x = addre_io.parcel_point(s['lat'], s['lon'])
@@ -150,24 +151,28 @@ def build(template, ladder, stations, tile_recs, area, old=None, boxes=()):
                                     extended=extended(quick, normal, s.get('fee'), s.get('always')))
         recs.append((ev_point.Station(name=name, levels=tuple(ladder(s['lat'], s['lon'])), detail=detail, lat=la, lon=lo,
                                       xw=0x800 | x, y=y, glat=gla, glon=glo, refs=tuple(refs), info=0, address=address,
-                                      items=b'', arrival=0, parking=0, flags=0x0c), info))
+                                      items=b'', arrival=0, parking=0, flags=0x0c), info, None))
         st['stations'] += 1
         st['with quick charging'] += bool(quick)
         st['named'] += bool(name)
     recs.sort(key=lambda t: (t[0]['levels'], t[0]['name'], t[0]['lat'], t[0]['lon'], t[0]['xw'], t[0]['y']))
     out = ev_point.Content()
     out.prefix, out.near_head, out.df, out.area = template.prefix, template.near_head, template.df, area
-    out.names = [ev_point.station_record(**ev_point.with_info(f, i)) for i, (f, _info) in enumerate(recs)]
-    out.infos = [info for _f, info in recs]
-    out.rows = [ev_point.row(f['levels'], i, f['detail']) for i, (f, _info) in enumerate(recs)]
-    out.near = [(i, f['lat'], f['lon'], f['xw'], f['y'], f['detail']) for i, (f, _info) in enumerate(recs)]
+    # a kept station goes over as its stored bytes, with only its INFORMATION index changed
+    out.names = [ev_point.station_record(**ev_point.with_info(f, i)) if raw is None else ev_point.reindexed(raw, i)
+                 for i, (f, _info, raw) in enumerate(recs)]
+    out.infos = [info for _f, info, _raw in recs]
+    out.rows = [ev_point.row(f['levels'], i, f['detail']) for i, (f, _info, _raw) in enumerate(recs)]
+    out.near = [(i, f['lat'], f['lon'], f['xw'], f['y'], f['detail']) for i, (f, _info, _raw) in enumerate(recs)]
     return out, st, skipped
 
 
 def coord_areas(d):
     """[(area, (la0, lo0, la1, lo1))] of a REFER002 COORD001.DAT."""
     _z, words, n, ew, _z2 = struct.unpack_from('>5H', d, COORD_AT)
-    assert ew * 2 == COORD_ENTRY and words * 2 == COORD_HEAD + COORD_ENTRY * n + 8, (words, n, ew)
+    if ew * 2 != COORD_ENTRY or words * 2 != COORD_HEAD + COORD_ENTRY * n + 8:
+        raise ev_point.OtherForm('COORD001.DAT says %d words for %d entries of %d words; the 2011 card has %d for as many'
+                                 % (words, n, ew, (COORD_HEAD + COORD_ENTRY * n + 8) // 2))
     out = []
     for i in range(n):
         o = COORD_AT + COORD_HEAD + COORD_ENTRY * i
@@ -213,11 +218,20 @@ def main():
             raise SystemExit('the card has no REFER002 POINT file to take the frame layout from')
         template, _ = card_file(fs, have[0])
         own = card_file(fs, '/REFER002/' + name)[0] if '/REFER002/' + name in have else None
+    # the card's REFER002 must be the 2011 form before anything is built on it
+    try:
+        coord_areas(coord)
+        template, own = ev_point.Stations(template), ev_point.Stations(own) if own is not None else None
+        for p in (template, own):
+            if p is not None:
+                ev_point.check_form(p.names)
+    except (ev_point.OtherForm, AssertionError, struct.error, IndexError, zlib.error) as e:
+        raise SystemExit("the card's REFER002 is not in the form of the 2011 QY7 card, the only one this step "
+                         'writes (%s); build without [build] ev on this card' % (e or type(e).__name__))
     fields = [point_v5.parse_name_record(r) for r in point_v5.Point(poi).names]
     stations = json.load(open(a.stations))
     tile_recs = poi_point.road_tile_records(a.tiles)
-    new, st, skipped = build(ev_point.Stations(template), Ladders(fields), stations, tile_recs, ordinal,
-                             ev_point.Stations(own) if own is not None else None,
+    new, st, skipped = build(template, Ladders(fields), stations, tile_recs, ordinal, own,
                              [clarion_profile.cell_box(Path(t).name.split('.')[0]) for t in a.tiles])
     if not new.names:
         raise SystemExit('no station lands on a road of these tiles')

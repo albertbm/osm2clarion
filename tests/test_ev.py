@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Charging stations: REFER002 records, the nearby tree, the area table and the OSM filter."""
+import math
 import os
 import struct
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools'))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools' / 'addr'))
@@ -110,6 +112,13 @@ class TestOsmFilter(unittest.TestCase):
         self.assertIsNone(st(access='private'))
         self.assertIsNone(st(motorcar='no', **{'socket:schuko': '2'}))
 
+    def test_a_tethered_type_2_cable_is_no_plug_of_the_default_car(self):
+        plugs = set(extract_ev.DEFAULT.split(','))
+        tags = {'amenity': 'charging_station', 'socket:type2_cable': '2'}
+        self.assertIsNone(extract_ev.station(tags, plugs))
+        self.assertEqual(extract_ev.station(tags, plugs | {'type2_cable'}), (0, 2))
+        self.assertEqual(extract_ev.station(dict(tags, **{'socket:type2': '1'}), plugs), (0, 1))
+
     def test_a_socket_tag_that_says_no_is_no_outlet(self):
         st = lambda **t: extract_ev.station(dict(amenity='charging_station', **t), self.PLUGS)
         self.assertIsNone(st(**{'socket:type2': 'no'}))
@@ -135,6 +144,19 @@ class TestTwins(unittest.TestCase):
 
     def test_a_node_and_an_area_30_m_apart_are_two(self):
         self.assertEqual(extract_ev.merge_twins([self.s('n1', 51.0), self.s('w7', 51.00027)])[1], 0)
+
+    def test_a_pair_two_narrow_longitude_cells_apart_is_one(self):
+        # at 64.1 N a cell of the grid is 24.3 m wide: 24.5 m east-west can be two cells apart
+        for lon in (-21.9400001, -21.9404):
+            a = dict(self.s('n1', 64.1), lon=lon)
+            b = dict(self.s('w7', 64.1), lon=lon + 24.5 / (111195 * math.cos(math.radians(64.1))))
+            self.assertLessEqual(extract_ev.metres(a, b), extract_ev.DUP_M)
+            self.assertEqual(extract_ev.merge_twins([a, b])[1], 1, lon)
+
+    def test_30_m_east_west_in_the_north_is_still_two(self):
+        a = dict(self.s('n1', 64.1), lon=-21.9400001)
+        b = dict(self.s('w7', 64.1), lon=-21.9400001 + 30 / (111195 * math.cos(math.radians(64.1))))
+        self.assertEqual(extract_ev.merge_twins([a, b])[1], 0)
 
 
 def template():
@@ -195,6 +217,14 @@ class TestWholeFile(unittest.TestCase):
                          (20, c.rows, c.names, c.infos, sorted(c.near)))
         self.assertEqual(ev_point.assemble(back, deflate), d)
 
+    def test_an_information_table_of_42_blocks_reads_back(self):
+        # 8,201 to 8,400 stations: the tail table fills its 512 bytes and no zero word ends it
+        n = 8201
+        c = content([(b'S%04d' % i, 0xa000 + i // 100, 0xd000 + i % 100, 5, 5, 0) for i in range(n)])
+        d = ev_point.assemble(c, deflate)
+        back = ev_point.Stations(d)
+        self.assertEqual((len(back.infos), back.infos, back.names), (n, c.infos, c.names))
+
     def test_every_record_survives_parse_and_pack(self):
         back = ev_point.Stations(ev_point.assemble(content(STATIONS), deflate))
         self.assertEqual([ev_point.station_record(**ev_point.parse_station(r)) for r in back.names], back.names)
@@ -249,6 +279,45 @@ class TestBuild(unittest.TestCase):
         self.assertEqual(st["the card's stations in the rebuilt cells, replaced"], 2)
         d = ev_point.assemble(new, deflate)
         self.assertEqual(ev_point.Stations(d).names, new.names)
+
+    def test_a_kept_station_goes_over_as_its_stored_bytes(self):
+        old = ev_point.Stations(ev_point.assemble(content(STATIONS), deflate))
+        calls = []
+        record = ev_point.station_record
+        with mock.patch.object(ev_point, 'station_record', lambda **f: calls.append(f['name']) or record(**f)):
+            new, _st, _skipped = self.build([self.station('NEW', 110)], old, [])
+        self.assertEqual(calls, [b'NEW'])       # the three kept ones were not packed again
+        for r in new.names:
+            f = ev_point.parse_station(r)
+            if f['name'] != b'NEW':
+                was = next(o for o in old.names if ev_point.parse_station(o)['name'] == f['name'])
+                self.assertEqual(ev_point.reindexed(r, ev_point.parse_station(was)['info']), was)
+
+
+class TestOtherForm(unittest.TestCase):
+    """A card whose REFER002 is not the 2011 form (a 2014 QY7 card) stops the step with a reason."""
+
+    def test_an_area_table_with_another_header_is_refused(self):
+        d = bytearray(0x1300)
+        struct.pack_into('>5H', d, 0x1000, 0, 204, 28, 7, 0)
+        with self.assertRaisesRegex(ev_point.OtherForm, '204 words for 28 entries'):
+            build_ev.coord_areas(bytes(d))
+
+    def test_a_record_that_does_not_come_back_the_same_is_refused(self):
+        r = ev_point.station_record(name=b'QWELLO', levels=(20, 3), detail=0x211, lat=1, lon=2, xw=0x800, y=0, glat=1,
+                                    glon=2, refs=((2, 0x40, 0),), info=0)
+        ev_point.check_form([r])
+        # a reference block that is not the guide parcel's two words and whole references,
+        # as on a card of another year: one word less
+        other = struct.pack('>H', struct.unpack_from('>H', r)[0] - 1) + r[2:10] + bytes([r[10] - 1, r[11]]) + r[14:]
+        with self.assertRaisesRegex(ev_point.OtherForm, 'record 1 of 2'):
+            ev_point.check_form([r, other])
+
+    def test_reindexed_changes_the_index_alone(self):
+        r = ev_point.station_record(name=b'QWELLO', levels=(20, 3), detail=0x211, lat=1, lon=2, xw=0x800, y=0, glat=1,
+                                    glon=2, refs=((2, 0x40, 0), (3, 0x40, 9)), info=7, address=b'1@RYNEK')
+        self.assertEqual(ev_point.parse_station(ev_point.reindexed(r, 300)), ev_point.with_info(ev_point.parse_station(r), 300))
+        self.assertEqual(ev_point.reindexed(r, 7), r)
 
 
 def fat32(path, mib=4):
