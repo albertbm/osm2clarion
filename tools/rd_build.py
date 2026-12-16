@@ -809,7 +809,8 @@ def inside_piece(a, b, wy):
     _, ends, runs = _RUNS
     hit = runs.get(id(wy))
     if hit is None or hit[0] is not wy:
-        pts = [tuple(p) for p in wy['nodes']]
+        # level 2 thins a way's points and a cut can fall on one it dropped (dropped_point)
+        pts = [tuple(p) for p in wy.get('full', wy['nodes'])]
         at = [i for i, p in enumerate(pts) if p in ends]
         # a longer way round between the two points is another road
         found = [(i, j) for n, i in enumerate(at) for j in at[n + 1:] if frozenset((pts[i], pts[j])) in INSIDE
