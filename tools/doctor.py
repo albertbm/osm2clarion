@@ -452,12 +452,36 @@ def check_inputs(mode, data, addr_source=None, exists=os.path.exists):
     return out
 
 
+def check_local_inputs(local):
+    """The local file's [data] keys, which a country build does not read; it reads cws_url and cws_apn."""
+    keys = sorted(local.get('data', {}))
+    if not keys:
+        return []
+    return [Result(WARN, 'local file', '[data] %s: a country build does not read these, it takes its inputs '
+                   'from the profile' % ', '.join(keys),
+                   'Set them in the profile, or pass --osm and --addresses to build.py.')]
+
+
 def check_cws(cws_url):
     if cws_url:
-        return [Result(OK, 'cws_url', 'set; the card\'s CARWINGS update points at your server')]
+        return [Result(OK, 'cws_url', 'set; the build writes it, so the card\'s CARWINGS update points at your server')]
     return [Result(WARN, 'cws_url', 'not set; the card\'s CARWINGS and charging-station update keeps pointing at '
                    'Nissan\'s server, which is gone',
                    'Set `cws_url` in your local file to a server you run. Skip this if you do not use that feature.')]
+
+
+def check_cws_file(base, url, apn):
+    """The cws step runs after the card is written, so a base that cannot take the value fails here."""
+    if url is None and apn is None:
+        return []
+    import cws_sys
+    try:
+        cws_sys.write_card(base, url, apn, dry_run=True)
+    except (SystemExit, OSError, ValueError, struct.error) as e:
+        return [Result(FAIL, 'CWS_SYS', '%s; the build cannot write cws_url to this card' % e,
+                       'Use a base card that holds PRIVATE/CWS/AP/CWS_SYS, fix the value, or take `cws_url` and '
+                       '`cws_apn` out of the profile and the local file.')]
+    return [Result(OK, 'CWS_SYS', 'the base card has the file the cws step writes')]
 
 
 # ---- the command ------------------------------------------------------------------------
@@ -502,7 +526,8 @@ def area_boxes(P, raw, names):
 
 def run_checks(args, build, quick=False):
     """Every check for these flags, as a list of Result. `build` is the build.py module. `quick` keeps
-    the ones a build start needs: tools, base card, consent tool and an extract that is named."""
+    the ones a build start needs: tools, base card, its CWS_SYS when a cws_url is set, consent tool
+    and an extract that is named."""
     import clarion_profile
     P = clarion_profile.load(args['profile']) if 'profile' in args else clarion_profile.default()
     mode = P.build.get('mode', 'generate')
@@ -534,7 +559,12 @@ def run_checks(args, build, quick=False):
                 info0 = info0 or cardinfo.read(b)
             except cardinfo.CardError:
                 pass
-        results += check_base(b, P.format, units, u)
+        based = check_base(b, P.format, units, u)
+        results += based
+        if b and os.path.isfile(b) and not any(r.level == FAIL for r in based):
+            # a unit's own value wins, as in the build; a country build has no unit name to look one up by
+            own = units.get(u, {}) if u and mode != 'area' else {}
+            results += check_cws_file(b, own.get('cws_url', raw.get('cws_url')), own.get('cws_apn', raw.get('cws_apn')))
         if u and units:
             results += check_consent_cmd(u, units.get(u, {}).get('consent_cmd'),
                                          units.get(u, {}).get('consent') == 'required')
@@ -542,7 +572,9 @@ def run_checks(args, build, quick=False):
         results.append(Result(WARN, 'POI search', 'POINT is written for X08-02 cards only; on %s the build keeps '
                               'the card\'s POI search' % P.fmt.name,
                               'Nothing to do; POI search keeps the old data, so a POI may lead to the wrong road.'))
-    pbf = args.get('osm') or (raw.get('data', {}).get('pbf') and data_path(raw['data']['pbf'], root)) or P.osm
+    # a country build reads its extract and data from the profile; the local file gives it the units only
+    src = P.raw if mode == 'area' else raw
+    pbf = args.get('osm') or (mode != 'area' and raw.get('data', {}).get('pbf') and data_path(raw['data']['pbf'], root)) or P.osm
     if quick:
         # a restamp or a map copy reads no extract; a build with none named fails in its own step
         if pbf and not args.get('no-extract'):
@@ -564,9 +596,12 @@ def run_checks(args, build, quick=False):
     if pbf:
         pbf = os.path.abspath(os.path.expanduser(pbf))
     results += check_osm(pbf, area_boxes(P, raw, names), float(args.get('max-age', DEFAULT_MAX_AGE)))
-    data = {k: data_path(v, root) for k, v in raw.get('data', {}).items() if isinstance(v, str)}
-    results += check_inputs(mode, data, raw.get('addr', {}).get('source'))
-    cws = raw.get('cws_url') or any(units.get(u, {}).get('cws_url') for u in unit_names)
+    data = {k: data_path(v, root) for k, v in src.get('data', {}).items() if isinstance(v, str)}
+    results += check_inputs(mode, data, src.get('addr', {}).get('source'))
+    if mode == 'area':
+        results += check_local_inputs(local)
+    # a country build has no unit name to look a unit's own value up by
+    cws = raw.get('cws_url') or (mode != 'area' and any(units.get(u, {}).get('cws_url') for u in unit_names))
     results += check_cws(cws)
     return results
 

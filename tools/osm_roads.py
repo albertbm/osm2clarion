@@ -52,6 +52,17 @@ DRIVE = {'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified'
          'living_street', 'motorway_link', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link'}
 SERVICE_NOT = {'parking_aisle', 'driveway', 'drive-through', 'parking'}
 NOCAR = {'no', 'private'}
+OPEN = {'yes', 'designated', 'permissive'}
+ACCESS = ('motorcar', 'motor_vehicle', 'vehicle', 'access')   # OSM's access hierarchy, most specific first
+
+
+def closed_to_cars(tags):
+    """Whether the access tags shut cars out: the most specific tag that says yes or no decides."""
+    for k in ACCESS:
+        v = tags.get(k)
+        if v in NOCAR: return True
+        if v in OPEN: return False
+    return False
 
 
 def keep(tags, hw=None):
@@ -64,7 +75,7 @@ def keep(tags, hw=None):
         pass   # already gated on motor_vehicle/motorcar=yes by ferry_hw
     elif hw not in DRIVE:
         return 'not a road class'
-    if tags.get('access') in NOCAR or tags.get('motor_vehicle') in NOCAR or tags.get('motorcar') in NOCAR:
+    if closed_to_cars(tags):
         return 'closed to cars'
     if tags.get('area') == 'yes': return 'area'
     return None
@@ -256,9 +267,15 @@ def region(pbf, relations=None, box=None, buffer_m=0.0):
         g = unary_union([v[1] for v in found.values()])
         REGION.names = {k: v[0] for k, v in found.items()}
     if buffer_m:
-        lat = (g.bounds[1] + g.bounds[3]) / 2
-        g = g.buffer(buffer_m / (111320 * math.cos(math.radians(lat))), 4)
+        k = math.cos(math.radians((g.bounds[1] + g.bounds[3]) / 2))
+        g = _squeeze(_squeeze(g, k).buffer(buffer_m / 111320, 4), 1 / k)
     return g
+
+
+def _squeeze(g, k):
+    """g with every longitude times k, so a degree east is as long as a degree north."""
+    from shapely.affinity import scale
+    return scale(g, xfact=k, yfact=1, origin=(0, 0))
 
 
 def predicates(g):
@@ -284,7 +301,11 @@ FERRY_SNAP_M = 50   # a ferry's harbour node sits right at the coastline the adm
 def _near(g, p, buffer_m):
     """True if point p is within buffer_m (metres) of region g."""
     import shapely
-    return g.distance(shapely.geometry.Point(p)) * 111320 <= buffer_m
+    k = math.cos(math.radians(p[1]))
+    d = g.distance(shapely.geometry.Point(p)) * 111320    # true metres lie between d * k and d
+    if d <= buffer_m or d * k > buffer_m:
+        return d <= buffer_m
+    return _squeeze(g, k).distance(shapely.geometry.Point(p[0] * k, p[1])) * 111320 <= buffer_m
 
 
 LANDING_M = 500   # a pier is shorter; a ferry over a border river must not pull in the far bank's roads

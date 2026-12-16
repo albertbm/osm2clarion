@@ -76,7 +76,8 @@ columns to the row above and the writers don't care where the data came from.
 `addr:city` where present) from the pbf, inside `[addr] box`. A house number such as
 `12a` or `12 A` splits into number 12 and letter A; a range keeps its first number. The
 containing administrative boundary at `admin_level=8` supplies the municipality's `ref`
-or its name. `towns()` takes the town written most often beside each postcode.
+or its name; `[addr] admin_level` names another level (Poland's gmina is 7, written
+`gmina X` in OSM and `X (GMINA)` or `X` on the card). `towns()` takes the town written most often beside each postcode.
 
 The Overpass queries below give the same rows for a place you have no pbf for.
 
