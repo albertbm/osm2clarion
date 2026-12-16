@@ -400,7 +400,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     def master():
         same_base()
         run(tool('make_mmain.py'), '--profile', prof, os.path.join(fac, 'MMAIN001.DAT'), mmain, *tiles(),
-            '--lev', lev_out)
+            '--lev', lev_out, *(['--map-year', str(B['map_year'])] if B.get('map_year') is not None else []))
 
     part = out + '.partial'
     map_files = lambda: [('MAPAL001/' + os.path.basename(t), t) for t in tiles()] + \
