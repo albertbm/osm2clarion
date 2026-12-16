@@ -542,6 +542,19 @@ class TestBorders(unittest.TestCase):
         self.assertNotIn('adm8', got)
 
 
+def _die(i):
+    os._exit(9)
+
+
+class TestDrawAhead(unittest.TestCase):
+    def test_a_process_that_dies_stops_the_step(self):
+        from concurrent.futures.process import BrokenProcessPool
+        with mock.patch.object(bg_osm, '_draw', _die):
+            with self.assertRaises(BrokenProcessPool):
+                list(bg_osm.drawn_ahead(None, [None] * 40, 2))
+        self.assertIsNone(bg_osm._AHEAD)
+
+
 class TestBuildStep(unittest.TestCase):
     """The background step reads the extract once for the same extract, request and tool."""
 

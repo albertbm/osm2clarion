@@ -1114,16 +1114,19 @@ def drawn_ahead(areas, parcels, jobs):
     of the ones placed before, stay with the caller, in order."""
     if len(parcels) < 2:
         return (None for _ in parcels)
+    import concurrent.futures
     import multiprocessing
     global _AHEAD
     _AHEAD = (areas, parcels)
-    pool = multiprocessing.get_context('fork').Pool(jobs)
+    # an executor, not multiprocessing.Pool: when a process dies (killed for the memory it took)
+    # the next result raises BrokenProcessPool and the step stops; a Pool would wait for ever
+    pool = concurrent.futures.ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context('fork'))
     def results():
         global _AHEAD
         try:
-            yield from pool.imap(_draw, range(len(parcels)), chunksize=16)
+            yield from pool.map(_draw, range(len(parcels)), chunksize=16)
         finally:
-            pool.terminate(); _AHEAD = None
+            pool.shutdown(wait=False, cancel_futures=True); _AHEAD = None
     return results()
 
 

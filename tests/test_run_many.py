@@ -61,6 +61,16 @@ class TestRunMany(unittest.TestCase):
             # 8 + 8 does not fit 10 GB: the second large one waits for the first
             self.assertEqual([l for l in out.split('\n') if l and not l.startswith('$')], ['0', '0', 'small'])
 
+    def test_a_program_that_cannot_start_fails_the_build_and_does_not_hang(self):
+        with tempfile.TemporaryDirectory() as d:
+            mark = os.path.join(d, 'done')
+            late = py('import sys, time; time.sleep(0.2); open(sys.argv[1], "w").close()', mark)
+            with self.assertRaises(subprocess.CalledProcessError) as e:
+                # one job at a time: the command after the broken one must still get its turn
+                self.run_many([(os.path.join(d, 'no-such-program'),), late], 1)
+            self.assertEqual(e.exception.returncode, 127)
+            self.assertTrue(os.path.exists(mark))
+
     def test_one_larger_than_the_memory_still_runs(self):
         with mock.patch.object(build, 'free_gb', lambda: 1.0):
             self.assertIn('ok', self.run_many([py('print("ok")')], 4, [50]))
@@ -81,6 +91,13 @@ class TestJobsFor(unittest.TestCase):
     def test_one_where_the_system_does_not_say_its_memory(self):
         with mock.patch.object(build, 'free_gb', lambda: None):
             self.assertEqual(build.jobs_for({}, 8, 6), 1)
+            self.assertEqual(build.jobs_for({}, 8), 1)
+            self.assertEqual(build.jobs_for({'jobs': 3}, 8), 3)     # unless the profile says
+
+    def test_without_a_size_the_cores_and_the_runs_bound_it(self):
+        with mock.patch.object(build, 'free_gb', lambda: 14.0), mock.patch.object(os, 'cpu_count', lambda: 4):
+            self.assertEqual(build.jobs_for({}, 8), 4)
+            self.assertEqual(build.jobs_for({}, 3), 3)
 
 
 if __name__ == '__main__':
