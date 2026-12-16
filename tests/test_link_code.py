@@ -181,6 +181,17 @@ class LinkCode(unittest.TestCase):
         finally:
             rd_build.INSIDE = frozenset()
 
+    def test_a_level_2_piece_cut_at_a_point_the_simplify_dropped_keeps_the_mark(self):
+        # level 2 thins the way to its two ends and cuts it at a point of the full way
+        B, mid, C = (25.0003, 60.0), (25.00045, 60.00005), (25.0006, 60.0)
+        way = dict(id=1, nodes=[list(B), list(C)], full=[list(B), list(mid), list(C)])
+        rd_build.INSIDE = frozenset({frozenset((B, C))})
+        try:
+            self.assertTrue(rd_build.inside_piece(B, mid, way))
+            self.assertTrue(rd_build.inside_piece(mid, C, way))
+        finally:
+            rd_build.INSIDE = frozenset()
+
     def test_a_link_that_ends_a_carriageway_is_the_motorway(self):
         def way(i, hw, pts, ref=None): return dict(id=i, hw=hw, dir=1, ref=ref, nodes=[[x, 64.0 + y] for x, y in pts])
         # a divided road narrows to one: carriageway 2 ends at a link onto the joint of 1 and 3
