@@ -601,6 +601,30 @@ class Joined(unittest.TestCase):
         self.assertTrue(self.streets([(1, 5), (7, 9), (11, 15)]).ok())
 
 
+class ParsedParcels(unittest.TestCase):
+    """addr_resolve parses a parcel record once while it is among the last PARSED asked for."""
+
+    def test_a_parcel_is_parsed_once_and_the_oldest_goes_first(self):
+        import types
+        card = types.SimpleNamespace(codec={'T': 'latin-1'})
+        calls = []
+
+        def shapes_of(plain, bg, codec):
+            calls.append(plain)
+            return None, len(plain), [plain]
+        with unittest.mock.patch.object(addr_resolve.shape_index, 'shapes_of', shapes_of), \
+                unittest.mock.patch.object(addr_resolve, 'PARSED', 2):
+            def get(k):
+                return addr_resolve.parcel_shapes(card, 'T', k, (k, None))
+            self.assertEqual(get(b'a'), (1, [b'a']))
+            get(b'bb'); get(b'a')
+            self.assertEqual(calls, [b'a', b'bb'])
+            get(b'ccc')                     # bb was asked for longest ago and goes
+            get(b'a'); get(b'bb')
+            self.assertEqual(calls, [b'a', b'bb', b'ccc', b'bb'])
+            self.assertEqual(len(card.parsed), 2)
+
+
 class Layout(unittest.TestCase):
     """addr_resolve's checks of a record's items and rows."""
 
@@ -709,6 +733,7 @@ class Colon(unittest.TestCase):
             addr_resolve.shape_index.shapes_of = labelled("1=KAARLE IX'N KATU")
             self.assertEqual(addr_resolve.resolve(card, rec, 'KAARLE IX:N KATU')[1], [])
             addr_resolve.shape_index.shapes_of = labelled('1=KAARLE IX:N KATU')
+            setattr(card, 'parsed', {})     # the card keeps what it parsed
             self.assertIn('shape label', addr_resolve.resolve(card, rec, 'KAARLE IX:N KATU')[1][0])
         finally:
             addr_resolve.shape_index.shapes_of = old

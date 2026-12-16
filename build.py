@@ -87,6 +87,56 @@ def run(*args, env=None):
     subprocess.run(cmd, check=True, env=env)
 
 
+def run_many(cmds, jobs, gb=None):
+    """Run commands side by side, each one's output printed whole and in the order given; one
+    that fails stops the build once all have ended. At most `jobs` at once; with gb, the GB
+    each is expected to take, as many as fit the memory free at the start (always one)."""
+    import threading
+    def one(args):
+        cmd = [str(a) for a in args]
+        if cmd[0].endswith('.py'): cmd.insert(0, sys.executable)
+        shown = ['python3' if c == sys.executable else os.path.relpath(c, HERE) if c.startswith(HERE) else c for c in cmd]
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return '\n$ ' + ' '.join(shown) + '\n' + r.stdout, r.returncode, cmd
+    need = list(gb) if gb else [0] * len(cmds)
+    room = free_gb() if gb else None
+    done: dict[int, tuple[str, int, list[str]]] = {}
+    lock = threading.Condition()
+    busy = {}       # index -> GB
+    def work(i):
+        res = one(cmds[i])
+        with lock:
+            done[i] = res; del busy[i]; lock.notify_all()
+    threads = []
+    for i in sorted(range(len(cmds)), key=lambda i: -need[i]):      # the largest first, the small ones beside it
+        with lock:
+            while busy and (len(busy) >= max(1, jobs) or room is not None and sum(busy.values()) + need[i] > room):
+                lock.wait()
+            busy[i] = need[i]
+        t = threading.Thread(target=work, args=(i,)); t.start(); threads.append(t)
+    for t in threads: t.join()
+    for i in range(len(cmds)): print(done[i][0], end='', flush=True)
+    for i in range(len(cmds)):
+        if done[i][1]: raise subprocess.CalledProcessError(done[i][1], done[i][2])
+
+
+def free_gb():
+    """The memory free for new processes, in GB, or None where the system does not say."""
+    try:
+        with open('/proc/meminfo') as f:
+            return next(int(l.split()[1]) for l in f if l.startswith('MemAvailable:')) / 1e6
+    except (OSError, StopIteration):
+        return None
+
+
+def jobs_for(B, n, gb):
+    """How many of n processes of about `gb` GB each to run at once: [build] jobs, else what the
+    cores and the free memory allow."""
+    if B.get('jobs') is not None: return max(1, int(B['jobs']))
+    free = free_gb()
+    return max(1, min(n, os.cpu_count() or 1, int(free // gb) if free is not None else 1))
+
+
 def tool(name):
     return os.path.join(TOOLS, name)
 
@@ -461,9 +511,12 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         # the coarse parcels of other countries are factory's and have no level-2 tile here to be held to
         lev_cells = j('LEV3456R.cells.DAT')
         run(tool('road_strip.py'), '--profile', prof, '--only-cells', ','.join(cells), lev_out, lev_cells)
-        run(tool('card_check.py'), '--tiles', *ours, '--lev', lev_cells, '--roads', roads)
-        run(tool('card_check.py'), '--card', part, '--base', base, '--cells', ','.join(cells))
-        run(tool('drive_check.py'), '--tiles', *ours, '--lev', lev_cells)
+        # the checks read the finished files and nothing of each other: side by side, and one that
+        # fails does not hide what the others find
+        checks = []      # (the GB it takes on a country of Poland's size, the command)
+        checks.append((13, tool('card_check.py'), '--tiles', *ours, '--lev', lev_cells, '--roads', roads))
+        checks.append((3, tool('card_check.py'), '--card', part, '--base', base, '--cells', ','.join(cells)))
+        checks.append((9, tool('drive_check.py'), '--tiles', *ours, '--lev', lev_cells))
         for name in sorted(addr_card()[1]):
             if not name.startswith('REFER001:'):
                 continue
@@ -472,16 +525,17 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
                 # every street record of the rewritten file lands on a point of its own road
                 names = os.path.join(addr_dir, 'place_streets.json')
                 share = P.raw.get('addr', {}).get('joined')     # [addr] joined: the check's share for this source
-                run(tool('addr_resolve.py'), part, *(['--place-streets', names] if os.path.exists(names) else []),
-                    *(['--joined', str(share)] if share is not None else []), '--only', fn)
+                checks.append((4, tool('addr_resolve.py'), part, *(['--place-streets', names] if os.path.exists(names) else []),
+                               *(['--joined', str(share)] if share is not None else []), '--only', fn))
                 if country_addr:
-                    run(tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country))
+                    checks.append((1, tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country)))
             elif fn.startswith('INTER'):
                 # every crossing lands on a node both streets' shapes share
-                run(tool('inter_resolve.py'), part, '--only', fn)
+                checks.append((1, tool('inter_resolve.py'), part, '--only', fn))
             elif fn.startswith('POINT'):
                 # every place lands on a link of our roads, and the search frames hold every place
-                run(tool('point_resolve.py'), part, '--only', fn)
+                checks.append((1, tool('point_resolve.py'), part, '--only', fn))
+        run_many([c[1:] for c in checks], B.get('jobs') or os.cpu_count() or 1, [c[0] for c in checks])
         versions = set()
         for n in os.listdir(fac):
             st = card_verify.Stamps()
