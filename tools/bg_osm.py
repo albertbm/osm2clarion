@@ -46,7 +46,7 @@ the boundary, cut at it, and gets OSM's inside. A record that does not rebuild b
 is left as it is.
 
     bg_osm.py extract PBF OUT.pickle --relation ID[,ID] [--admin 4,6,8]
-    bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,borders,names] FILE_IN FILE_OUT ...
+    bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,borders,names] [--jobs N] FILE_IN FILE_OUT ...
 
 FILE is a map tile or LEV3456R.DAT. Meadows and grass are left out: the card draws none and
 in farmland they would paint whole parcels green. Needs osmium and shapely.
@@ -308,6 +308,7 @@ def classify_way(tags):
 
 def extract(argv):
     import osmium
+    import osmium.filter
     import osmium.geom
     from shapely import wkb
     from shapely.geometry import Point
@@ -384,7 +385,11 @@ def extract(argv):
             for kind in kinds:
                 keep(kind, g, tags)
 
-    H().apply_file(src, locations=True, idx='flex_mem')
+    # nothing the handler keeps is without one of these keys: an untagged node, a building or
+    # an unnamed street never reaches Python (9 in 10 objects of an extract)
+    keys = ({'name', 'railway', 'waterway', 'aeroway', 'boundary'}
+            | {key for key, _values, _kind in (*AREA_RULES, *ALSO, *POI_RULES)})
+    H().apply_file(src, locations=True, idx='flex_mem', filters=[osmium.filter.KeyFilter(*sorted(keys))])
     edge = boundary(rel, inside, src)
     near = edge.simplify(0.01).buffer(0.06)          # the outline in full detail takes very long to buffer
     for kind, ls in border_lines({k: [p for p in v if p.intersects(near)] for k, v in admin.items()}, edge, levels).items():
@@ -844,8 +849,12 @@ def build_whole(rec: Record, fix) -> bytes:
     return bytes(b)
 
 
-def redraw(areas, plain, level, lon0, lat0, w, h, st):
-    """A background record with the themes' classes redrawn, or None to leave it as it is."""
+def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=False):
+    """A background record with the themes' classes redrawn, or None to leave it as it is.
+    draw_only: return what the record's shapes come to at full detail, (layers, shapes in,
+    shapes out, overlays failed), or None where the record stays; it is the costly part, reads
+    nothing an earlier record left, and can be given back as `drawn` (apply_file works it out
+    for many records at once)."""
     import clarion_bg
     from shapely.geometry import box, Polygon, LineString
     from shapely.ops import unary_union
@@ -881,12 +890,9 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st):
     if any('raw' in rec['layers'][li] for li in by_layer if li in rec['layers']):
         st['kept_odd'] += 1
         return None
-    scale = 1.0
-    while True:
+    def draw(scale):
         layers = dict(rec['layers'])
         nin = nout = 0
-        names_added = icons_added = 0
-        placed, nplaced = None, 0
         for li, lspecs in by_layer.items():
             old = rec['layers'].get(li)
             groups = {POLY: [], LINE: []}
@@ -948,6 +954,20 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st):
                 if len(subs) > 1:
                     subs[0]['more'] = subs[1:]
                 layers[li] = subs[0]
+        return layers, nin, nout
+
+    if draw_only:
+        before = Failures.count
+        return (*draw(1.0), Failures.count - before)
+    scale = 1.0
+    while True:
+        names_added = icons_added = 0
+        placed, nplaced = None, 0
+        if drawn is not None and scale == 1.0:
+            layers, nin, nout, failed = drawn
+            Failures.count += failed
+        else:
+            layers, nin, nout = draw(scale)
         new_rec = rec.copy()
         new_rec['layers'] = layers
         if 'names' in areas.themes and fix is None and scale == 1.0:
@@ -1078,14 +1098,45 @@ def note_file(areas, d, fmt, lev=False):
         note_labels(areas, plain, level, *geo)
 
 
-def apply_file(areas, d, fmt, lev=False):
+_AHEAD = None     # (areas, parcels) of the file in hand, for the processes drawn_ahead forks
+
+
+def _draw(i):
+    assert _AHEAD is not None
+    areas, parcels = _AHEAD
+    level, (lon0, lat0, w, h), plain = parcels[i]
+    return redraw(areas, plain, level, lon0, lat0, w, h, new_stats(), draw_only=True)
+
+
+def drawn_ahead(areas, parcels, jobs):
+    """redraw's draw_only result of each record, in order. The shapes of a record depend on no
+    other record, so `jobs` processes work them out side by side; the names, which keep clear
+    of the ones placed before, stay with the caller, in order."""
+    if len(parcels) < 2:
+        return (None for _ in parcels)
+    import multiprocessing
+    global _AHEAD
+    _AHEAD = (areas, parcels)
+    pool = multiprocessing.get_context('fork').Pool(jobs)
+    def results():
+        global _AHEAD
+        try:
+            yield from pool.imap(_draw, range(len(parcels)), chunksize=16)
+        finally:
+            pool.terminate(); _AHEAD = None
+    return results()
+
+
+def apply_file(areas, d, fmt, lev=False, jobs=1):
     """(the file's bytes with its background records redrawn, the stats). A file none of whose
     records changes comes back as the same bytes."""
     parcels, write = read_file(d, lev, fmt)
+    # the records read once more for the processes that draw ahead: `parcels` writes back as it goes
+    ahead = [rec[:3] for rec in read_file(d, lev, fmt)[0]] if jobs > 1 else []
     st, changed = new_stats(), 0
-    for level, geo, plain, store in parcels:
+    for (level, geo, plain, store), drawn in zip(parcels, drawn_ahead(areas, ahead, jobs) if ahead else iter(lambda: None, 0)):
         st['records'] += 1
-        new = redraw(areas, plain, level, *geo, st)
+        new = redraw(areas, plain, level, *geo, st, drawn)
         if new is not None:
             store(new)
             changed += 1
@@ -1109,6 +1160,9 @@ def main(argv):
     argv = argv[1:]
     P = clarion_profile.take_arg(argv)
     themes = THEMES
+    jobs = 1
+    if '--jobs' in argv:
+        i = argv.index('--jobs'); jobs = int(argv[i + 1]); del argv[i:i + 2]
     if '--themes' in argv:
         i = argv.index('--themes'); themes = tuple(argv[i + 1].split(',')); del argv[i:i + 2]
     if set(themes) - set(THEMES):
@@ -1127,7 +1181,7 @@ def main(argv):
         Failures.count = 0
         with open(src, 'rb') as f:
             d = f.read()
-        b, st = apply_file(areas, d, P.fmt, is_lev(src))
+        b, st = apply_file(areas, d, P.fmt, is_lev(src), jobs)
         with open(dest + '.tmp', 'wb') as f:
             f.write(b)
         os.replace(dest + '.tmp', dest)

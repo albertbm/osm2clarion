@@ -87,6 +87,56 @@ def run(*args, env=None):
     subprocess.run(cmd, check=True, env=env)
 
 
+def run_many(cmds, jobs, gb=None):
+    """Run commands side by side, each one's output printed whole and in the order given; one
+    that fails stops the build once all have ended. At most `jobs` at once; with gb, the GB
+    each is expected to take, as many as fit the memory free at the start (always one)."""
+    import threading
+    def one(args):
+        cmd = [str(a) for a in args]
+        if cmd[0].endswith('.py'): cmd.insert(0, sys.executable)
+        shown = ['python3' if c == sys.executable else os.path.relpath(c, HERE) if c.startswith(HERE) else c for c in cmd]
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return '\n$ ' + ' '.join(shown) + '\n' + r.stdout, r.returncode, cmd
+    need = list(gb) if gb else [0] * len(cmds)
+    room = free_gb() if gb else None
+    done: dict[int, tuple[str, int, list[str]]] = {}
+    lock = threading.Condition()
+    busy = {}       # index -> GB
+    def work(i):
+        res = one(cmds[i])
+        with lock:
+            done[i] = res; del busy[i]; lock.notify_all()
+    threads = []
+    for i in sorted(range(len(cmds)), key=lambda i: -need[i]):      # the largest first, the small ones beside it
+        with lock:
+            while busy and (len(busy) >= max(1, jobs) or room is not None and sum(busy.values()) + need[i] > room):
+                lock.wait()
+            busy[i] = need[i]
+        t = threading.Thread(target=work, args=(i,)); t.start(); threads.append(t)
+    for t in threads: t.join()
+    for i in range(len(cmds)): print(done[i][0], end='', flush=True)
+    for i in range(len(cmds)):
+        if done[i][1]: raise subprocess.CalledProcessError(done[i][1], done[i][2])
+
+
+def free_gb():
+    """The memory free for new processes, in GB, or None where the system does not say."""
+    try:
+        with open('/proc/meminfo') as f:
+            return next(int(l.split()[1]) for l in f if l.startswith('MemAvailable:')) / 1e6
+    except (OSError, StopIteration):
+        return None
+
+
+def jobs_for(B, n, gb):
+    """How many of n processes of about `gb` GB each to run at once: [build] jobs, else what the
+    cores and the free memory allow."""
+    if B.get('jobs') is not None: return max(1, int(B['jobs']))
+    free = free_gb()
+    return max(1, min(n, os.cpu_count() or 1, int(free // gb) if free is not None else 1))
+
+
 def tool(name):
     return os.path.join(TOOLS, name)
 
@@ -311,10 +361,25 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             print('the card keeps its own background ([build] background is not set)')
             return
         areas_file = j('bg.pickle')
-        run(tool('bg_osm.py'), 'extract', need_osm(), areas_file,
-            '--relation', ','.join(map(str, A['relations'])),
-            *(['--admin', B['background_admin']] if B.get('background_admin') else []))
+        extract = ['extract', need_osm(), areas_file, '--relation', ','.join(map(str, A['relations'])),
+                   *(['--admin', B['background_admin']] if B.get('background_admin') else [])]
+        # the shapes read from the extract are the same until the extract, what is asked of it or
+        # the tool changes: a resumed or repeated build reads them once
+        st = os.stat(need_osm())
+        with open(tool('bg_osm.py'), 'rb') as f:
+            stamp = json.dumps([extract, st.st_size, st.st_mtime_ns, hashlib.sha1(f.read()).hexdigest()])
+        stamp_file = areas_file + '.stamp'
+        had = None
+        if os.path.exists(areas_file) and os.path.exists(stamp_file):
+            with open(stamp_file) as f: had = f.read()
+        if had == stamp:
+            print('the background shapes of this extract are in %s already' % areas_file)
+        else:
+            if os.path.exists(stamp_file): os.remove(stamp_file)
+            run(tool('bg_osm.py'), *extract)
+            with open(stamp_file, 'w') as f: f.write(stamp)
         run(tool('bg_osm.py'), 'apply', '--profile', prof, areas_file, '--themes', themes,
+            '--jobs', jobs_for(B, os.cpu_count() or 1, 4),      # each process holds the shapes: 3 GB for Poland
             *[f for src, dest, _step in pairs for f in (src, dest)])
 
     def addr():

@@ -136,6 +136,15 @@ class TestWholeFile(unittest.TestCase):
         import clarion_tile
         self.assertEqual(clarion_tile.write_tile(clarion_tile.read_tile(out)), out)
 
+    def test_drawing_ahead_in_two_processes_gives_the_same_file(self):
+        lon0, lat0, w, h = self.geo[4]
+        def areas(): return areas_of(self, [self.wood(4), self.wood(5)], inside=box(lon0 - 1, lat0 - 1, lon0 + 1, lat0 + 1))
+        one, st1 = bg_osm.apply_file(areas(), self.d, self.fmt)
+        two, st2 = bg_osm.apply_file(areas(), self.d, self.fmt, jobs=2)
+        self.assertEqual(st1['redrawn'], 2)
+        self.assertEqual(two, one)
+        self.assertEqual(st2, st1)
+
     def test_a_new_name_keeps_clear_of_the_label_the_next_parcel_has(self):
         from shapely.geometry import Point
         lon0, lat0, w, h = self.geo[5]
@@ -531,6 +540,47 @@ class TestBorders(unittest.TestCase):
         self.assertAlmostEqual(sum(l.length for l in got['adm4']), 2.0, delta=0.01)    # the line between the regions
         self.assertAlmostEqual(sum(l.length for l in got['adm6']), 1.0, delta=0.01)    # the one county line inside a region
         self.assertNotIn('adm8', got)
+
+
+class TestBuildStep(unittest.TestCase):
+    """The background step reads the extract once for the same extract, request and tool."""
+
+    def test_a_repeated_step_reads_the_extract_once(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        import build
+        import clarion_profile
+        P = clarion_profile.load('finland')
+        P.build['background'] = 'green'
+        with tempfile.TemporaryDirectory() as d:
+            osm = os.path.join(d, 'x.osm.pbf')
+            Path(osm).write_bytes(b'osm')
+            plan = dict(build.area_steps(P, P.path, '/b.img', os.path.join(d, 'o.img'), d, 'jyvaskyla', osm))
+            os.makedirs(os.path.join(d, 'MAPAL001'))
+            for c in P.areas['jyvaskyla']['cells']:
+                Path(d, c + '.sec4.DAT').write_bytes(b'tile')
+            Path(d, 'LEV3456R.roads.DAT').write_bytes(b'lev')
+            seen = []
+
+            def run(*args, **_kw):
+                seen.append(args[1])
+                if args[1] == 'extract':
+                    Path(args[3]).write_bytes(b'shapes')
+            with mock.patch.object(build, 'run', run):
+                plan['background']()
+                plan['background']()
+                self.assertEqual(seen, ['extract', 'apply', 'apply'])
+                # another request of the extract reads it again
+                P.build['background_admin'] = '4,6'
+                plan['background']()
+                self.assertEqual(seen[3:], ['extract', 'apply'])
+                # and so does another extract
+                Path(osm).write_bytes(b'osm of another day')
+                plan['background']()
+                self.assertEqual(seen[5:], ['extract', 'apply'])
+                # a shapes file with no stamp beside it (an interrupted extract) is not trusted
+                os.remove(os.path.join(d, 'bg.pickle.stamp'))
+                plan['background']()
+                self.assertEqual(seen[7:], ['extract', 'apply'])
 
 
 if __name__ == '__main__':
