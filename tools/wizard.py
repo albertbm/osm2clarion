@@ -433,6 +433,8 @@ def wizard(s, local_dir):
         code = 1 if any(r.level == doctor.FAIL for r in results) else 0
     s.say('\n%s' % ('Fix the failures above, then build with:' if code else 'To build the card, run:'))
     s.say('  ' + ' '.join(shlex.quote(c) for c in cmd))
+    if cws:
+        s.say('The build writes the CARWINGS URL to the card (its cws step).')
     if tool:
         s.say('The country build does not run the consent step. When it has finished, run:\n  %s'
               % gen_profile.consent_cmd(tool).replace('{img}', shlex.quote(out)))

@@ -40,7 +40,7 @@ import poi_point  # noqa: E402
 from addr_resolve import code_rc  # noqa: E402
 from build_inter import card_file  # noqa: E402
 
-SQUEEZE = math.cos(math.radians(62))
+
 
 
 @dataclass
@@ -76,12 +76,12 @@ class Ladders:
         from shapely import STRtree, points
         fields = [f for f in fields if code_rc(f['lat'], f['lon']) is not None]    # sub-parcel records have no row and column
         self.lvs = [f['levels'] for f in fields]
-        self.tree = STRtree(points([(lon * SQUEEZE, lat) for lat, lon in
-                                    (point_ll(f['lat'], f['lon'], f['xw'] & 0x7ff, f['y']) for f in fields)]))
-        self.point = points
+        at = [point_ll(f['lat'], f['lon'], f['xw'] & 0x7ff, f['y']) for f in fields]
+        self.plane = addr_links.Plane([lon for _, lon in at], [lat for lat, _ in at])
+        self.tree = STRtree(self.plane.points([lon for _, lon in at], [lat for lat, _ in at]))
 
     def __call__(self, lat, lon):
-        return self.lvs[int(self.tree.nearest(self.point(lon * SQUEEZE, lat)))]
+        return self.lvs[int(self.tree.nearest(self.plane.points(lon, lat)[0]))]
 
 
 def link_refs(tile_recs, la, lo, x, y, lat, around=False):

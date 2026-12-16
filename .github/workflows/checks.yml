@@ -1,0 +1,23 @@
+name: checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install
+        run: uv sync --locked
+      - name: Tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: uv run python -m unittest discover -s tests
+      # tests/ has a typing backlog, so pyright checks the tools only.
+      - name: pyright
+        run: uvx pyright@1.1.414 --pythonpath .venv/bin/python tools build.py

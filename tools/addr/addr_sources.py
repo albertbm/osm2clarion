@@ -15,7 +15,7 @@ import sys
 from collections.abc import Iterable, Iterator
 from itertools import islice
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import NotRequired, TypedDict, cast
 
 import numpy as np
 import shapely
@@ -108,13 +108,83 @@ def ryhti_addresses(path, box=None, municipalities=None) -> Iterator[AddrRow]:
                        sys.intern((r['town'] or '').strip()), street_swe=sys.intern((r['street_swe'] or '').strip()))
 
 
-def _osm_row(tags, lat, lon, box) -> AddrRow | None:
+class Row:
+    """An address row that reads like the dict _row makes, in a quarter of the memory:
+    a country's OSM addresses run to ten million rows."""
+    __slots__ = ('street', 'dative', 'svf', 'num', 'letter', 'post', 'lat', 'lon', 'town')
+
+    def __init__(self, **kw):
+        for k, v in kw.items():
+            setattr(self, k, v)
+
+    def __getitem__(self, k):
+        try:
+            return getattr(self, k)
+        except AttributeError:
+            raise KeyError(k) from None
+
+    def __setitem__(self, k, v):
+        setattr(self, k, v)
+
+    def get(self, k, default=None):
+        return getattr(self, k, default)
+
+    def __contains__(self, k):
+        return k in self.__slots__
+
+    def asdict(self):
+        return {k: getattr(self, k) for k in self.__slots__}
+
+    def __eq__(self, other):
+        return self is other or (isinstance(other, dict) and self.asdict() == other)
+
+    __hash__ = object.__hash__
+
+
+def _osm_row(tags, lat, lon, box, places=False) -> AddrRow | None:
+    """`places` takes addr:place for the street of an address that has none: a village with no
+    street names, where the house numbers run through the whole place."""
     street = (tags.get('addr:street') or '').strip()
+    city = (tags.get('addr:city') or '').strip()
+    if not street and places:
+        street = (tags.get('addr:place') or '').strip()
+        city = city or street
     hn = split_housenumber(tags.get('addr:housenumber'))
     if not street or hn is None or not _inside(lat, lon, box):
         return None
-    return _row(street, hn[0], hn[1], (tags.get('addr:postcode') or '').strip(), lat, lon,
-                '', (tags.get('addr:city') or '').strip())
+    # a Row reads and writes like the AddrRow it is made of
+    return cast(AddrRow, Row(**_row(sys.intern(street), sys.intern(hn[0]), sys.intern(hn[1]),
+                                    (tags.get('addr:postcode') or '').strip(), lat, lon, '', sys.intern(city))))
+
+
+PLACE_CELL = 0.005      # degrees: the grid osm_place_cells answers in, about 350 by 550 m
+
+
+def osm_place_cells(pbf, box):
+    """{(lon cell, lat cell): {addr:place}} of the numbered addresses with no addr:street: which
+    place names have a house in each PLACE_CELL cell. Nodes and ways only, a way at its first
+    node: near enough to say which roads run through the place."""
+    import osmium
+    import osmium.filter
+    import osmium.osm
+    from typing import Any
+    out = {}
+    fp = (osmium.FileProcessor(pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations()
+          .with_filter(osmium.filter.KeyFilter('addr:place')))
+    o: Any          # a node or a way, as the entity mask above asks for
+    for o in fp:
+        t = o.tags
+        name = (t.get('addr:place') or '').strip()
+        if not name or t.get('addr:street') or not t.get('addr:housenumber'):
+            continue
+        if o.is_node():
+            loc = o.location
+        else:
+            loc = next((n.location for n in o.nodes if n.location.valid()), None)
+        if loc is None or not loc.valid() or not _inside(loc.lat, loc.lon, box):
+            continue
+        out.setdefault((int(loc.lon / PLACE_CELL), int(loc.lat / PLACE_CELL)), set()).add(sys.intern(name))
+    return out
 
 
 class MunicipalityLookup:
@@ -136,10 +206,10 @@ class MunicipalityLookup:
         return [keys[i] for i in chosen]
 
 
-def osm_addresses(pbf, box, municipalities: MunicipalityLookup | None = None) -> Iterator[AddrRow]:
+def osm_addresses(pbf, box, municipalities: MunicipalityLookup | None = None, places=False) -> Iterator[AddrRow]:
     if municipalities is None:
         municipalities = osm_municipalities(pbf)
-    rows = _osm_points(pbf, box)
+    rows = _osm_points(pbf, box, places)
     while batch := list(islice(rows, 4096)):
         keys = municipalities.lookup((r['lat'] for r in batch), (r['lon'] for r in batch))
         for row, key in zip(batch, keys):
@@ -147,7 +217,7 @@ def osm_addresses(pbf, box, municipalities: MunicipalityLookup | None = None) ->
             yield row
 
 
-def _osm_points(pbf, box) -> Iterator[AddrRow]:
+def _osm_points(pbf, box, places=False) -> Iterator[AddrRow]:
     import osmium
     import osmium.filter
     import osmium.osm
@@ -171,7 +241,7 @@ def _osm_points(pbf, box) -> Iterator[AddrRow]:
                 # Keep the original AttributeError for changeset input.
                 getattr(o, 'is_node')()
             continue
-        row = _osm_row(o.tags, lat, lon, box)
+        row = _osm_row(o.tags, lat, lon, box, places)
         if row:
             yield row
 

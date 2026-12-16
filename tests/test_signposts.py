@@ -297,6 +297,18 @@ class TestGuidanceWords(unittest.TestCase):
         finally:
             fa_encode.LEVEL5_ROUTES = fa_encode.PIECES = None
 
+    def test_level5_takes_lettered_motorways_before_plain_numbers(self):
+        road = lambda i, ref, x, hw='primary': dict(id=i, hw=hw, ref=ref, nodes=[[x, 52.0], [x, 52.1]])
+        ways = [road(1, '7', 0), road(2, '8', 0.01), road(3, 'A4', 0.02, 'motorway'), road(4, 'S7', 0.03, 'motorway'),
+                road(5, '1234K', 0.04), road(6, 'B2', 0.05)]
+        try:
+            fa_encode.pick_level5(ways, share=0.3)
+            self.assertEqual(fa_encode.LEVEL5_ROUTES, {'A4', 'S7'})
+            fa_encode.pick_level5(ways, share=0.6)
+            self.assertEqual(fa_encode.LEVEL5_ROUTES, {'A4', 'S7', '7', '8'}, 'a lettered road that is no motorway stays last')
+        finally:
+            fa_encode.LEVEL5_ROUTES = fa_encode.PIECES = None
+
     def test_a_roundabout_is_held_at_two_points(self):
         ring = dict(id=1, hw='primary', nodes=[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]])
         self.assertEqual(fa_encode.bridging([ring], [dict(nodes=[[1, 0], [5, 0]]), dict(nodes=[[0, 1], [0, 5]])]), [ring])

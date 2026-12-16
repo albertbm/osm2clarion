@@ -9,6 +9,7 @@ from clarion_bg import tile_cell, mesh_to_lon, mesh_to_lat, parcel_geo
 PSIZE = {1: (1.875 / 60, 1.25 / 60), 2: (7.5 / 60, 5 / 60)}   # degrees per parcel
 DIRM = {1: 1, 2: 4}
 SIDES = {'top': 0x8000, 'right': 0xa000, 'bottom': 0xc000, 'left': 0xe000}
+FACING = {'top': 'bottom', 'bottom': 'top', 'left': 'right', 'right': 'left'}
 
 # keeps level-2 directories on the card's existing grid (only the remainder mod directory size matters)
 ORIGIN = (32, 904)
@@ -89,25 +90,41 @@ def parcel_of(lon, lat, level=1):
     col = int((lon - mesh_to_lon(x)) / PW); row = int((lat - mesh_to_lat(y)) / PH)
     return (y, x, min(row, 31), min(col, 31))
 
+def beside_corner(i, crossings, a, b, size, near):
+    """Crossing i of the segment a-b, moved one unit along its line where it sits on a parcel
+    corner. A corner key reads as a left or right edge node, so a crossing of the top or bottom
+    line there found no twin, and a road through the corner itself lost the parcel in between."""
+    t, axis, _ = crossings[i]
+    p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+    o = 1 - axis
+    line = round(p[o] / size[o]) * size[o]
+    if abs(p[o] - line) / size[o] * 2048 < near:
+        # the side of that line the road is on here: b's once this segment has crossed it
+        j = next((j for j, c in enumerate(crossings) if c[1] == o and abs(c[2] - line) < size[o] / 2), None)
+        if j is None: side = 1 if a[o] + b[o] >= 2 * line else -1
+        else: side = (1 if b[o] > a[o] else -1) * (1 if j < i else -1)
+        p[o] = line + side * size[o] / 2048
+    return tuple(p)
+
 def cut(pts, level=1):
     """Insert points where a polyline crosses a parcel edge; yield (parcel, [pts]) runs."""
     PW, PH = PSIZE[level]
+    # level 2 gets the level-1 cut points (pin_crossings) and reads them in units four times the size
+    near = ON_LINE * (PSIZE[2][0] / PW if level == 1 else 1)
     out = []; cur = None; run = []
     for a, b in zip(pts, pts[1:]):
-        seg = [a]
-        crossings = []
+        crossings = []      # (t, 0 for a line of longitude or 1 for one of latitude, the line)
         for k in range(1, 200):
             lon = math.floor(min(a[0], b[0]) / PW) * PW + k * PW
             if lon >= max(a[0], b[0]): break
-            crossings.append((lon - a[0]) / (b[0] - a[0]) if b[0] != a[0] else None)
+            if b[0] != a[0]: crossings.append(((lon - a[0]) / (b[0] - a[0]), 0, lon))
         for k in range(1, 200):
             lat = math.floor(min(a[1], b[1]) / PH) * PH + k * PH
             if lat >= max(a[1], b[1]): break
-            crossings.append((lat - a[1]) / (b[1] - a[1]) if b[1] != a[1] else None)
+            if b[1] != a[1]: crossings.append(((lat - a[1]) / (b[1] - a[1]), 1, lat))
         # a crossing at a point the line already has (pin_crossings) is not cut again
-        for t in sorted(c for c in crossings if c is not None and ON_POINT < c < 1 - ON_POINT):
-            seg.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
-        seg.append(b)
+        crossings = sorted(c for c in crossings if ON_POINT < c[0] < 1 - ON_POINT)
+        seg = [a, *(beside_corner(i, crossings, a, b, (PW, PH), near) for i in range(len(crossings))), b]
         for p, q in zip(seg, seg[1:]):
             mid = ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2); pc = parcel_of(*mid, level)
             if pc != cur:
@@ -118,6 +135,7 @@ def cut(pts, level=1):
     return out
 
 ON_POINT = 1e-9
+ON_LINE = 1e-3      # units from a parcel line within which a point has the line's key
 
 def pin_crossings(ways):
     """Give each way the points where it crosses a level-2 parcel line, as level 1 cuts them, and
@@ -224,7 +242,7 @@ def build_graphs(ways, cell, level=1, chain=True, force: collections.abc.Set = f
                 # only a cut point sits on a parcel line, and only on the line it was cut at. Anything
                 # else stays a unit inside, or it merges with the cut node into two real links (never
                 # on factory tiles), or beside a corner its twin is sought across the wrong line
-                key = tuple(k if min(abs(u), abs(u - 2048)) < 1e-3 else min(2046, max(1, k)) for k, u in zip(key, (ux, uy)))
+                key = tuple(k if min(abs(u), abs(u - 2048)) < ON_LINE else min(2046, max(1, k)) for k, u in zip(key, (ux, uy)))
                 q.append((key, p))
             raw[pc].append((q, wy))
     for pc, runs in raw.items():
@@ -262,7 +280,9 @@ def build_graphs(ways, cell, level=1, chain=True, force: collections.abc.Set = f
         for sd in SIDES:
             N = parcels.get(neighbour(pc, sd, level))
             mine = {k: {tuple(p) for p in v} for k, v in P['touch_pts'].items() if on_side(k, sd)}
-            theirs = {mirror(k, sd): {tuple(p) for p in v} for k, v in N['touch_pts'].items() if on_side(k, sd)} if N else {}
+            # the neighbour meets this line on its opposite side; its keys are read in this parcel's frame
+            theirs = {mirror(k, FACING[sd]): {tuple(p) for p in v}
+                      for k, v in N['touch_pts'].items() if on_side(k, FACING[sd])} if N else {}
             used = set(mine) | set(theirs)
             along = 1 if sd in ('left', 'right') else 0
             for key in sorted(used):
@@ -1684,7 +1704,7 @@ def main():
     report.append(f'junction mark: {len(INSIDE)} links between the carriageways of a divided road')
     if coarse:
         # from every way, before any cell is cut out, so all cells pick the same routes
-        km5, km4 = fa_encode.pick_level5(ways)
+        km5, km4 = fa_encode.pick_level5(ways, *([P.level5_share] if P.level5_share is not None else []))
         report.append(f'level 5: {len(fa_encode.LEVEL5_ROUTES)} routes, {km5:.0f} of {km4:.0f} level-4 km; '
                       f'{len(fa_encode.PIECES)} unnumbered pieces between numbered roads')
     l2 = set(l2) | {fa_encode.UNNUMBERED[h] for h in l2 if h in fa_encode.UNNUMBERED}
