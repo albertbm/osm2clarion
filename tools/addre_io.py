@@ -66,6 +66,14 @@ def unaddr(a):
 # are А, Б, В - so this strips diacritics within a script rather than transliterating
 # between them. Þ, Ð and ß occur in no factory name, so they have no convention here
 # and a caller that needs them passes `extra`.
+#
+# That is the QY8 rule, where the name keeps Đ. A QY7 name has no Đ: the factory spells
+# it DJ (clarion_format.NAME_FOLD) and its key follows the name. On the 2014 card, of 918
+# pairs of a key and a DJ name in Croatia, the 558 keys that reach the letter all spell
+# it DJ (TRG DOKTORA FRANJE TUDJMANA under DOKTORA FRANJE TUDJ). The QY7 writers get
+# this by cutting the key from the card's spelling of the name, never from the OSM name:
+# build_addr_country and settle fold `fmt.text(name)`, build_inter the names it reads
+# back from the tiles, build_point the stored `point_v5.facility_text(name)`.
 KEY_FOLD = {'Æ': 'A', 'æ': 'a', 'Ø': 'O', 'ø': 'o',
             'Đ': 'D', 'đ': 'd', 'Ł': 'L', 'ł': 'l'}
 
