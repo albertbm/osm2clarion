@@ -36,6 +36,7 @@ import json, os, struct, sys, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import addre_io, clarion_bg, clarion_format, fatread, shape_index
 
+PARSED = 20000      # parcel records kept parsed (a level-1 record of a town parses to about 100 kB)
 HOPS = {0x40: (1, 0), 0x50: (0, 1), 0x60: (-1, 0), 0x70: (0, -1)}
 
 
@@ -96,6 +97,23 @@ class Card:
         return None, {}
 
 
+def parcel_shapes(card, tile, code, rec):
+    """(unit, shapes) of one parcel record, parsed once while it stays among the PARSED last
+    asked for: a street's records ask for the same parcels again and again. Kept on the card,
+    {(tile, parcel code): ...} with the last asked for at the end."""
+    cache = getattr(card, 'parsed', None)
+    if cache is None: cache = card.parsed = {}
+    key = (tile, code)
+    got = cache.pop(key, None)
+    if got is None:
+        plain, bg = rec
+        _, unit, shapes = shape_index.shapes_of(plain, bg, card.codec[tile])
+        got = (unit, shapes)
+        if len(cache) >= PARSED: del cache[next(iter(cache))]
+    cache[key] = got
+    return got
+
+
 def resolve(card, rec, street, place_streets=frozenset()):
     """[(group, outcome dict)] and a list of failures for one name record. place_streets: the
     names a road without a label may carry."""
@@ -111,7 +129,7 @@ def resolve(card, rec, street, place_streets=frozenset()):
         code = clarion_bg.parcel_code(1, row, col)
         if code not in recs:
             bad.append('group %s: no 0x00fa record %04x %04x' % (g, *code)); continue
-        _, unit, shapes = shape_index.shapes_of(*recs[code], card.codec[tile])
+        unit, shapes = parcel_shapes(card, tile, code, recs[code])
         w = unit + v
         s = next((s for s in shapes if s['at'] <= w < s['at'] + s['length']), None)
         role = s['points'].get(w) if s else None
