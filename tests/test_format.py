@@ -105,8 +105,27 @@ class TestFormats(unittest.TestCase):
     def test_the_option_only_adds_letters_without_factory_spellings(self):
         for enabled in (False, True):
             with mock.patch.object(clarion_format, 'PLAIN_LETTERS', enabled):
-                self.assertEqual(QY7.text('ĐĦıŦẞŊĸĿ'), b'DHiTSSNkL' if enabled else b'???????L')
+                self.assertEqual(QY7.text('ĦıŦŊĸĿ'), b'HiTNkL' if enabled else b'?????L')
+                self.assertEqual(QY7.text('FRANJE TUĐMANA, đ, GROẞE STRAẞE'), b'FRANJE TUDJMANA, dj, GROSSE STRASSE')
                 self.assertEqual(QY7.text('ŁŒŐŰO\u030bU\u030b'), 'LOEÔÛÔÛ'.encode('latin-1'))
+
+    def test_a_qy7_key_follows_the_names_spelling(self):
+        import addre_io, inter_io, point_v5
+        sys.path.insert(0, str(ROOT / 'tools' / 'addr'))
+        import settle
+        name = 'TRG DOKTORA FRANJE TUĐMANA'
+        # QY8 keeps the letter in the name and folds it to D in the key
+        self.assertEqual(clarion_format.X08_03.text(name).decode('utf-8'), name)
+        self.assertEqual(addre_io.fold_key(name), 'TRG DOKTORA FRANJE TUDMANA')
+        # QY7 spells it DJ, and every writer cuts the key from that spelling
+        card = QY7.text(name).decode(QY7.codec)
+        self.assertEqual(card, 'TRG DOKTORA FRANJE TUDJMANA')
+        self.assertEqual(addre_io.fold_key(card).upper(), card)
+        self.assertEqual(inter_io.search_key(card), card)
+        self.assertEqual(point_v5.search_key(point_v5.text(point_v5.facility_text(name)).decode(QY7.codec)), card)
+        self.assertEqual(settle.folder(QY7)('Đakovo'), 'DJAKOVO')
+        self.assertEqual(settle.folder(clarion_format.X08_03)('Đakovo'), 'DAKOVO')
+        self.assertEqual(addre_io.fold_key(QY7.text('GROẞE STRAẞE').decode(QY7.codec)), 'GROSSE STRASSE')
 
     def test_the_option_is_the_profiles(self):
         try:

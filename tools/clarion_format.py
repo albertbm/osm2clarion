@@ -55,7 +55,11 @@ FORMAT_OFF = 0xa0
 # QY8 card's UTF-8 names for the same places: Ő -> Ô 6,310 times and Ű -> Û 748 (Hungary;
 # O 3, U 0), Ł -> L in 15,037 Polish names (dropped 97). No factory name has Œ on either
 # card; they spell the words with OE (COEUR 336, BOEUF 136, SOEUR 42 in France).
-NAME_FOLD = {'Œ': 'OE', 'œ': 'oe', 'Ő': 'Ô', 'ő': 'ô', 'Ű': 'Û', 'ű': 'û', 'Ł': 'L', 'ł': 'l'}
+# Read from the street names of the 2011 QY7 card (QSD-309-101) alone: Đ -> DJ in Croatia
+# (TUDJMAN 112, DJURE 76, RUDJER 71, DJAKOV 29 against TUDMAN 1, RUDER 1), and no name of
+# its 33 countries has ß: Germany spells 671,793 names with SS (STRASSE).
+NAME_FOLD = {'Œ': 'OE', 'œ': 'oe', 'Ő': 'Ô', 'ő': 'ô', 'Ű': 'Û', 'ű': 'û', 'Ł': 'L', 'ł': 'l',
+             'Đ': 'DJ', 'đ': 'dj', 'ẞ': 'SS'}
 
 
 # Extra letters without a factory spelling or a decomposable accent take the letters
@@ -74,8 +78,8 @@ def plain_letters(on):
         os.environ.pop(PLAIN_ENV, None)
 
 
-PLAIN = {'Đ': 'D', 'đ': 'd', 'Ħ': 'H', 'ħ': 'h', 'ı': 'i', 'Ŧ': 'T', 'ŧ': 't',
-         'ẞ': 'SS', 'Ŋ': 'N', 'ŋ': 'n', 'ĸ': 'k', 'Ŀ': 'L', 'ŀ': 'l'}
+PLAIN = {'Ħ': 'H', 'ħ': 'h', 'ı': 'i', 'Ŧ': 'T', 'ŧ': 't',
+         'Ŋ': 'N', 'ŋ': 'n', 'ĸ': 'k', 'Ŀ': 'L', 'ŀ': 'l'}
 
 
 class Format:
