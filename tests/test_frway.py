@@ -216,10 +216,15 @@ class TestBuildSteps(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             plan = dict(build.area_steps(P, P.path, '/b.img', os.path.join(d, 'o.img'), d, 'jyvaskyla', None))
             seen = []
-            with mock.patch.object(build, 'run', lambda *args, **kw: seen.append(args)):
+            def many(cmds, *_a, **_kw):      # the cells' runs, side by side; each reads its own ways file
+                for c in cmds:
+                    seen.append(c)
+                    open(c[-1], 'w').close()
+            with mock.patch.object(build, 'run', lambda *args, **kw: seen.append(args)), \
+                    mock.patch.object(build, 'run_many', many):
                 plan['roads']()
             cells = P.areas['jyvaskyla']['cells']
-            runs = [a for a in seen if a[0].endswith('rd_build.py')]
+            runs = [a for a in seen if a[0].endswith('rd_build.py') and '--split' not in a]
             self.assertEqual(len(runs), len(cells))
             return [os.path.basename(a[a.index('--shape-index') + 1]) if '--shape-index' in a else None for a in runs], cells
 

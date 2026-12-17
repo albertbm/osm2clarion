@@ -481,18 +481,46 @@ def slip_ways(ways):
     return frozenset(w['id'] for w in links if w['hw'] == 'motorway_link'
                      or w['dir'] != 0 and length[find(w['id'])] >= SLIP_METRES)
 
+CELL_MARGIN = 0.5     # degrees: four level-2 parcels east and west, six north and south
+
+def near_cell(ways, cell):
+    """The ways with a point in the cell or within CELL_MARGIN of it. The rules that look at a
+    way's neighbours (slips, junction marks, ramps, rings, joined ways) reach a few hundred
+    metres, and the graphs take the cell and one parcel around it."""
+    x0, y0, x1, y1 = clarion_profile.cell_box(cell)
+    x0 -= CELL_MARGIN; y0 -= CELL_MARGIN; x1 += CELL_MARGIN; y1 += CELL_MARGIN
+    return [w for w in ways if any(x0 <= p[0] <= x1 and y0 <= p[1] <= y1 for p in w['nodes'])]
+
+def whole_set(rpath, skip, coarse, P, report):
+    """The road set, with what only the whole of it can say: which links end a carriageway
+    and, for the coarse levels, which routes level 5 takes."""
+    if not rpath:
+        raise SystemExit('no road set: set source.roads in the profile or pass roads.json')
+    ways = [w for w in json.load(open(rpath)) if w['hw'] not in skip]
+    derive_dir(ways)
+    ends = carriageway_links(ways)
+    if ends: report.append(f'motorway links that are the end of a carriageway: {len(ends)}')
+    for w in ways: w['hw'] = fa_encode.road_kind(w['hw'], w.get('ref'))
+    if coarse:
+        # from every way, before any cell is cut out, so all cells pick the same routes
+        km5, km4 = fa_encode.pick_level5(ways, *([P.level5_share] if P.level5_share is not None else []))
+        report.append(f'level 5: {len(fa_encode.LEVEL5_ROUTES)} routes, {km5:.0f} of {km4:.0f} level-4 km; '
+                      f'{len(fa_encode.PIECES)} unnumbered pieces between numbered roads')
+    return ways
+
 def carriageway_links(ways):
     """Give a motorway_link that is the road itself its road's class and number, and return the
     ids. Where a divided motorway narrows to one two-way road, OSM ends one carriageway at a
     short link onto the other: the link touches that motorway only, which reads as a loop back
     onto it (ramp_kinds), a level-1 road, and level 2 and the levels above then end with the
     carriageway. Such a link has, at one end, nothing but the end of one motorway way."""
+    links = [w for w in ways if w['hw'] == 'motorway_link' and w['nodes'][0] != w['nodes'][-1]]
+    on = {tuple(p) for w in links for p in w['nodes']}
     at = collections.defaultdict(list)
     for w in ways:
-        for p in {tuple(p) for p in w['nodes']}: at[p].append(w)
+        for p in {tuple(p) for p in w['nodes']} & on: at[p].append(w)
     found = set()
-    for w in ways:
-        if w['hw'] != 'motorway_link' or w['nodes'][0] == w['nodes'][-1]: continue
+    for w in links:
         ends = [[v for v in at[tuple(p)] if v is not w] for p in (w['nodes'][0], w['nodes'][-1])]
         if any(v['hw'] != 'motorway' for vs in ends for v in vs): continue
         if any(v['hw'] != 'motorway' for p in w['nodes'][1:-1] for v in at[tuple(p)] if v is not w): continue
@@ -1711,25 +1739,34 @@ def main():
     signs_path = None
     if '--signposts' in argv:
         i = argv.index('--signposts'); signs_path = argv[i + 1]; del argv[i:i + 2]
+    if '--split' in argv:
+        # the part that reads every way of the road set, once for all the cells of a build:
+        # rd_build.py --split DIR CELL,CELL roads.json writes DIR/<cell>.ways.json for each
+        i = argv.index('--split'); out, cells = argv[i + 1], argv[i + 2].split(','); del argv[i:i + 3]
+        ways = whole_set(argv[0] if argv else P.roads, skip, coarse, P, report)
+        for c in cells:
+            near = near_cell(ways, c)
+            with open(os.path.join(out, c + '.ways.json'), 'w') as f:
+                json.dump(dict(ways=near, of=len(ways), report=report, level5=fa_encode.level5_state()), f)
+            print(f'{c}: {len(near)} of {len(ways)} ways')
+        for r in report: print('  ' + r)
+        return
     src, dest, cell = argv[:3]
     rpath = argv[3] if len(argv) > 3 else P.roads
-    if not rpath:
-        raise SystemExit('no road set: set source.roads in the profile or pass roads.json')
-    ways = [w for w in json.load(open(rpath)) if w['hw'] not in skip]
-    derive_dir(ways)
-    ends = carriageway_links(ways)
-    if ends: report.append(f'motorway links that are the end of a carriageway: {len(ends)}')
-    for w in ways: w['hw'] = fa_encode.road_kind(w['hw'], w.get('ref'))
+    if rpath and rpath.endswith('.ways.json'):
+        blob = json.load(open(rpath))
+        ways, n = blob['ways'], blob['of']; report += blob['report']
+        fa_encode.level5_state(blob['level5'])
+    else:
+        ways = whole_set(rpath, skip, coarse, P, report)
+        # what follows is decided by what is near: a way far from the cell has no say in it
+        n = len(ways); ways = near_cell(ways, cell)
+    report.append(f'{len(ways)} of {n} ways are in the cell or within {CELL_MARGIN} degrees of it')
     global SLIP_WAYS
     SLIP_WAYS = slip_ways(ways)   # before simplify, on the lengths OSM has
     global INSIDE
     INSIDE = inside_links(ways)
     report.append(f'junction mark: {len(INSIDE)} links between the carriageways of a divided road')
-    if coarse:
-        # from every way, before any cell is cut out, so all cells pick the same routes
-        km5, km4 = fa_encode.pick_level5(ways, *([P.level5_share] if P.level5_share is not None else []))
-        report.append(f'level 5: {len(fa_encode.LEVEL5_ROUTES)} routes, {km5:.0f} of {km4:.0f} level-4 km; '
-                      f'{len(fa_encode.PIECES)} unnumbered pieces between numbered roads')
     l2 = set(l2) | {fa_encode.UNNUMBERED[h] for h in l2 if h in fa_encode.UNNUMBERED}
     kinds = ramp_kinds(ways, SLIP_WAYS)     # after pick_level5: a slip's class says whether level 4 has it
     fa_encode.RING_LEVELS.clear()
