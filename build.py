@@ -555,9 +555,12 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         # the coarse parcels of other countries are factory's and have no level-2 tile here to be held to
         lev_cells = j('LEV3456R.cells.DAT')
         run(tool('road_strip.py'), '--profile', prof, '--only-cells', ','.join(cells), lev_out, lev_cells)
-        run(tool('card_check.py'), '--tiles', *ours, '--lev', lev_cells, '--roads', roads)
-        run(tool('card_check.py'), '--card', part, '--base', base, '--cells', ','.join(cells))
-        run(tool('drive_check.py'), '--tiles', *ours, '--lev', lev_cells)
+        # the checks read the finished files and nothing of each other: side by side, and one that
+        # fails does not hide what the others find
+        checks = []      # (the GB it takes on a country of Poland's size, the command)
+        checks.append((13, tool('card_check.py'), '--tiles', *ours, '--lev', lev_cells, '--roads', roads))
+        checks.append((3, tool('card_check.py'), '--card', part, '--base', base, '--cells', ','.join(cells)))
+        checks.append((9, tool('drive_check.py'), '--tiles', *ours, '--lev', lev_cells))
         for name in sorted(addr_card()[1]):
             if not name.startswith('REFER001:'):
                 continue
@@ -566,16 +569,17 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
                 # every street record of the rewritten file lands on a point of its own road
                 names = os.path.join(addr_dir, 'place_streets.json')
                 share = P.raw.get('addr', {}).get('joined')     # [addr] joined: the check's share for this source
-                run(tool('addr_resolve.py'), part, *(['--place-streets', names] if os.path.exists(names) else []),
-                    *(['--joined', str(share)] if share is not None else []), '--only', fn)
+                checks.append((4, tool('addr_resolve.py'), part, *(['--place-streets', names] if os.path.exists(names) else []),
+                               *(['--joined', str(share)] if share is not None else []), '--only', fn))
                 if country_addr:
-                    run(tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country))
+                    checks.append((1, tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country)))
             elif fn.startswith('INTER'):
                 # every crossing lands on a node both streets' shapes share
-                run(tool('inter_resolve.py'), part, '--only', fn)
+                checks.append((1, tool('inter_resolve.py'), part, '--only', fn))
             elif fn.startswith('POINT'):
                 # every place lands on a link of our roads, and the search frames hold every place
-                run(tool('point_resolve.py'), part, '--only', fn)
+                checks.append((1, tool('point_resolve.py'), part, '--only', fn))
+        run_many([c[1:] for c in checks], jobs_for(B, len(checks)), [c[0] for c in checks])
         versions = set()
         for n in os.listdir(fac):
             st = card_verify.Stamps()
