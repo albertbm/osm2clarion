@@ -105,7 +105,8 @@ class TestFormats(unittest.TestCase):
     def test_the_option_only_adds_letters_without_factory_spellings(self):
         for enabled in (False, True):
             with mock.patch.object(clarion_format, 'PLAIN_LETTERS', enabled):
-                self.assertEqual(QY7.text('ĐĦıŦẞŊĸĿ'), b'DHiTSSNkL' if enabled else b'???????L')
+                self.assertEqual(QY7.text('ĦıŦŊĸĿ'), b'HiTNkL' if enabled else b'?????L')
+                self.assertEqual(QY7.text('FRANJE TUĐMANA, đ, GROẞE STRAẞE'), b'FRANJE TUDJMANA, dj, GROSSE STRASSE')
                 self.assertEqual(QY7.text('ŁŒŐŰO\u030bU\u030b'), 'LOEÔÛÔÛ'.encode('latin-1'))
 
     def test_the_option_is_the_profiles(self):

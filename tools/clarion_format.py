@@ -74,8 +74,8 @@ def plain_letters(on):
         os.environ.pop(PLAIN_ENV, None)
 
 
-PLAIN = {'Đ': 'D', 'đ': 'd', 'Ħ': 'H', 'ħ': 'h', 'ı': 'i', 'Ŧ': 'T', 'ŧ': 't',
-         'ẞ': 'SS', 'Ŋ': 'N', 'ŋ': 'n', 'ĸ': 'k', 'Ŀ': 'L', 'ŀ': 'l'}
+PLAIN = {'Ħ': 'H', 'ħ': 'h', 'ı': 'i', 'Ŧ': 'T', 'ŧ': 't',
+         'Ŋ': 'N', 'ŋ': 'n', 'ĸ': 'k', 'Ŀ': 'L', 'ŀ': 'l'}
 
 
 class Format:
