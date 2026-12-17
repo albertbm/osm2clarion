@@ -87,6 +87,65 @@ def run(*args, env=None):
     subprocess.run(cmd, check=True, env=env)
 
 
+def run_many(cmds, jobs, gb=None):
+    """Run commands side by side, each one's output printed whole and in the order given; one
+    that fails stops the build once all have ended. At most `jobs` at once; with gb, the GB
+    each is expected to take, as many as fit the memory free at the start (always one)."""
+    import threading
+    def one(args):
+        cmd = [str(a) for a in args]
+        if cmd[0].endswith('.py'): cmd.insert(0, sys.executable)
+        shown = ['python3' if c == sys.executable else os.path.relpath(c, HERE) if c.startswith(HERE) else c for c in cmd]
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return '\n$ ' + ' '.join(shown) + '\n' + r.stdout, r.returncode, cmd
+    need = list(gb) if gb else [0] * len(cmds)
+    room = free_gb() if gb else None
+    done: dict[int, tuple[str, int, list[str]]] = {}
+    lock = threading.Condition()
+    busy = {}       # index -> GB
+    def work(i):
+        try:
+            res = one(cmds[i])
+        except Exception as e:       # a program that cannot be started: a failure like any other, not a hang
+            res = ('\n$ ' + ' '.join(str(a) for a in cmds[i]) + '\n%s: %s\n' % (type(e).__name__, e), 127,
+                   [str(a) for a in cmds[i]])
+        finally:
+            with lock:
+                del busy[i]; lock.notify_all()
+        with lock:
+            done[i] = res
+    threads = []
+    for i in sorted(range(len(cmds)), key=lambda i: -need[i]):      # the largest first, the small ones beside it
+        with lock:
+            while busy and (len(busy) >= max(1, jobs) or room is not None and sum(busy.values()) + need[i] > room):
+                lock.wait()
+            busy[i] = need[i]
+        t = threading.Thread(target=work, args=(i,)); t.start(); threads.append(t)
+    for t in threads: t.join()
+    for i in range(len(cmds)): print(done[i][0], end='', flush=True)
+    for i in range(len(cmds)):
+        if done[i][1]: raise subprocess.CalledProcessError(done[i][1], done[i][2])
+
+
+def free_gb():
+    """The memory free for new processes, in GB, or None where the system does not say."""
+    try:
+        with open('/proc/meminfo') as f:
+            return next(int(l.split()[1]) for l in f if l.startswith('MemAvailable:')) / 1e6
+    except (OSError, StopIteration):
+        return None
+
+
+def jobs_for(B, n, gb=None):
+    """How many of n processes of about `gb` GB each to run at once: [build] jobs, else what the
+    cores and the free memory allow. Without gb the caller weighs the memory itself (run_many's
+    gb). Where the system does not say its free memory (macOS), one."""
+    if B.get('jobs') is not None: return max(1, int(B['jobs']))
+    free = free_gb()
+    if free is None: return 1
+    return max(1, min(n, os.cpu_count() or 1, *([int(free // gb)] if gb else [])))
+
+
 def tool(name):
     return os.path.join(TOOLS, name)
 
@@ -272,11 +331,16 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         args = ['--keep-names'] * bool(B.get('keep_names')) + ['--upper-names'] * bool(B.get('upper_names'))
         if B.get('turn_restrictions'): args += ['--turn-restrictions', turns]
         if B.get('coarse_graph'): args += ['--coarse-words']   # the coarse step fills them
-        for cell in cells:     # one roads.json for all cells, so the edge nodes of neighbours meet
-            run(tool('rd_build.py'), '--profile', prof, *args,
-                *(['--shape-index', shapes[cell]] if has_addr or B.get('frway') else []),     # the frway step reads them too
-                *(['--signposts', signs[cell]] if B.get('signposts') else []),
-                tile_src[cell], tile_roads[cell], cell, roads)
+        # one roads.json for all cells, so the edge nodes of neighbours meet. What needs every
+        # way of it is worked out once; each cell then reads its own ways, the cells side by side
+        run(tool('rd_build.py'), '--profile', prof, *args, '--split', work, ','.join(cells), roads)
+        near = {c: j(c + '.ways.json') for c in cells}
+        run_many([(tool('rd_build.py'), '--profile', prof, *args,
+                   *(['--shape-index', shapes[cell]] if has_addr or B.get('frway') else []),     # the frway step reads them too
+                   *(['--signposts', signs[cell]] if B.get('signposts') else []),
+                   tile_src[cell], tile_roads[cell], cell, near[cell]) for cell in cells],
+                 jobs_for(B, len(cells), 6))     # a dense cell (eastern Poland, 760,000 ways) peaks at 5.9 GB
+        for c in cells: os.remove(near[c])
 
     def coarse():
         # With the graph on, this also writes hierarchy flags into the roads tile.
@@ -311,10 +375,25 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             print('the card keeps its own background ([build] background is not set)')
             return
         areas_file = j('bg.pickle')
-        run(tool('bg_osm.py'), 'extract', need_osm(), areas_file,
-            '--relation', ','.join(map(str, A['relations'])),
-            *(['--admin', B['background_admin']] if B.get('background_admin') else []))
+        extract = ['extract', need_osm(), areas_file, '--relation', ','.join(map(str, A['relations'])),
+                   *(['--admin', B['background_admin']] if B.get('background_admin') else [])]
+        # the shapes read from the extract are the same until the extract, what is asked of it or
+        # the tool changes: a resumed or repeated build reads them once
+        st = os.stat(need_osm())
+        with open(tool('bg_osm.py'), 'rb') as f:
+            stamp = json.dumps([extract, st.st_size, st.st_mtime_ns, hashlib.sha1(f.read()).hexdigest()])
+        stamp_file = areas_file + '.stamp'
+        had = None
+        if os.path.exists(areas_file) and os.path.exists(stamp_file):
+            with open(stamp_file) as f: had = f.read()
+        if had == stamp:
+            print('the background shapes of this extract are in %s already' % areas_file)
+        else:
+            if os.path.exists(stamp_file): os.remove(stamp_file)
+            run(tool('bg_osm.py'), *extract)
+            with open(stamp_file, 'w') as f: f.write(stamp)
         run(tool('bg_osm.py'), 'apply', '--profile', prof, areas_file, '--themes', themes,
+            '--jobs', jobs_for(B, os.cpu_count() or 1, 4),      # each process holds the shapes: 3 GB for Poland
             *[f for src, dest, _step in pairs for f in (src, dest)])
 
     def addr():
@@ -476,9 +555,12 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         # the coarse parcels of other countries are factory's and have no level-2 tile here to be held to
         lev_cells = j('LEV3456R.cells.DAT')
         run(tool('road_strip.py'), '--profile', prof, '--only-cells', ','.join(cells), lev_out, lev_cells)
-        run(tool('card_check.py'), '--tiles', *ours, '--lev', lev_cells, '--roads', roads)
-        run(tool('card_check.py'), '--card', part, '--base', base, '--cells', ','.join(cells))
-        run(tool('drive_check.py'), '--tiles', *ours, '--lev', lev_cells)
+        # the checks read the finished files and nothing of each other: side by side, and one that
+        # fails does not hide what the others find
+        checks = []      # (the GB it takes on a country of Poland's size, the command)
+        checks.append((13, tool('card_check.py'), '--tiles', *ours, '--lev', lev_cells, '--roads', roads))
+        checks.append((3, tool('card_check.py'), '--card', part, '--base', base, '--cells', ','.join(cells)))
+        checks.append((9, tool('drive_check.py'), '--tiles', *ours, '--lev', lev_cells))
         for name in sorted(addr_card()[1]):
             if not name.startswith('REFER001:'):
                 continue
@@ -487,16 +569,17 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
                 # every street record of the rewritten file lands on a point of its own road
                 names = os.path.join(addr_dir, 'place_streets.json')
                 share = P.raw.get('addr', {}).get('joined')     # [addr] joined: the check's share for this source
-                run(tool('addr_resolve.py'), part, *(['--place-streets', names] if os.path.exists(names) else []),
-                    *(['--joined', str(share)] if share is not None else []), '--only', fn)
+                checks.append((4, tool('addr_resolve.py'), part, *(['--place-streets', names] if os.path.exists(names) else []),
+                               *(['--joined', str(share)] if share is not None else []), '--only', fn))
                 if country_addr:
-                    run(tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country))
+                    checks.append((1, tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country)))
             elif fn.startswith('INTER'):
                 # every crossing lands on a node both streets' shapes share
-                run(tool('inter_resolve.py'), part, '--only', fn)
+                checks.append((1, tool('inter_resolve.py'), part, '--only', fn))
             elif fn.startswith('POINT'):
                 # every place lands on a link of our roads, and the search frames hold every place
-                run(tool('point_resolve.py'), part, '--only', fn)
+                checks.append((1, tool('point_resolve.py'), part, '--only', fn))
+        run_many([c[1:] for c in checks], jobs_for(B, len(checks)), [c[0] for c in checks])
         versions = set()
         for n in os.listdir(fac):
             st = card_verify.Stamps()

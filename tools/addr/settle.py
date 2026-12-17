@@ -90,8 +90,12 @@ def area_tree(ic, iso, codec):
 
 def folder(fmt):
     """The comparison form of a name: the card's spelling folded as a search key."""
+    seen = {}       # a country's addresses repeat a few hundred thousand names millions of times
     def fold(s):
-        return addre_io.fold_key(fmt.text((s or '').strip().upper()).decode(fmt.codec)).upper()
+        got = seen.get(s)
+        if got is None:
+            got = seen[s] = addre_io.fold_key(fmt.text((s or '').strip().upper()).decode(fmt.codec)).upper()
+        return got
     return fold
 
 
