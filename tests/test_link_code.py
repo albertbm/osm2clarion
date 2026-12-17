@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The link code of a one-way slip road: shape word 3's top nibble, 3 on both formats."""
-import os, sys, unittest
+import collections, os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools'))
 import clarion_format, clarion_profile, fa_encode, rd_build, rd_encode
 
@@ -180,6 +180,19 @@ class LinkCode(unittest.TestCase):
             self.assertFalse(rd_build.inside_piece(B, (25.0003, 60.001), loop), 'another way that meets both ends')
         finally:
             rd_build.INSIDE = frozenset()
+
+    def test_a_level_2_link_over_another_way_of_its_road_is_named_by_that_way(self):
+        # a ferry drawn as two ways over each other: level 2 keeps way 1, level 1 way 2
+        def l(a, b, way): return (a, b, 60.0, way, None, 'primary', '9', None, [], 0, 0, None, False)
+        A, B, C = (10.0, 60.0), (10.001, 60.0), (10.002, 60.0)
+        P1 = dict(nodes={'a': dict(geo=A), 'b': dict(geo=B), 'c': dict(geo=C)}, links=[l('a', 'b', 2), l('b', 'c', 2)])
+        P2 = dict(nodes={'a': dict(geo=A), 'c': dict(geo=C)}, links=[l('a', 'c', 1)])
+        pc = (0, 0, 0, 0)
+        out, against, stats = {pc: [None, None]}, {pc: [False, False]}, collections.Counter()
+        rd_build.bridge_dropped({pc: P2}, {pc: P1}, {'primary'}, out, against, stats)
+        lid = rd_build.link_ids(P2['links'], 2)[0]
+        self.assertEqual(out[pc], [lid, lid])
+        self.assertEqual(stats['through a dropped way'], 2)
 
     def test_a_level_2_piece_cut_at_a_point_the_simplify_dropped_keeps_the_mark(self):
         # level 2 thins the way to its two ends and cuts it at a point of the full way
