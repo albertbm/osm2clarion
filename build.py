@@ -331,11 +331,16 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         args = ['--keep-names'] * bool(B.get('keep_names')) + ['--upper-names'] * bool(B.get('upper_names'))
         if B.get('turn_restrictions'): args += ['--turn-restrictions', turns]
         if B.get('coarse_graph'): args += ['--coarse-words']   # the coarse step fills them
-        for cell in cells:     # one roads.json for all cells, so the edge nodes of neighbours meet
-            run(tool('rd_build.py'), '--profile', prof, *args,
-                *(['--shape-index', shapes[cell]] if has_addr or B.get('frway') else []),     # the frway step reads them too
-                *(['--signposts', signs[cell]] if B.get('signposts') else []),
-                tile_src[cell], tile_roads[cell], cell, roads)
+        # one roads.json for all cells, so the edge nodes of neighbours meet. What needs every
+        # way of it is worked out once; each cell then reads its own ways, the cells side by side
+        run(tool('rd_build.py'), '--profile', prof, *args, '--split', work, ','.join(cells), roads)
+        near = {c: j(c + '.ways.json') for c in cells}
+        run_many([(tool('rd_build.py'), '--profile', prof, *args,
+                   *(['--shape-index', shapes[cell]] if has_addr or B.get('frway') else []),     # the frway step reads them too
+                   *(['--signposts', signs[cell]] if B.get('signposts') else []),
+                   tile_src[cell], tile_roads[cell], cell, near[cell]) for cell in cells],
+                 jobs_for(B, len(cells), 6))     # a dense cell (eastern Poland, 760,000 ways) peaks at 5.9 GB
+        for c in cells: os.remove(near[c])
 
     def coarse():
         # With the graph on, this also writes hierarchy flags into the roads tile.
