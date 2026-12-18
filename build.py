@@ -74,7 +74,7 @@ import cws_sys
 import clarion_profile
 
 GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'consent', 'cws', 'check']
-AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'addr', 'inter', 'point', 'ev', 'frway', 'master',
+AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'cameras', 'addr', 'inter', 'point', 'ev', 'frway', 'master',
               'card', 'cws', 'check']
 
 
@@ -396,6 +396,36 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             '--jobs', jobs_for(B, os.cpu_count() or 1, 4),      # each process holds the shapes: 3 GB for Poland
             *[f for src, dest, _step in pairs for f in (src, dest)])
 
+    def cameras():
+        """Speed and red-light cameras from OSM onto the area's tiles, where the profile sets
+        [build] cameras: the EU 2011 card carries its own in the same layer-25 points and records,
+        and has none in Poland. Runs on what the background step wrote."""
+        cam_dir = j('cameras')
+        if os.path.isdir(cam_dir):
+            shutil.rmtree(cam_dir)
+        if not B.get('cameras'):
+            print('the profile sets no [build] cameras; the area gets no safety cameras')
+            return
+        os.makedirs(cam_dir)
+        listed = os.path.join(cam_dir, 'cameras.json')
+        box = ['--bbox', ','.join(map(str, A['bbox']))] if A.get('bbox') else []
+        run(tool('extract_cameras.py'), need_osm(), listed, *box)
+        import camera_write
+        with open(roads) as f:
+            cams, filled = camera_write.load_cameras(listed, json.load(f), P.raw.get('roads', {}).get('speed_unit', 'km/h'))
+        print('cameras: %d, %d with a speed from their road, %d of those the class default' % (
+            len(cams), len(filled), sum(1 for h in filled.values() if h['source'] == 'class default')))
+        tiles_in = os.path.join(cam_dir, 'in')
+        os.makedirs(tiles_in)
+        for c in cells:
+            os.replace(os.path.join(outmap, c + '.DAT'), os.path.join(tiles_in, c + '.DAT'))
+        report, missing = camera_write.write_cameras_area(cams, tiles_in, outmap, P.fmt)
+        for c in cells:      # a tile without a camera goes back as it was
+            if not os.path.exists(os.path.join(outmap, c + '.DAT')):
+                os.replace(os.path.join(tiles_in, c + '.DAT'), os.path.join(outmap, c + '.DAT'))
+        shutil.rmtree(tiles_in)
+        print('cameras placed: %d, outside the area tiles: %d' % (len(cams) - len(missing), len(missing)))
+
     def addr():
         if os.path.isdir(addr_dir):
             shutil.rmtree(addr_dir)
@@ -596,7 +626,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         print('checked; card renamed to', out)
 
     return [('factory', factory), ('osm', osm_step), ('strip', strip), ('roads', roads_step),
-            ('coarse', coarse), ('sec4', sec4), ('background', background), ('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway),
+            ('coarse', coarse), ('sec4', sec4), ('background', background), ('cameras', cameras), ('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway),
             ('master', master), ('card', card_step), ('cws', cws_step), ('check', check)]
 
 
