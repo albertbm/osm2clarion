@@ -56,18 +56,26 @@ def main(argv):
     nodes: dict[int, tuple[float, float, dict[str, str]]] = {}       # id -> (lon, lat, tags)
     relations = []   # (id, tags, [(ref, role)])
 
-    class H(osmium.SimpleHandler):
-        def node(self, n):
-            lon, lat = n.location.lon, n.location.lat
-            if in_boxes(lon, lat, boxes):
-                nodes[n.id] = (lon, lat, {t.k: t.v for t in n.tags})
-
+    # two passes, so only the nodes a camera needs are kept: a whole country's nodes do
+    # not fit in memory (Poland ran out of 16 GB)
+    class R(osmium.SimpleHandler):
         def relation(self, r):
             if 'enforcement' not in r.tags:
                 return
             relations.append((r.id, dict(r.tags), [(m.ref, m.role) for m in r.members if m.type == 'n']))
 
-    H().apply_file(src, locations=True)
+    R().apply_file(src)
+    wanted = {ref for _, _, members in relations for ref, _ in members}
+
+    class N(osmium.SimpleHandler):
+        def node(self, n):
+            if n.id not in wanted and n.tags.get('highway') != 'speed_camera':
+                return
+            lon, lat = n.location.lon, n.location.lat
+            if in_boxes(lon, lat, boxes):
+                nodes[n.id] = (lon, lat, {t.k: t.v for t in n.tags})
+
+    N().apply_file(src)
 
     used_devices = set()
     cams = []

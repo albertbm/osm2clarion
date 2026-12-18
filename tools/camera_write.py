@@ -136,16 +136,21 @@ def load_cameras(path, roads, unit='km/h'):
     how its speed was found}) for those filled in."""
     with open(path) as f:
         listed = json.load(f)
-    filled, boxes = {}, None
+    filled, cells = {}, None
     for c in listed:
         if c['speed_limit_kmh'] is not None:
             continue
-        if boxes is None:
-            boxes = [(min(p[0] for p in w['nodes']), min(p[1] for p in w['nodes']),
-                      max(p[0] for p in w['nodes']), max(p[1] for p in w['nodes'])) for w in roads]
+        if cells is None:
+            # ways by 0.02 x 0.01 degree cell of their box grown by one cell, so a whole
+            # country's roads are not scanned once per camera
+            cells = {}
+            for w in roads:
+                xs, ys = [p[0] for p in w['nodes']], [p[1] for p in w['nodes']]
+                for i in range(int(min(xs) // 0.02) - 1, int(max(xs) // 0.02) + 2):
+                    for j in range(int(min(ys) // 0.01) - 1, int(max(ys) // 0.01) + 2):
+                        cells.setdefault((i, j), []).append(w)
         # only ways whose box comes within about 1 km; all of them when none does
-        near = [w for w, (x0, y0, x1, y1) in zip(roads, boxes)
-                if x0 - 0.02 <= c['lon'] <= x1 + 0.02 and y0 - 0.01 <= c['lat'] <= y1 + 0.01] or roads
+        near = cells.get((int(c['lon'] // 0.02), int(c['lat'] // 0.01))) or roads
         w, d = nearest_road(near, c['lon'], c['lat'])
         if w is None or d is None:
             raise SystemExit('camera %s has no speed and the build has no roads' % c['id'])
