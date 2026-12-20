@@ -596,10 +596,6 @@ class TestBuildStep(unittest.TestCase):
                 self.assertEqual(seen[7:], ['extract', 'apply'])
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class TestLevel5Record(unittest.TestCase):
     """A level-5 record carries its roads (w7/w8) ahead of the background layers (w9/w10)."""
 
@@ -630,3 +626,7 @@ class TestLevel5Record(unittest.TestCase):
         got = [(lv, geo[0]) for lv, geo, _, _ in bg_osm.lev_parcels(lev, clarion_format.get('x08-02'))]
         self.assertEqual([g[0] for g in got], [5, 5])
         self.assertEqual(got[1][1] - got[0][1], 8.0)
+
+
+if __name__ == '__main__':
+    unittest.main()

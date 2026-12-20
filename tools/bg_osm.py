@@ -109,18 +109,23 @@ ADMIN_KINDS = ('adm4', 'adm6', 'adm8')
 RUNWAY_M = 45                                       # a runway's width where OSM gives none
 LINE_LEVELS = {'stream': (1, 2)}
 # A river is drawn on level 4 or 5 only when the whole of it (whole_lengths: its pieces of one
-# name joined end to end) is at least this long: the 2011 card's level 5 has the Vistula, the
-# Oder and their large tributaries, not every brook a level-3 parcel shows.
-RIVER_KM = {4: 40, 5: 120}
+# name joined end to end) is at least this long. Measured on the 2011 card inside Poland: its
+# levels 4 and 5 draw about 8,800 km of the OSM rivers (lines and river areas of layer 8 class
+# 0x10 within 1.5 km; 8,809 km on level 4, 8,718 on level 5), and the OSM rivers of 80 km or
+# more come to 8,743 km (60 km: 11,352; 100 km: 7,124).
+RIVER_KM = {4: 80, 5: 80}
 PREFIX = {1: 0xc100, 2: 0x5000, 3: 0xa000, 4: 0x8000, 5: 0x8000}   # a shape type's high byte, read off the 2011 card
 PARCEL = {1: (1 / 32, 1 / 48), 2: (1 / 8, 1 / 12), 3: (1 / 2, 1 / 3), 4: (2, 4 / 3), 5: (8, 16 / 3)}   # degrees of lon, lat
 UNITS = 2048
 # Smallest patch drawn, in square parcel units. The 2011 card's 5th percentile is 400-560
 # (level 1), 70-200 (level 2), about 300 (levels 3, 4) for wood and built-up land, and a
 # quarter of that for lakes; OSM is cut into far more pieces, so the floors sit above it.
+# Level 5: built-up land 5th percentile 792 (22 shapes), so 1000 sits above it as 400 does
+# over level 4's 300.
 MIN_AREA = {1: 1500, 2: 600, 3: 500, 4: 400, 5: 1000}
 # A coarse level drops a piece smaller than its floor over this before the pieces are joined:
-# a level-5 unit is 16 times a level-4 one, and a town's blocks are each far below its floor.
+# a town's blocks are each far below its floor. A level-5 parcel unit is 4 level-4 units each
+# way, so 800 = 50 * 16 drops pieces of the same ground size as levels 3 and 4 do.
 SPECK = {3: 50, 4: 50, 5: 800}
 AREA_FACTOR = {'runway': 0.05, 'built': 0.7, 'lake': 0.25, 'riverarea': 0.25, 'canalarea': 0.25, 'airport': 0.5, 'cemetery': 0.5,
                'golf': 0.5, 'retail': 0.5, 'sports': 0.5, 'industrial': 0.7, 'university': 0.5, 'hospital': 0.5}
@@ -196,7 +201,7 @@ ROAD_LABEL = 0x00ff
 LAKE_LABEL = 0x88
 # A waterway's name is written at a level only when the whole waterway (its ways of one name
 # joined end to end) is this long, in km: a mill stream is not named at 5 miles to the inch.
-WATER_KM = {1: 0, 2: 15, 3: 100, 4: 200, 5: 400}
+WATER_KM = {1: 0, 2: 15, 3: 100}
 
 AREA_RULES = [
     ('landuse', {'forest'}, 'forest'), ('natural', {'wood'}, 'forest'), ('natural', {'heath'}, 'heath'),
