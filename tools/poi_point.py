@@ -270,6 +270,40 @@ def adm_frame(at, p, fold, adm_lang):
     return frames.adm(at, p.area, p.nlevel, names, keys)
 
 
+def add_frames(out, names, keys, recs, fold, adm_lang):
+    """The search frames (ADM, category, sub-category) after the base structure `out`, with their
+    slot pointers. Their addresses are absolute, so they are built where they land."""
+    at = frames.up(len(out))
+    q = point_io.Point(out)
+    frame, h, dfo = adm_frame(at, q, fold, adm_lang)
+    out = bytearray(out) + b'\0' * (at - len(out)) + frame
+    struct.pack_into('>IH', out, 0x800 + 6 * 280, addre_io.addr(h), 1)
+    struct.pack_into('>IH', out, 0x800 + 6 * 287, addre_io.addr(dfo), 1)
+    # the category frames: every facility category and (category, sub-category) pair present,
+    # trie keys in key order, records in the factory's within-key order
+    cs_of = {i: (f['category'], f['subcategory']) for i, f in
+             ((i, point_io.parse_name_record(nr)) for i, nr in enumerate(names))}
+
+    def by(pred):
+        return point_io.select_records(keys, recs, names, lambda r: pred(cs_of[struct.unpack_from('>I', r, 28)[0]]), fold)
+    cats = [(code,) + by(lambda cs: cs[0] == code)
+            for code in sorted({c for c, s in cs_of.values() if c != point_io.SETTLEMENT})]
+    subs = [pair + by(lambda cs: cs == pair)
+            for pair in sorted({cs for cs in cs_of.values() if cs[0] != point_io.SETTLEMENT and cs[1] != 0xffff})]
+    if cats:
+        at = frames.up(len(out))
+        blob, s15, s278 = point_io.category_frames(at, q.area, cats, names, fold)
+        out += b'\0' * (at - len(out)) + blob
+        struct.pack_into('>IH', out, 0x800 + 6 * 15, *s15)
+        struct.pack_into('>IH', out, 0x800 + 6 * 278, *s278)
+    if subs:
+        at = frames.up(len(out))
+        blob, s279 = point_io.subcategory_frames(at, q.area, subs, q.kw)
+        out += b'\0' * (at - len(out)) + blob
+        struct.pack_into('>IH', out, 0x800 + 6 * 279, *s279)
+    return bytes(out), cats
+
+
 def merge(d, pois, fold=None, adm_lang=20, ref_base=0x8000, lang=point_io.LANG_LOCAL,
           road_tiles=None, settlements_yfirst=False, problems=None,
           allow_placeholder_refs=False, municipalities=None, allow_missing_ladder=False):
@@ -377,35 +411,7 @@ def merge(d, pois, fold=None, adm_lang=20, ref_base=0x8000, lang=point_io.LANG_L
         assert (nr[10], nr[11]) == (6, 0), (nr[10], nr[11])
     assert frames.point_d(names) == frames.point_d(p.names), 'a facility record raised the +0x3c hint'
     out, _nb, _tb = point_io.assemble(p.prefix, p.df, keys, recs, names, list(p.tels), p.cr, p.kw, p.area, p.nlevel)
-    at = frames.up(len(out))
-    q = point_io.Point(out)
-    frame, h, dfo = adm_frame(at, q, fold, adm_lang)
-    out = bytearray(out) + b'\0' * (at - len(out)) + frame
-    struct.pack_into('>IH', out, 0x800 + 6 * 280, addre_io.addr(h), 1)
-    struct.pack_into('>IH', out, 0x800 + 6 * 287, addre_io.addr(dfo), 1)
-    # the category frames: every facility category and (category, sub-category) pair present,
-    # trie keys in key order, records in the factory's within-key order
-    cs_of = {i: (f['category'], f['subcategory']) for i, f in
-             ((i, point_io.parse_name_record(nr)) for i, nr in enumerate(names))}
-
-    def by(pred):
-        return point_io.select_records(keys, recs, names, lambda r: pred(cs_of[struct.unpack_from('>I', r, 28)[0]]), fold)
-    cats = [(code,) + by(lambda cs: cs[0] == code)
-            for code in sorted({c for c, s in cs_of.values() if c != point_io.SETTLEMENT})]
-    subs = [pair + by(lambda cs: cs == pair)
-            for pair in sorted({cs for cs in cs_of.values() if cs[0] != point_io.SETTLEMENT and cs[1] != 0xffff})]
-    if cats:
-        at = frames.up(len(out))
-        blob, s15, s278 = point_io.category_frames(at, p.area, cats, names, fold)
-        out += b'\0' * (at - len(out)) + blob
-        struct.pack_into('>IH', out, 0x800 + 6 * 15, *s15)
-        struct.pack_into('>IH', out, 0x800 + 6 * 278, *s278)
-    if subs:
-        at = frames.up(len(out))
-        blob, s279 = point_io.subcategory_frames(at, p.area, subs, p.kw)
-        out += b'\0' * (at - len(out)) + blob
-        struct.pack_into('>IH', out, 0x800 + 6 * 279, *s279)
-    return bytes(out), cats
+    return add_frames(out, names, keys, recs, fold, adm_lang)
 
 
 def main(argv):
