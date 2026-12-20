@@ -11,11 +11,16 @@ petrol stations and shops never are, whatever their code. So a chain outside tho
 can show only under a code of one of them, which the profile chooses.
 
     map_icons.py extract poland.osm.pbf icons.json [--chains chains.json] [--bbox LON0,LAT0,LON1,LAT1]
+        [--relations ID,ID --boundary-out boundary.wkb] [--plain restaurant,hotel,hospital,rest_area,fuel]
+    map_icons.py write icons.json TILEDIR OUTDIR [--format x08-02] [--boundary boundary.wkb]
         [--plain restaurant,hotel,hospital,rest_area,fuel]
-    map_icons.py write icons.json TILEDIR OUTDIR [--format x08-02] [--boundary bg.pickle]
 
---boundary (bg_osm.py extract's pickle) drops the card's own icons inside the area first:
-the 2011 restaurants, petrol stations and hotels would stay next to OSM's.
+--relations keeps only the objects inside those boundary relations and --boundary-out
+saves that boundary; with --boundary the write drops the card's own icons inside it first,
+those of the kinds drawn from OSM (KIND_CODES): the 2011 restaurants and hotels would stay
+next to OSM's. One boundary serves both, so across the border the card's icons stay and
+OSM's are not added. An icon of another kind (a petrol station or a dealer emblem in the
+fuel range, unless 'fuel' is drawn) stays where it is.
 
 chains.json (or the profile's [icons] chains) is a list of {"brand": ..., "code": ...}: an
 object whose brand= (or, without one, name=) is that brand or starts with it plus a space
@@ -32,7 +37,14 @@ import clarion_tile
 
 RESTAURANT, HOTEL, HOSPITAL, REST_AREA, FUEL = 0x384, 0xdac, 0x7d0, 0xcc8, 0x190   # the kinds' generic codes
 KEYS = ('amenity', 'tourism', 'healthcare', 'highway', 'shop', 'brand', 'operator')
-PER_RECORD = 250        # icons one parcel record takes at most (chains and big kinds first)
+# Icons one parcel record takes at most, by level (chains and big kinds first): the most one
+# record of the 2011 EU card (QSD-309-101) holds, 1,553 on level 1 (Barcelona) and 4,054 on
+# level 2 (Paris and Barcelona), counted over its 47 tiles.
+PER_RECORD = {1: 1553, 2: 4054}
+# The codes of each kind, as the unit's Landmark Icons setting groups them (EU 2011 Navi.exe):
+# what the card's own icons of a kind carry, brand logos included.
+KIND_CODES = {'fuel': [(400, 499)], 'restaurant': [(900, 1099), (2324, 2324)], 'hotel': [(3500, 3699), (2204, 2204)],
+              'hospital': [(2000, 2099)], 'rest_area': [(3272, 3272)]}
 
 
 def fold(s):
@@ -93,16 +105,34 @@ def classify(tags, chains=(), plain=PLAIN):
     return None
 
 
-def extract(src, dest, chains=(), bbox=None, plain=PLAIN):
+def kind_of(code):
+    """The Landmark Icons kind an icon code belongs to, or None."""
+    code &= 0x1fff
+    return next((k for k, spans in KIND_CODES.items() if any(a <= code <= b for a, b in spans)), None)
+
+
+def replaced_kinds(plain=PLAIN):
+    """The kinds whose card icons make way: those drawn from OSM. Hotels always are (a hotel
+    of a chain the card has a logo for is drawn whatever `plain` says)."""
+    return set(plain) | {'hotel'}
+
+
+def extract(src, dest, chains=(), bbox=None, plain=PLAIN, region=None):
+    """region: a shapely geometry outside which nothing is taken."""
     import osmium
     import osmium.filter
     import osmium.geom
+    import shapely
     from shapely import wkb
     fab = osmium.geom.WKBFactory()
     out = []
+    if region is not None:
+        shapely.prepare(region)
 
     def take(oid, tags, lon, lat):
         if bbox and not (bbox[0] <= lon <= bbox[2] and bbox[1] <= lat <= bbox[3]):
+            return
+        if region is not None and not shapely.intersects_xy(region, lon, lat):
             return
         got = classify(tags, chains, plain)
         if got:
@@ -155,7 +185,7 @@ def place(rec, icons, lon0, lat0, w, h, level):
     mine = [p for p in icons if lon0 <= p['lon'] < lon0 + w and lat0 <= p['lat'] < lat0 + h
             and (level == 1 or p['rank'] < 2)]
     mine.sort(key=lambda p: p['rank'])
-    mine = mine[:PER_RECORD]
+    mine = mine[:PER_RECORD[level]]
     for p in mine:
         x = max(0, min(2047, round((p['lon'] - lon0) / w * 2048)))
         y = max(0, min(2047, round((p['lat'] - lat0) / h * 2048)))
@@ -163,10 +193,13 @@ def place(rec, icons, lon0, lat0, w, h, level):
     return len(mine)
 
 
-def strip_icons(rec, inside, lon0, lat0, w, h):
-    """Drop the card's own facility icons (0x00ff points with a side entry) where inside(lon,
-    lat) holds, and close the gaps in the point side section; other indexed points (cameras)
+def strip_icons(rec, inside, lon0, lat0, w, h, kinds=None):
+    """Drop the card's own facility icons (0x00ff points with a side entry) of the given
+    kinds (KIND_CODES; None: replaced_kinds()) where inside(lon, lat) holds, and close the
+    gaps in the point side section; icons of other kinds and other indexed points (cameras)
     keep their entries. Returns how many went."""
+    import struct
+    kinds = replaced_kinds() if kinds is None else kinds
     g = rec['layers'].get(25)
     if g is None or 'shapes' not in g or g.get('more'):
         return 0
@@ -176,6 +209,8 @@ def strip_icons(rec, inside, lon0, lat0, w, h):
 
     def gone(sh):
         if sh['type'] != cb.ICON or 'idx' not in sh:
+            return False
+        if kind_of(struct.unpack_from('>H', sec, 2 * sh['idx'] + 8)[0]) not in kinds:
             return False
         x, y = sh['pts'][0]
         return inside(lon0 + x / 2048 * w, lat0 + (y & 0x7fff) / 2048 * h)
@@ -196,10 +231,10 @@ def strip_icons(rec, inside, lon0, lat0, w, h):
     return len(drop)
 
 
-def write_icons_area(icons, tiledir, outdir, fmt, levels=(1, 2), boundary=None):
+def write_icons_area(icons, tiledir, outdir, fmt, levels=(1, 2), boundary=None, kinds=None):
     """Icons onto every B*.DAT of tiledir, written to outdir (touched tiles only). boundary:
-    a shapely geometry inside which the card's own icons (2011 restaurants, petrol stations,
-    hotels) are dropped first. Returns {tile: icons placed}."""
+    a shapely geometry inside which the card's own icons of `kinds` (strip_icons) are
+    dropped first. Returns {tile: icons placed}."""
     import bg_osm
     inside = touched = None
     if boundary is not None:
@@ -223,7 +258,7 @@ def write_icons_area(icons, tiledir, outdir, fmt, levels=(1, 2), boundary=None):
             if not touches and not any(lon0 <= p['lon'] < lon0 + w and lat0 <= p['lat'] < lat0 + h for p in icons):
                 continue
             rec = cb.parse_record(plain)
-            gone = strip_icons(rec, inside, lon0, lat0, w, h) if touches else 0
+            gone = strip_icons(rec, inside, lon0, lat0, w, h, kinds) if touches else 0
             k = place(rec, icons, lon0, lat0, w, h, level)
             if k or gone:
                 store(cb.build_record(rec))
@@ -238,11 +273,10 @@ def write_icons_area(icons, tiledir, outdir, fmt, levels=(1, 2), boundary=None):
 
 
 def load_boundary(path):
-    """The area boundary from bg_osm.py extract's pickle."""
-    import pickle
+    """The area boundary extract --boundary-out saved."""
     from shapely import wkb
     with open(path, 'rb') as f:
-        return wkb.loads(pickle.load(f)['inside'])
+        return wkb.loads(f.read())
 
 
 def main(argv):
@@ -261,12 +295,22 @@ def main(argv):
     boundary = opt('--boundary')
     plain = opt('--plain')
     plain = tuple(k for k in plain.split(',') if k) if plain is not None else PLAIN
+    relations = opt('--relations')
+    boundary_out = opt('--boundary-out')
     if argv[:1] == ['extract'] and len(argv) == 3:
-        extract(argv[1], argv[2], chains, bbox, plain)
+        region = None
+        if relations:
+            import osm_roads
+            region = osm_roads.region(argv[1], {int(v) for v in relations.split(',')})
+            if boundary_out:
+                from shapely import wkb
+                with open(boundary_out, 'wb') as f:
+                    f.write(wkb.dumps(region))
+        extract(argv[1], argv[2], chains, bbox, plain, region)
     elif argv[:1] == ['write'] and len(argv) == 4:
         import clarion_format
         report = write_icons_area(json.load(open(argv[1])), argv[2], argv[3], clarion_format.get(fmt_name),
-                                  boundary=load_boundary(boundary) if boundary else None)
+                                  boundary=load_boundary(boundary) if boundary else None, kinds=replaced_kinds(plain))
         print('icons placed: %s' % ', '.join('%s %d' % kv for kv in sorted(report.items())))
     else:
         raise SystemExit(__doc__)
