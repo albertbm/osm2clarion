@@ -74,7 +74,7 @@ import cws_sys
 import clarion_profile
 
 GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'consent', 'cws', 'check']
-AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'cameras', 'addr', 'inter', 'point', 'ev', 'frway', 'master',
+AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'cameras', 'icons', 'addr', 'inter', 'point', 'ev', 'frway', 'master',
               'card', 'cws', 'check']
 
 
@@ -264,6 +264,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     # the background step's tiles, which the cameras step reads and never changes
     bg_dir = j('bg')
     tile_bg = {c: os.path.join(bg_dir, c + '.DAT') for c in cells}
+    # and the cameras step's, which the icons step reads to make the finished tiles
+    cam_tiles = j('cam')
+    tile_cam = {c: os.path.join(cam_tiles, c + '.DAT') for c in cells}
     mmain = j('MMAIN001.DAT')
     shapes = {c: j(c + '.shapes.json') for c in cells}
     signs = {c: j(c + '.signs.json') for c in cells}
@@ -401,20 +404,21 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             *[f for src, dest, _step in pairs for f in (src, dest)])
 
     def cameras():
-        """The area's finished tiles: the background step's, with speed and red-light cameras
+        """The area's tiles after the background step, with speed and red-light cameras
         from OSM where the profile sets [build] cameras (the EU 2011 card carries its own in the
         same layer-25 points and records, and has none in Poland). Every tile is written from
         the background step's file each time, so a run again, or one with cameras turned off,
-        carries nothing of an earlier run."""
+        carries nothing of an earlier run. The icons step makes the finished tiles of these."""
         for c in cells:
             if not os.path.exists(tile_bg[c]):
                 raise SystemExit('no %s; run from the background step' % tile_bg[c])
+        os.makedirs(cam_tiles, exist_ok=True)
         cam_dir = j('cameras')
         if os.path.isdir(cam_dir):
             shutil.rmtree(cam_dir)
         if not B.get('cameras'):
             for c in cells:
-                shutil.copyfile(tile_bg[c], os.path.join(outmap, c + '.DAT'))
+                shutil.copyfile(tile_bg[c], tile_cam[c])
             print('the profile sets no [build] cameras; the area gets no safety cameras')
             return
         os.makedirs(cam_dir)
@@ -432,9 +436,50 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         report, missing = camera_write.write_cameras_area(cams, bg_dir, made, P.fmt)
         for c in cells:      # a tile without a camera is the background step's as it is
             got = os.path.join(made, c + '.DAT')
-            shutil.copyfile(got if os.path.exists(got) else tile_bg[c], os.path.join(outmap, c + '.DAT'))
+            shutil.copyfile(got if os.path.exists(got) else tile_bg[c], tile_cam[c])
         shutil.rmtree(made)
         print('cameras placed: %d, outside the area tiles: %d' % (len(cams) - len(missing), len(missing)))
+    def icons():
+        """The area's finished tiles: the cameras step's, with facility icons (restaurants,
+        hotels, hospitals, rest areas) from OSM where the profile sets [build] map_icons;
+        [icons] chains gives chain outlets their own icon code (the BICON001.DAT on the card
+        needs a PNG under each code). The card's own icons of those kinds inside the area's
+        boundary go first. Every tile is written from the cameras step's file each time, so a
+        run again, or one with the option turned off, carries nothing of an earlier run."""
+        for c in cells:
+            if not os.path.exists(tile_cam[c]):
+                raise SystemExit('no %s; run from the cameras step' % tile_cam[c])
+        icon_dir = j('icons')
+        if os.path.isdir(icon_dir):
+            shutil.rmtree(icon_dir)
+        if not B.get('map_icons'):
+            for c in cells:
+                shutil.copyfile(tile_cam[c], os.path.join(outmap, c + '.DAT'))
+            print('the profile sets no [build] map_icons; the area gets no facility icons')
+            return
+        os.makedirs(icon_dir)
+        listed = os.path.join(icon_dir, 'icons.json')
+        boundary = os.path.join(icon_dir, 'boundary.wkb')
+        chains = os.path.join(icon_dir, 'chains.json')
+        with open(chains, 'w') as f:
+            json.dump(P.raw.get('icons', {}).get('chains', []), f)
+        box = ['--bbox', ','.join(map(str, A['bbox']))] if A.get('bbox') else []
+        # one boundary for both: the icons taken from OSM and the card's own that make way for them
+        run(tool('map_icons.py'), 'extract', need_osm(), listed, '--chains', chains, *box,
+            '--relations', ','.join(map(str, A['relations'])), '--boundary-out', boundary,
+            *(['--plain', ','.join(P.raw['icons']['plain'])] if 'plain' in P.raw.get('icons', {}) else []))
+        import map_icons
+        with open(listed) as f:
+            icons_list = json.load(f)
+        made = os.path.join(icon_dir, 'out')
+        kinds = map_icons.replaced_kinds(tuple(P.raw['icons']['plain'])) if 'plain' in P.raw.get('icons', {}) else None
+        report = map_icons.write_icons_area(icons_list, cam_tiles, made, P.fmt, boundary=map_icons.load_boundary(boundary), kinds=kinds)
+        for c in cells:      # a tile without an icon is the cameras step's as it is
+            got = os.path.join(made, c + '.DAT')
+            shutil.copyfile(got if os.path.exists(got) else tile_cam[c], os.path.join(outmap, c + '.DAT'))
+        shutil.rmtree(made)
+        print('icons placed: %s' % ', '.join('%s %d' % kv for kv in sorted(report.items())))
+
 
     def addr():
         if os.path.isdir(addr_dir):
@@ -636,7 +681,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         print('checked; card renamed to', out)
 
     return [('factory', factory), ('osm', osm_step), ('strip', strip), ('roads', roads_step),
-            ('coarse', coarse), ('sec4', sec4), ('background', background), ('cameras', cameras), ('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway),
+            ('coarse', coarse), ('sec4', sec4), ('background', background), ('cameras', cameras), ('icons', icons), ('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway),
             ('master', master), ('card', card_step), ('cws', cws_step), ('check', check)]
 
 

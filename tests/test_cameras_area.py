@@ -86,7 +86,7 @@ PROFILE = ('name = "demo"\ncountry = 246\nformat = "x08-02"\n[build]\nmode = "ar
 
 
 class TestStep(unittest.TestCase):
-    """The area build's cameras step: the finished tiles, from the background step's every time."""
+    """The area build's cameras step: its tiles, from the background step's every time."""
 
     def setUp(self):
         d = tempfile.TemporaryDirectory()
@@ -123,7 +123,7 @@ class TestStep(unittest.TestCase):
         with mock.patch.object(build, 'run', run), mock.patch('builtins.print'), \
                 mock.patch.object(camera_write, 'load_cameras', lambda path, roads, unit='km/h': (json.load(open(path)), {})):
             plan['cameras']()
-        out = self.d / 'w' / 'MAPAL001'
+        out = self.d / 'w' / 'cam'        # of which the icons step makes the finished tiles
         return {n: (out / n).read_bytes() for n in ('B4CR03A.DAT', 'B4CR03B.DAT')}
 
     def cameras_in(self, data):
