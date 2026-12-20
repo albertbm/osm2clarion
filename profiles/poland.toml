@@ -68,6 +68,26 @@ place_streets = true    # addr:place is the street of an address with no addr:st
 # whole-Poland file joins 68.8% (2026-12).
 joined = 0.65
 box = [49.0, 54.9, 14.1, 24.2]   # lat_min, lat_max, lon_min, lon_max
+# The whole area tree from OSM (tools/addr/tree_osm.py, icode_rebuild.py): voivodeships, counties
+# and gminas from the teryt:terc codes of the boundaries, settlements from the place nodes inside
+# each gmina, so Destination > Address has today's units and names, hamlets included (the 2011
+# card: 2,479 gminas as they were then, and BRESLAU for gmina Wroclaw in the local frame).
+[addr.tree]
+code = "teryt:terc"
+prefix = [2, 4, 7]
+places = ["city", "town", "village", "hamlet"]
+merge_km = 3.0
+twin = { suffix = " (GMINA)", code_end = "2" }   # a rural gmina named like the town beside it
+# The card's other language frames (5 German, 4 French, 2 English, 7 Italian, 10 Dutch, 6 Spanish,
+# 8 Portuguese): a city's own name there from OSM name:xx (BRESLAU, VARSOVIE), for the city, its
+# gmina and its city county; every other row keeps the Polish name, as the 2011 card does.
+languages = { 5 = "de", 4 = "fr", 2 = "en", 7 = "it", 10 = "nl", 6 = "es", 8 = "pt" }
+translate = ["city"]
+tiers = [
+    { level = 4, strip = ["^WOJEWODZTWO "], format = "WOJ. {name}" },
+    { level = 6 },
+    { level = 7, strip = ["^(GMINA|MIASTO) "] },
+]
 
 [targets]
 default = "v2011"
