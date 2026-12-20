@@ -1831,12 +1831,16 @@ def seam_only(x, y, part=None):
     return True
 
 
-def lev_outside_cells(card, base, squares):
-    """Slots of LEV3456R.DAT outside the cells that differ between two read files: [(section, level, row, slot)]."""
+def lev_outside_cells(card, base, squares, redrawn: 'set[int] | frozenset[int]' = frozenset()):
+    """Slots of LEV3456R.DAT outside the cells that differ between two read files: [(section, level, row, slot)].
+    The levels in `redrawn` are left out: with [build] background_level6 the background step draws
+    level 6, one record for the whole card, from OSM (bg_osm.apply_l6), so it differs on every such card."""
     import road_strip
     diff = []
     for sa, sb in zip(card['sections'], base['sections']):
         for la, lb in zip(sa['levels'], sb['levels']):
+            if la['level'] in redrawn:
+                continue
             if len(la['dirs']) != len(lb['dirs']):
                 diff.append((sa['id'], la['level'], 'dirs', len(la['dirs'])))
                 continue
@@ -1852,8 +1856,9 @@ def lev_outside_cells(card, base, squares):
     return diff
 
 
-def check_area_untouched(card_img, base_img, cells):
-    """In area mode only the cells' tiles, and the coarse parcels over them, may differ from the base card."""
+def check_area_untouched(card_img, base_img, cells, redrawn: 'set[int] | frozenset[int]' = frozenset()):
+    """In area mode only the cells' tiles, and the coarse parcels over them, may differ from the
+    base card, and the LEV3456R levels in `redrawn` (level 6 with [build] background_level6)."""
     import fatread
     import road_strip
 
@@ -1878,7 +1883,9 @@ def check_area_untouched(card_img, base_img, cells):
             notes.append('%s: differs from the base card' % path)
     notes += ['%s: not on the base card' % p for p in sorted(set(a) - set(b))]
     la, lb = lev_file.read(lev_a), lev_file.read(lev_b)
-    bad = lev_outside_cells(la, lb, road_strip.cell_squares(cells))
+    bad = lev_outside_cells(la, lb, road_strip.cell_squares(cells), redrawn)
+    for lv in sorted(redrawn):
+        st['LEV3456R level %d redrawn from OSM' % lv] = 1
     st['LEV3456R slots outside the cells that differ'] = len(bad)
     st['LEV3456R bytes'], st['base LEV3456R bytes'] = len(lev_a), len(lev_b)
     notes += ['LEV3456R section %d level %d row %s slot %s differs from the base card' % d for d in bad[:10]]
@@ -2067,6 +2074,7 @@ def main(argv):
     ap.add_argument('--json', action='store_true')
     ap.add_argument('--base', help='the card an area-mode build started from: run the rules against it, and no others')
     ap.add_argument('--cells', default='', help='road cells the card must carry, comma-separated')
+    ap.add_argument('--redrawn', default='', help='with --base: LEV3456R levels the build drew whole from OSM (6 with [build] background_level6), comma-separated')
     args = ap.parse_args(argv)
 
     report = {}
@@ -2084,7 +2092,7 @@ def main(argv):
                                                if size is not None and p.upper().endswith('/LEV3456R.DAT'))))
             fs.close()
         base_bad = {lv: line_node_failures({k: v[0] for k, v in cards['base'].get(lv, {}).items()}) for lv in (4, 5)}
-        checks = [check_marker_vs_base(cards['card'], cards['base']), check_area_untouched(args.card, args.base, cells),
+        checks = [check_marker_vs_base(cards['card'], cards['base']), check_area_untouched(args.card, args.base, cells, {int(v) for v in args.redrawn.split(',') if v}),
                   check_line_nodes({}, {}, cards['card'].get(4, {}), cards['card'].get(5, {}), base_bad),
                   check_hierarchy_blocks(cards['card'].get(4, {}), cards['card'].get(5, {})),
                   check_lev_seams(cards['card'], cards['base'])]
