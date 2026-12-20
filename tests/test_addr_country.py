@@ -119,6 +119,18 @@ class Place(unittest.TestCase):
         self.assertEqual([(r['lo'], r['hi'], r['link']) for r in placed[0]['ranges']], [(3, 7, 1), (31, 35, 2)])
         self.assertEqual([(s['street'], s['addresses']) for s in skipped], [('POLKU', 1)])
 
+    def test_ranges_without_their_houses(self):
+        """A whole country's ranges go without the houses only the one-area writer reads."""
+        def ranges(**how):
+            found = self.rows('Katu', (31, 33, 35, 3, 5, 7))
+            ents, _ = build_addr_country.entries(found, {'JYVÄSKYLÄ': 11}, 'JYVÄSKYLÄ', lambda s: s)
+            placed, _ = build_addr_country.place(self.links(), ents, **how)
+            return placed[0]['ranges']
+        full, bare = ranges(), ranges(points=False)
+        self.assertEqual([len(r['points']) for r in full], [3, 3])
+        self.assertTrue(all('points' not in r for r in bare))
+        self.assertEqual([{k: v for k, v in r.items() if k != 'points'} for r in full], bare)
+
 
 class MapLetters(unittest.TestCase):
     """With [build] map_letters the tiles spell a label with font slots (\xa3 for Ł); the

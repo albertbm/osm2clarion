@@ -3,7 +3,10 @@
 """Write a list of cameras (extract_cameras.py's cameras.json) into already-built section-1
 tiles' level-1 and level-2 background records. Any number of cameras, several per parcel.
 
-    camera_write.py CAMERAS.json TILES_DIR OUT_DIR [--levels 1,2]
+    camera_write.py CAMERAS.json TILES_DIR OUT_DIR [--levels 1,2] [--format x08-02]
+
+--format x08-02 writes the tiles of a QY7 card (area builds); the EU 2011 card carries
+its own cameras in the same layer-25 points and 10-word records.
 
 Each camera needs lat, lon and speed_limit_kmh, as the record's speed field is mandatory;
 load_cameras fills a missing one from the road the camera sits on. direction_bearing_deg
@@ -136,16 +139,21 @@ def load_cameras(path, roads, unit='km/h'):
     how its speed was found}) for those filled in."""
     with open(path) as f:
         listed = json.load(f)
-    filled, boxes = {}, None
+    filled, cells = {}, None
     for c in listed:
         if c['speed_limit_kmh'] is not None:
             continue
-        if boxes is None:
-            boxes = [(min(p[0] for p in w['nodes']), min(p[1] for p in w['nodes']),
-                      max(p[0] for p in w['nodes']), max(p[1] for p in w['nodes'])) for w in roads]
+        if cells is None:
+            # ways by 0.02 x 0.01 degree cell of their box grown by one cell, so a whole
+            # country's roads are not scanned once per camera
+            cells = {}
+            for w in roads:
+                xs, ys = [p[0] for p in w['nodes']], [p[1] for p in w['nodes']]
+                for i in range(int(min(xs) // 0.02) - 1, int(max(xs) // 0.02) + 2):
+                    for j in range(int(min(ys) // 0.01) - 1, int(max(ys) // 0.01) + 2):
+                        cells.setdefault((i, j), []).append(w)
         # only ways whose box comes within about 1 km; all of them when none does
-        near = [w for w, (x0, y0, x1, y1) in zip(roads, boxes)
-                if x0 - 0.02 <= c['lon'] <= x1 + 0.02 and y0 - 0.01 <= c['lat'] <= y1 + 0.01] or roads
+        near = cells.get((int(c['lon'] // 0.02), int(c['lat'] // 0.01))) or roads
         w, d = nearest_road(near, c['lon'], c['lat'])
         if w is None or d is None:
             raise SystemExit('camera %s has no speed and the build has no roads' % c['id'])
@@ -181,6 +189,48 @@ def write_cameras(cams, tiledir, outdir, levels=(1, 2)):
     return report, missing
 
 
+def write_cameras_area(cams, tiledir, outdir, fmt, levels=(1, 2)):
+    """write_cameras for a card of another format (an area build on a QY7 card, x08-02):
+    finds each camera's parcel through bg_osm.tile_parcels, which knows the format's
+    directory x base and record layout. Same return value."""
+    import bg_osm
+    os.makedirs(outdir, exist_ok=True)
+    files = [f for f in sorted(glob.glob(os.path.join(tiledir, 'B*.DAT')))
+             if not f.endswith('.nosec4.DAT')]
+    report = {c['id']: [] for c in cams}
+    ids = {c['id']: c.get('cam_id', i + 1) for i, c in enumerate(cams)}
+    for f in files:
+        name = os.path.basename(f)
+        t = clarion_tile.read_tile(open(f, 'rb').read())
+        touched = False
+        for level, (lon0, lat0, w, h), plain, store in bg_osm.tile_parcels(t, fmt):
+            if level not in levels:
+                continue
+            inside = [c for c in cams if lon0 <= c['lon'] < lon0 + w and lat0 <= c['lat'] < lat0 + h]
+            if not inside:
+                continue
+            rec = cb.parse_record(plain)
+            for cam in inside:
+                x = max(0, min(2047, round((cam['lon'] - lon0) / w * 2048)))
+                y = max(0, min(2047, round((cam['lat'] - lat0) / h * 2048)))
+                direction = direction_byte(cam.get('direction_bearing_deg'))
+                side = cb.camera_service_record(direction, speed_code(cam['speed_limit_kmh']), ids[cam['id']])
+                s = cb.add_point(rec, CAMERA, x, y, side=side)
+                # the factory QY7 layer keeps its points in order of the type's low byte
+                # (0x0c .. 0x50 cameras .. 0x76 .. 0xff icons); add_point appended it last
+                g = rec['layers'][25]
+                assert 'shapes' in g     # add_point keeps layer 25 one parsed point group
+                shapes = g['shapes']
+                shapes.remove(s)
+                shapes.insert(next((i for i, o in enumerate(shapes) if o['type'] & 0xff > CAMERA), len(shapes)), s)
+                report[cam['id']].append(dict(tile=name, level=level, x=x, y=y, direction=direction, idx=s.get('idx')))
+            store(cb.build_record(rec))
+            touched = True
+        if touched:
+            open(os.path.join(outdir, name), 'wb').write(clarion_tile.write_tile(t))
+    return report, [cid for cid, hits in report.items() if not hits]
+
+
 def sources(tiles, report, tiledir, outdir):
     """{tile: file to use}: the written tile for those write_cameras' report says it touched,
     the input tile for the rest, whatever else is in outdir."""
@@ -193,7 +243,13 @@ def main(argv):
     cj, tiledir, outdir = argv[0], argv[1], argv[2]
     levels = tuple(int(x) for x in
                     (argv[argv.index('--levels') + 1].split(',') if '--levels' in argv else ('1', '2')))
-    report, missing = write_cameras(json.load(open(cj)), tiledir, outdir, levels)
+    cams = json.load(open(cj))
+    if '--format' in argv and argv[argv.index('--format') + 1] != 'x08-03':
+        import clarion_format
+        fmt = clarion_format.get(argv[argv.index('--format') + 1])
+        report, missing = write_cameras_area(cams, tiledir, outdir, fmt, levels)
+    else:
+        report, missing = write_cameras(cams, tiledir, outdir, levels)
     for cid, hits in report.items():
         print(cid, hits)
     if missing:
