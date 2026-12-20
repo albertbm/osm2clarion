@@ -156,10 +156,11 @@ def group(found, town_of, text, names):
     return sorted(out, key=lambda e: (e['key'], e['ladder'] or (), e['town'] or '')), odd
 
 
-def place(links, ents, reach=None, join_up=False):
+def place(links, ents, reach=None, join_up=False, points=True):
     """Give each entry its ranges or its link. Returns (placed, skipped). With `reach` only a
     road of the name that close to an address counts (a whole country has many of each name).
-    `join_up` makes the ranges run on from link to link (addr_links.join)."""
+    `join_up` makes the ranges run on from link to link (addr_links.join). points=False
+    leaves out each range's houses, which nothing here writes (addr_links.records)."""
     placed, skipped = [], []
     rows, owners = {}, collections.defaultdict(list)       # owners: the entries with a house on a link
     for e in ents:
@@ -174,13 +175,15 @@ def place(links, ents, reach=None, join_up=False):
             for link in [k for k in grouped if k not in owners]:
                 if taken.setdefault(link, e) is not e:
                     del grouped[link]
+        rows[id(e)] = grouped, None, None    # the candidate links are done with
     # a link with houses of two entries, one road in two municipalities, reads the same in both,
     # joined numbers included
     shared = {link: [r for e in es for r in rows[id(e)][0][link]] for link, es in owners.items() if len(es) > 1}
     for e in ents:
-        grouped = rows[id(e)][0]
+        grouped = rows.pop(id(e))[0]        # shared holds what another entry still needs
         grouped.update((link, shared[link]) for link in grouped if link in shared)
-        ranges = addr_links.records(links, e, grouped)
+        ranges = addr_links.records(links, e, grouped, points)
+        del grouped
         if ranges:
             e['ranges'] = sorted(ranges, key=lambda r: (r['lo'], r['hi']))    # the factory's order
     for e in ents:
@@ -414,7 +417,7 @@ def main():
         settled = (at, places)
         # a street is placed whole in its kunta, then listed under its settlements
         ents, odd = group(found, lambda r: (None, at[id(r)][0][1][:-1]), text, names)
-    ents, skipped = place(links, ents, reach, join_up=True)
+    ents, skipped = place(links, ents, reach, join_up=True, points=False)
     trim('placed')
     if not ents:
         raise SystemExit('no address matched a road of the rebuilt tile')

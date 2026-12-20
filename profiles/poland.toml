@@ -26,6 +26,7 @@ background = "green,water,built,rail,sites,borders,names"   # these parts of the
 background_admin = "4,6,7"   # admin_level of voivodeship, powiat and gmina borders (level 8 in Poland is each town and village)
 ev = true               # charging stations (Destination > Charging Station); the 2011 card has none in Poland
 cameras = true          # speed and red-light cameras from OSM (Settings > Navigation > Safety Guide); the 2011 card has none in Poland
+frway = true            # Destination > M-way Entrance/Exit lists today's A and S roads (the 2011 card: 23 routes)
 
 [source]
 osm = "build/poland.osm.pbf"
