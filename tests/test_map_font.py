@@ -64,7 +64,7 @@ class FontTest(unittest.TestCase):
         offsets = [font.entry(cp) >> 8 for cp in range(0x20, 0x180)]
         self.assertEqual(font.write(clarion_format.map_glyphs('pl')), 8)
         self.assertEqual(font.glyph(0xa3), (glyph(0x141, 1), 1))                 # Ł, without the four bytes
-        self.assertEqual(font.glyph(0xb0), (glyph(0x17b, 1), 1))                 # Ż
+        self.assertEqual(font.glyph(0xb3), (glyph(0x17b, 1), 1))                 # Ż
         slots = set(clarion_format.map_glyphs('pl'))
         for cp, was in before.items():
             if cp not in slots:
@@ -90,7 +90,7 @@ class FontTest(unittest.TestCase):
         was = bytes(r)
         with self.assertRaises(map_font.FontError) as e:
             map_font.Font(r).write(clarion_format.map_glyphs('pl'))
-        self.assertIn('Ż needs 25 bytes, the room of byte 0xB0 has 24', str(e.exception))
+        self.assertIn('Ż needs 25 bytes, the room of byte 0xB3 has 24', str(e.exception))
         self.assertEqual(bytes(r), was)
 
     def test_a_letter_the_font_lacks(self):
@@ -171,8 +171,9 @@ class StepTest(unittest.TestCase):
 
     def plan(self, build_lines=''):
         P = self.profile(build_lines)
-        out = str(self.d / 'o.img')
-        return dict(build.area_steps(P, P.path, '/b.img', out, str(self.d), 'demo', None)), out + '.partial'
+        out, base = str(self.d / 'o.img'), str(self.d / 'b.img')
+        card(base, [rom(), rom()])
+        return dict(build.area_steps(P, P.path, base, out, str(self.d), 'demo', None)), out + '.partial'
 
     def test_the_step_writes_the_profiles_set_into_the_card_in_progress(self):
         plan, part = self.plan('map_letters = "se"\n')
@@ -192,6 +193,27 @@ class StepTest(unittest.TestCase):
             plan['font']()
         self.assertEqual(Path(part).read_bytes(), before)
         self.assertIn('no [build] map_letters', said.call_args[0][0])
+
+    def test_another_set_or_none_leaves_nothing_of_an_earlier_run(self):
+        plan, part = self.plan('map_letters = "se"\n')
+        card(part, [rom(), rom()])
+        map_font.write_card(part, 'pl')         # an earlier run with another set
+        with mock.patch('builtins.print'):
+            plan['font']()
+        with open(part, 'rb') as f:
+            font = map_font.Font(map_font.read_roms(f)[0])
+        self.assertEqual(font.glyph(0xa4), (glyph(0xa4, 1), 1), "pl's Ą gone: the base's ¤ again")
+        self.assertEqual(font.glyph(0xa3), (glyph(0x14a, 1), 1))
+        plan, part = self.plan()                # the option taken out
+        with mock.patch('builtins.print'):
+            plan['font']()
+        self.assertEqual(Path(part).read_bytes(), Path(self.d / 'b.img').read_bytes())
+
+    def test_a_card_font_laid_out_unlike_the_base_is_refused(self):
+        plan, part = self.plan('map_letters = "pl"\n')
+        card(part, [rom(sizes={0xa0: 20})] * 2)        # every room after 0xA0 four bytes earlier
+        with self.assertRaisesRegex(SystemExit, 'laid out unlike the base'):
+            plan['font']()
 
     def test_a_font_without_room_stops_the_build(self):
         plan, part = self.plan('map_letters = "pl"\n')

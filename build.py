@@ -525,15 +525,19 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         """The letters of [build] map_letters copied into the card's map font, under the bytes
         the labels spell them with."""
         name = P.raw.get('build', {}).get('map_letters')
-        if not name:
+        if not name and P.fmt.codec != 'latin-1':
             print('no [build] map_letters: the map font stays as the base has it')
             return
         if not os.path.exists(part):
             raise SystemExit('no card in progress (%s); run from the card step' % part)
         import map_font
         try:
-            map_font.report(name, *map_font.write_card(part, name))
+            # the base's slots first: a resumed build with another set, or none, keeps nothing of an earlier run
+            map_font.report(name, *map_font.write_card(part, name, base=base))
         except map_font.FontError as e:
+            if not name:        # no set asked for, and a card whose font this does not read: nothing to put back
+                print('no [build] map_letters: the map font stays as the base has it (%s)' % e)
+                return
             raise SystemExit('font step: %s' % e)
 
     def cws_step():

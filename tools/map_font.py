@@ -117,6 +117,24 @@ class Font:
             raise FontError('; '.join(bad))
         return out
 
+    def slot(self, cp):
+        """(entry, glyph bytes) of a code point: what a slot holds."""
+        off, n = self.room(cp)
+        return self.entry(cp), bytes(self.rom[self.glyphs + off:self.glyphs + off + n])
+
+    def restore(self, base, slots):
+        """The slots as the base card's font has them (a run with another set, or none, leaves
+        nothing of an earlier one). Refused when the rooms lie elsewhere than in the base's."""
+        for cp in slots:
+            if self.room(cp) != base.room(cp) or self.glyphs - self.at != base.glyphs - base.at:
+                raise FontError("the card's map font is laid out unlike the base card's (0x%02X): "
+                                'run from the card step' % cp)
+            entry, body = base.slot(cp)
+            off, n = self.room(cp)
+            self.rom[self.glyphs + off:self.glyphs + off + n] = body
+            struct.pack_into('<I', self.rom, self.index + (cp - FIRST) * 4, entry)
+        struct.pack_into('<I', self.rom, SUM_AT, sum4(self.rom))
+
     def write(self, glyphs):
         """Copy the letters into their slots and fix the sum; the number of slots changed."""
         changed = 0
@@ -145,16 +163,30 @@ def read_roms(f):
     return roms
 
 
-def write_card(path, name, dry_run=False):
+# every byte any set writes a letter into
+SLOTS = sorted({ord(v) for s in clarion_format.MAP_SLOTS.values() for v in s.values()})
+
+
+def write_card(path, name, dry_run=False, base=None):
     """Write the set's letters into both font copies of a card image; returns
-    [(slot, letter, bytes, room)] and the number of slots that changed in the first copy."""
-    glyphs = clarion_format.map_glyphs(name)
+    [(slot, letter, bytes, room)] and the number of slots that changed in the first copy.
+    With base (the card the build started from) every slot of every set is first put back as
+    the base has it, so another set, or none (name empty), leaves nothing of an earlier run."""
+    glyphs = clarion_format.map_glyphs(name) if name else {}
     with open(path, 'rb' if dry_run else 'r+b') as f:
         fonts = [Font(rom) for rom in read_roms(f)]
+        before = [fonts[0].slot(cp) for cp in SLOTS]
         plan = fonts[0].plan(glyphs)
         if fonts[1].plan(glyphs) != plan:
             raise FontError('the two ROM images hold different fonts')
-        changed = [font.write(glyphs) for font in fonts][0]      # both planned before either is written
+        if base is not None:
+            with open(base, 'rb') as b:
+                was = [Font(rom) for rom in read_roms(b)]
+            for font, old in zip(fonts, was):
+                font.restore(old, SLOTS)
+        for font in fonts:      # both planned before either is written
+            font.write(glyphs)
+        changed = sum(a != fonts[0].slot(cp) for a, cp in zip(before, SLOTS))
         if not dry_run:
             for base, font in zip(COPIES, fonts):
                 f.seek(base)
@@ -165,6 +197,9 @@ def write_card(path, name, dry_run=False):
 
 
 def report(name, plan, changed):
+    if not name:
+        print('no [build] map_letters: every slot of the map font as the base card has it, %d changed' % changed)
+        return
     print('map font, set %s: %s' % (name, '  '.join('%s in 0x%02X (%d of %d bytes)' % (chr(cp), slot, len(new), room)
                                                     for slot, cp, new, room in plan)))
     print('%d of %d slots changed' % (changed, len(plan)))

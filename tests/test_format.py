@@ -142,7 +142,7 @@ class TestFormats(unittest.TestCase):
             self.assertEqual(QY7.label('Ślężna'), QY7.text('Ślężna'))
             clarion_format.map_letters('pl')
             self.assertEqual(os.environ[clarion_format.MAP_LETTERS_ENV], 'pl')
-            self.assertEqual(QY7.label('ŁÓDŹ ŻABKA'), b'\xa3\xd3D\xb1 \xb0ABKA')
+            self.assertEqual(QY7.label('ŁÓDŹ ŻABKA'), b'\xa3\xd3D\xb1 \xb3ABKA')
             self.assertEqual(QY7.label('Gdańsk'), b'Gda\xa5sk')
             self.assertEqual(QY7.text('ŁÓDŹ'), b'L\xd3DZ')    # text() itself, e.g. for search, keeps folding
             import bg_osm

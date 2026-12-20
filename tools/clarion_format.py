@@ -94,7 +94,7 @@ PLAIN = {'Ħ': 'H', 'ħ': 'h', 'ı': 'i', 'Ŧ': 'T', 'ŧ': 't',
 # O2C_MAP_LETTERS passes the option to tools that read a format from a file.
 MAP_LETTERS_ENV = 'O2C_MAP_LETTERS'
 MAP_SLOTS = {
-    'pl': {'Ł': '\xa3', 'Ą': '\xa4', 'Ć': '\xa2', 'Ś': '\xbc', 'Ę': '\xa9', 'Ń': '\xa5', 'Ź': '\xb1', 'Ż': '\xb0'},
+    'pl': {'Ł': '\xa3', 'Ą': '\xa4', 'Ć': '\xa2', 'Ś': '\xbc', 'Ę': '\xa9', 'Ń': '\xa5', 'Ź': '\xb1', 'Ż': '\xb3'},
     'cs': {'Č': '\xbc', 'Ď': '\xb3', 'Ě': '\xa5', 'Ň': '\xa2', 'Ř': '\xbd', 'Š': '\xae', 'Ť': '\xb5', 'Ů': '\xa7', 'Ž': '\xa3'},
     'sk': {'Č': '\xbc', 'Ď': '\xb3', 'Ľ': '\xb8', 'Ĺ': '\xb1', 'Ň': '\xbd', 'Ŕ': '\xa3', 'Š': '\xae', 'Ť': '\xb5', 'Ž': '\xa5'},
     'hu': {'Ő': '\xbd', 'Ű': '\xa3'},
@@ -139,6 +139,17 @@ def slot_letters(s):
         return s
     import unicodedata
     return ''.join(MAP_LETTERS.get(c.upper(), c) for c in unicodedata.normalize('NFC', s))
+
+
+def unslot(s):
+    """A map label as read off the card (decoded Latin-1) with each font slot of map_letters
+    back to what text() writes for its letter: the inverse of slot_letters for the readers that
+    hold a label against text() names (address and crossing matching, card checks). Unchanged
+    when no set is on."""
+    if not MAP_LETTERS:
+        return s
+    back = {v: X08_02.text(k).decode(X08_02.codec) for k, v in MAP_LETTERS.items() if k not in MAP_GLYPH}
+    return ''.join(back.get(c) or c for c in s)
 
 
 class Format:
