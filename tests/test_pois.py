@@ -576,6 +576,37 @@ class TestFacilityRefs(unittest.TestCase):
         pts = {(w[g + v] & 0x7ff, w[g + v + 1] & 0x7ff) for _tag, _fl, v in refs}
         self.assertEqual(pts, {self.NODES[0], self.NODES[1]}, "850's own link, not node1's other link (1600)")
 
+    def test_nearest_link_is_the_one_a_plain_loop_finds(self):
+        """The segments of a record are kept as arrays; every point of a grid gets the link
+        and foot point the segment-by-segment loop gives, on the first call and from the
+        kept arrays."""
+        plain = self.record()
+        w = struct.unpack('>%dH' % (len(plain) // 2), plain)
+        _code, _g, shapes = shape_index.shapes_of(plain, None)
+        mx, my = poi_point.parcel_metres(64.0)
+
+        def loop(x, y):
+            best = None
+            for shape, lid, qs in poi_point.shape_links(shapes):
+                for a, b in zip(qs, qs[1:]):
+                    d, fx, fy = poi_point.seg_dist(x * mx, y * my, (w[a] & 0x7ff) * mx, (w[a + 1] & 0x7ff) * my,
+                                                   (w[b] & 0x7ff) * mx, (w[b + 1] & 0x7ff) * my)
+                    if best is None or d < best[0]:
+                        best = (d, lid, fx / mx, fy / my)
+            assert best is not None
+            return best[1:]
+
+        poi_point._SEGMENTS.clear()
+        for _again in range(2):
+            for x in range(0, 2048, 97):
+                for y in range(0, 2048, 89):
+                    got = poi_point.nearest_link_refs(plain, None, x, y, 64.0)
+                    assert got is not None
+                    _lid, fx, fy = loop(x, y)
+                    self.assertAlmostEqual(got[1][0], fx, places=6)
+                    self.assertAlmostEqual(got[1][1], fy, places=6)
+        self.assertEqual(len(poi_point._SEGMENTS), 1)
+
     def test_facility_refs_reports_a_parcel_with_no_road(self):
         problems = []
         la, lo = clarion_bg.parcel_code(1, 96 * 32 + 7, 898 * 32 + 9)
