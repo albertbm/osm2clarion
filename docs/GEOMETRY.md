@@ -269,7 +269,7 @@ is a chain of consecutive link ids along one way: `u16 length in words (itself i
 0x1031 roads, 0x001e ferry; value unknown; from the second link only `value, id` unless the
 style changes, see below; a QY7 tile repeats the style on every link, and without it an early
 Finland card's house-number screen for KAUPPAKATU stopped at the first row on such a link), the link's
-points `(0x1000 | x, y)` with the first point of a link flagged 0x7000 (first link) or 0x5000,
+points `(0x1000 | x, y)` with the first point of a link flagged 0x7000 (style word before it) or 0x5000 (see the x word below),
 the link's end node with `0x0800 | y` unless it ends the shape, and one trailer word. Points
 are absolute parcel coordinates. Curves are the shape points; the graph only has the ends.
 On a unit (24 Sep 2026): one street drew from 200 m to 50 m with one shape per link in the
@@ -295,14 +295,21 @@ end before the change and opens the next link with `style, value, id`. Norway ha
 restyles and northern England 6,868; every one differs from the word before it, and 20,169 and
 3,302 of them change the limit, so a limit change needs no new shape.
 
-The x word carries four flags, not three:
+The x word carries a count and two flags:
 
-| bit | meaning |
+| bits | meaning |
 |---|---|
-| `0x4000` | first point of a link |
-| `0x2000` | in the first link |
+| `0xe000` | on the first point of a link: the words of the node record before it past its x and y (`[style] key [G] id`), 0 elsewhere |
 | `0x1000` | the link goes on past this point |
 | `0x0800` | this point does not end a link |
+
+The count reads as the old flags `0x4000` (key, id) and `0x6000` (style, key, id) until a G word
+joins the record: then it is `0x6000` or `0x8000`. The unit walks a string backwards with it,
+`(x >> 13) + 2` words per point, and stops at a point whose x has `0x1800 == 0x0800` (Navi.exe
+`0x4fa680`, the ring walk that starts guidance). A count one short sends that walk into the
+string before, and the ring around the junction never closes: the route computes, but guidance
+gives one prompt and goes silent and the turn list stays empty (osm2clarion issue 25). Factory
+`B48R058R`: all 557 node records with style and G carry 4, all 342,473 with style and no G 3.
 
 A link end inside the chain clears `0x1000` and carries `0x0800` on its y instead; the
 shape's last point keeps `0x1000` and a plain y. The y flags announce the node record that

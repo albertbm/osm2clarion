@@ -82,6 +82,76 @@ PLAIN = {'Ħ': 'H', 'ħ': 'h', 'ı': 'i', 'Ŧ': 'T', 'ŧ': 't',
          'Ŋ': 'N', 'ŋ': 'n', 'ĸ': 'k', 'Ŀ': 'L', 'ŀ': 'l'}
 
 
+# Map-label letters drawn from the unit's own map font. The QY7 map font (FDL
+# dig_pfont_ucs_iso88591_hei_wx in ROM A) carries Latin Extended-A, but a QY7 tile spells
+# names in Latin-1 bytes. `[build] map_letters = "pl"` writes map labels with a language's
+# letters in the bytes of Latin-1 symbols no name uses (slots), and the build's `font` step
+# (map_font.py) copies those letters' glyphs into the symbols' places in the card's font.
+# A set is one language's capitals outside Latin-1: a glyph must fit the room of the symbol
+# it replaces, and the rooms hold one such set, not all of them. Each table was fitted to
+# the font of the 2011 EU card (QSD-309-101); map_font.py checks the fit on the card it
+# patches. Labels are capitals on this unit, so a small letter takes its capital's slot.
+# O2C_MAP_LETTERS passes the option to tools that read a format from a file.
+MAP_LETTERS_ENV = 'O2C_MAP_LETTERS'
+MAP_SLOTS = {
+    'pl': {'Ł': '\xa3', 'Ą': '\xa4', 'Ć': '\xa2', 'Ś': '\xbc', 'Ę': '\xa9', 'Ń': '\xa5', 'Ź': '\xb1', 'Ż': '\xb3'},
+    'cs': {'Č': '\xbc', 'Ď': '\xb3', 'Ě': '\xa5', 'Ň': '\xa2', 'Ř': '\xbd', 'Š': '\xae', 'Ť': '\xb5', 'Ů': '\xa7', 'Ž': '\xa3'},
+    'sk': {'Č': '\xbc', 'Ď': '\xb3', 'Ľ': '\xb8', 'Ĺ': '\xb1', 'Ň': '\xbd', 'Ŕ': '\xa3', 'Š': '\xae', 'Ť': '\xb5', 'Ž': '\xa5'},
+    'hu': {'Ő': '\xbd', 'Ű': '\xa3'},
+    'hr': {'Č': '\xbc', 'Ć': '\xa3', 'Đ': '\xa5', 'Š': '\xae', 'Ž': '\xb3'},      # also Slovenian, Bosnian, Serbian in Latin letters
+    'ro': {'Ă': '\xa3', 'Ş': '\xa4', 'Ţ': '\xb3'},
+    'lv': {'Ā': '\xa3', 'Č': '\xbc', 'Ē': '\xb5', 'Ģ': '\xa2', 'Ī': '\xb9', 'Ķ': '\xb3', 'Ļ': '\xb8', 'Ņ': '\xbd', 'Š': '\xae',
+           'Ū': '\xa5', 'Ž': '\xa7'},
+    'lt': {'Ą': '\xb3', 'Č': '\xbc', 'Ę': '\xbd', 'Ė': '\xb5', 'Į': '\xb1', 'Š': '\xae', 'Ų': '\xa3', 'Ū': '\xa5', 'Ž': '\xa2'},
+    'et': {'Š': '\xae', 'Ž': '\xa5'},
+    'mt': {'Ċ': '\xbd', 'Ġ': '\xbc', 'Ħ': '\xa3', 'Ż': '\xb5'},
+    'se': {'Č': '\xbc', 'Đ': '\xa5', 'Ŋ': '\xa3', 'Š': '\xae', 'Ŧ': '\xb1', 'Ž': '\xb3'},      # Northern Sami (Á is Latin-1)
+}
+# A letter the font lacks takes the glyph, and so the slot, of the one drawn most like it:
+# Romanian's comma-below letters those with a cedilla.
+MAP_GLYPH = {'Ș': 'Ş', 'Ț': 'Ţ'}
+for _set in MAP_SLOTS.values():
+    _set.update({c: _set[g] for c, g in MAP_GLYPH.items() if g in _set})
+MAP_LETTERS = MAP_SLOTS.get(os.environ.get(MAP_LETTERS_ENV, ''), {})
+
+
+def map_glyphs(name):
+    """{slot code point: code point of the glyph it takes} of a set: what the font step writes."""
+    return {ord(slot): ord(c) for c, slot in MAP_SLOTS[name].items() if c not in MAP_GLYPH}
+
+
+def map_letters(name):
+    """Turn the map-label slots of the set `name` ('pl', 'cs', ...) on, or off for '' / None / False."""
+    global MAP_LETTERS
+    if name and name not in MAP_SLOTS:
+        raise ValueError('map_letters: unknown set %r (known: %s)' % (name, ', '.join(MAP_SLOTS)))
+    MAP_LETTERS = MAP_SLOTS.get(name or '', {})
+    if MAP_LETTERS:
+        os.environ[MAP_LETTERS_ENV] = name
+    else:
+        os.environ.pop(MAP_LETTERS_ENV, None)
+
+
+def slot_letters(s):
+    """A map label with its letters moved to the font slots of map_letters, in upper case
+    as the map font has them; unchanged when no set is on."""
+    if not MAP_LETTERS:
+        return s
+    import unicodedata
+    return ''.join(MAP_LETTERS.get(c.upper(), c) for c in unicodedata.normalize('NFC', s))
+
+
+def unslot(s):
+    """A map label as read off the card (decoded Latin-1) with each font slot of map_letters
+    back to what text() writes for its letter: the inverse of slot_letters for the readers that
+    hold a label against text() names (address and crossing matching, card checks). Unchanged
+    when no set is on."""
+    if not MAP_LETTERS:
+        return s
+    back = {v: X08_02.text(k).decode(X08_02.codec) for k, v in MAP_LETTERS.items() if k not in MAP_GLYPH}
+    return ''.join(back.get(c) or c for c in s)
+
+
 class Format:
     def __init__(self, name, unit, ident, consts, zero, table_fill, sect_slots, levels, zmagic, wbits, pad, x_base,
                  codec, shape_w19, ends_by_link, shape_w3=0x0004, shape_w5=0x8004, twoway=0x1000,
@@ -143,6 +213,10 @@ class Format:
             import unicodedata
             s = ''.join(NAME_FOLD.get(c, c) for c in unicodedata.normalize('NFC', s))
             return ''.join(c if ord(c) < 256 else (PLAIN_LETTERS and PLAIN.get(c)) or unicodedata.normalize('NFKD', c)[0] for c in s).encode(self.codec, 'replace')
+
+    def label(self, s):
+        """Map-label bytes: text() after the font slots of map_letters."""
+        return self.text(slot_letters(s))
 
     def is_zlib(self, raw):
         return raw[:2] == self.zmagic
