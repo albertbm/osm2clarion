@@ -137,6 +137,23 @@ class TestFormats(unittest.TestCase):
         finally:
             clarion_format.plain_letters(False)
 
+    def test_map_letters_needs_upper_names(self):
+        """A slot holds the capital only: mixed-case labels would come out as ŚlĄska."""
+        import tomllib
+        path = os.path.join(clarion_profile.ROOT, 'profiles', 'poland.toml')
+        with open(path, 'rb') as f:
+            data = tomllib.load(f)
+        data['build'] = dict(data['build'], map_letters='pl', upper_names=False)
+        try:
+            with self.assertRaises(SystemExit) as e:
+                clarion_profile.Profile(data, path)
+            self.assertIn('upper_names', str(e.exception))
+            data['build']['upper_names'] = True
+            clarion_profile.Profile(data, path)
+        finally:
+            clarion_format.map_letters('')
+            clarion_format.plain_letters(False)
+
     def test_map_letters(self):
         try:
             self.assertEqual(QY7.label('Ślężna'), QY7.text('Ślężna'))

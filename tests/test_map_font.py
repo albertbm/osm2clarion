@@ -149,7 +149,7 @@ class CardTest(unittest.TestCase):
         self.assertRaises(map_font.FontError, map_font.write_card, self.path, 'pl')
 
 
-PROFILE = ('name = "demo"\ncountry = 246\nformat = "%s"\n[build]\nmode = "area"\n%s'
+PROFILE = ('name = "demo"\ncountry = 246\nformat = "%s"\n[build]\nmode = "area"\nupper_names = true\n%s'
            '[source]\nosm = "x.osm.pbf"\n[areas.demo]\nrelations = [1]\ncells = ["B58R050R"]\n'
            'bbox = [25.0, 61.0, 26.0, 62.0]\n[grid]\ncells = ["B58R050R"]\n')
 
