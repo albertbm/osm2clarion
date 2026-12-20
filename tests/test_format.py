@@ -137,6 +137,31 @@ class TestFormats(unittest.TestCase):
         finally:
             clarion_format.plain_letters(False)
 
+    def test_map_letters(self):
+        try:
+            self.assertEqual(QY7.label('Ślężna'), QY7.text('Ślężna'))
+            clarion_format.map_letters('pl')
+            self.assertEqual(os.environ[clarion_format.MAP_LETTERS_ENV], 'pl')
+            self.assertEqual(QY7.label('ŁÓDŹ ŻABKA'), b'\xa3\xd3D\xb1 \xb0ABKA')
+            self.assertEqual(QY7.label('Gdańsk'), b'Gda\xa5sk')
+            self.assertEqual(QY7.text('ŁÓDŹ'), b'L\xd3DZ')    # text() itself, e.g. for search, keeps folding
+            import bg_osm
+            self.assertEqual(bg_osm.fold('Park Władysława'), b'PARK W\xa3ADYS\xa3AWA')
+            self.assertEqual(bg_osm.fold('Łódź'), b'\xa3\xd3D\xb1')       # Ó is Latin-1's own
+            self.assertEqual(bg_osm.fold('Łódź'), b'\xa3\xd3D\xb1')       # Ó is Latin-1's own
+            self.assertRaises(ValueError, clarion_format.map_letters, 'xx')
+            clarion_format.map_letters('hr')                  # a slot comes before the factory's spelling (Đ as DJ)
+            self.assertEqual(QY7.label('Franje Tuđmana'), b'Franje Tu\xa5mana')
+            self.assertEqual(QY7.text('Franje Tuđmana'), b'Franje Tudjmana')
+            clarion_format.map_letters('ro')                  # the font has no comma-below letters: the cedilla ones are drawn
+            self.assertEqual(QY7.label('TIMIȘOARA'), QY7.label('TIMIŞOARA'))
+            self.assertEqual(QY7.label('Þingvellir Æðey'), b'\xdeingvellir \xc6\xf0ey')     # Latin-1 letters need no set
+        finally:
+            clarion_format.map_letters('')
+        self.assertNotIn(clarion_format.MAP_LETTERS_ENV, os.environ)
+        import bg_osm
+        self.assertEqual(bg_osm.fold('Park Władysława w Łodzi, Ółta'), b'PARK WLADYSLAWA W LODZI, OLTA')
+
     def test_deflate(self):
         for fmt, magic, pad in ((QY7, b'\x78\x9c', 4), (QY8, b'\x58\x85', 2)):
             for n in range(1, 40):

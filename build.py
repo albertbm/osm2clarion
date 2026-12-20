@@ -75,7 +75,7 @@ import clarion_profile
 
 GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'consent', 'cws', 'check']
 AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'addr', 'inter', 'point', 'ev', 'frway', 'master',
-              'card', 'cws', 'check']
+              'card', 'font', 'cws', 'check']
 
 
 def run(*args, env=None):
@@ -521,6 +521,21 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         run(tool('drstr_refresh.py'), part, *['MAPAL001:' + os.path.basename(t) for t in tiles()],
             'MAPAL001:LEV3456R.DAT', *['%s=%d' % e for e in sorted(addr_card()[1].items())])
 
+    def font_step():
+        """The letters of [build] map_letters copied into the card's map font, under the bytes
+        the labels spell them with."""
+        name = P.raw.get('build', {}).get('map_letters')
+        if not name:
+            print('no [build] map_letters: the map font stays as the base has it')
+            return
+        if not os.path.exists(part):
+            raise SystemExit('no card in progress (%s); run from the card step' % part)
+        import map_font
+        try:
+            map_font.report(name, *map_font.write_card(part, name))
+        except map_font.FontError as e:
+            raise SystemExit('font step: %s' % e)
+
     def cws_step():
         """The server URL (and APN) written into CWS_SYS, as the generate chain does."""
         url, apn = cws
@@ -597,7 +612,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
 
     return [('factory', factory), ('osm', osm_step), ('strip', strip), ('roads', roads_step),
             ('coarse', coarse), ('sec4', sec4), ('background', background), ('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway),
-            ('master', master), ('card', card_step), ('cws', cws_step), ('check', check)]
+            ('master', master), ('card', card_step), ('font', font_step), ('cws', cws_step), ('check', check)]
 
 
 def consent_ok(code, output):

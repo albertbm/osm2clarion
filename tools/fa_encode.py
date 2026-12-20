@@ -646,7 +646,7 @@ def names_section(labels, items, base=(b'', 0)):
     import struct as _s
     body = base[0]; offs = {}
     for name in labels:
-        text = FMT.text(name)
+        text = FMT.label(name)
         if len(text) % 2: text += b'\0'
         offs[name] = (24 + len(body)) // 2
         body += _s.pack('>HHHHH', ROAD_LABEL, FMT.label_flags, 0, 0, len(text)) + text

@@ -62,6 +62,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 POLY, LINE = 0x80, 0x40
 
 
+import clarion_format  # noqa: E402
 from clarion_bg import Group, Record, Shape, Sub  # noqa: E402
 
 
@@ -609,10 +610,14 @@ def join_extra(plain, extra):
 
 def fold(text):
     """A name as the 2011 card writes its Polish names: upper case, letters without their
-    marks (JOZEFA PILSUDSKIEGO), anything else outside ASCII dropped."""
+    marks (JOZEFA PILSUDSKIEGO), anything else outside ASCII dropped. With [build] map_letters
+    it keeps its letters: those of the set in their slots, those of Latin-1 as they are."""
     import unicodedata
-    t = unicodedata.normalize('NFKD', text.upper().replace('\u0141', 'L').replace('\u00df', 'SS'))
-    return ''.join(c for c in t if ' ' <= c < '\x7f').strip().encode('ascii')
+    slots = set(clarion_format.MAP_LETTERS.values())
+    own = lambda c: c in slots or bool(slots) and '\xc0' <= c <= '\xff' and c != '\xd7'
+    t = clarion_format.slot_letters(text.upper().replace('\u00df', 'SS'))
+    t = ''.join(c if own(c) else unicodedata.normalize('NFKD', c.replace('\u0141', 'L')) for c in t)
+    return ''.join(c for c in t if ' ' <= c < '\x7f' or own(c)).strip().encode('latin-1')
 
 
 def read_names(sec):
