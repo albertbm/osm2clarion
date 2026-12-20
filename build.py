@@ -595,7 +595,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
                 checks.append((4, tool('addr_resolve.py'), part, *(['--place-streets', names] if os.path.exists(names) else []),
                                *(['--joined', str(share)] if share is not None else []), '--only', fn))
                 if country_addr:
-                    checks.append((1, tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country)))
+                    checks.append((1, tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country), *icode_arg))
             elif fn.startswith('INTER'):
                 # every crossing lands on a node both streets' shapes share
                 checks.append((1, tool('inter_resolve.py'), part, '--only', fn))
