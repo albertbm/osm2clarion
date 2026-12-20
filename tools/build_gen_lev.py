@@ -411,6 +411,25 @@ def purge(ed, drs, d, keep):
     return drstr_remove(drs, d, sorted(rows)) if rows else drs
 
 
+def purge_stock(img, exp, groups):
+    """Remove the factory files of the folders this build writes whole, so a straight dump of the
+    unit's card works as the base. MAPAL001 goes when lev and tiles are both written, REFER001 and
+    REFER002 with addr. Files the config allows to stay are kept."""
+    folders = [d for d, need in (('MAPAL001', {'lev', 'tiles'}), ('REFER001', {'addr'}), ('REFER002', {'addr'}))
+               if need <= set(groups)]
+    if not folders:
+        return
+    allow = CONFIG.get('allow_leftovers', [])
+    ed = Editor(img)
+    drs = ed_read(ed, '', 'DRSTR001.DAT')
+    for d in folders:
+        keep = set(exp) | {'%s/%s' % (d, g.name) for g in ed.load(d)[1]
+                           if any(fnmatch.fnmatch('%s/%s' % (d, g.name), a) for a in allow)}
+        drs = purge(ed, drs, d, keep)
+    ed.write('', 'DRSTR001.DAT', drs)
+    ed.close()
+
+
 def assemble(img, exp, groups):
     """Write the chosen generated files (old clusters zeroed), then the index sizes, CMP.LST
     and MMAIN's level counts."""
@@ -787,6 +806,7 @@ def main(argv):
     S = pre + S
     exp = expected(S)
     n, img, base = new_card(unit, slug, opt('--base'), int(opt('--number', 0)))
+    purge_stock(img, exp, groups)
     assemble(img, exp, groups)
     m = manifest(img, S, B, exp)
     m.update(unit=unit, base=base, number=n, slug=slug)
