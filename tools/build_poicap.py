@@ -226,7 +226,7 @@ def real_latlon(f):
     return (row + f['y'] / 2048) / 48, (col + f['x'] / 2048) / 32 - 924
 
 
-def fix_orphan_ladders(plain, municipalities, pois):
+def fix_orphan_ladders(plain, municipalities, pois, fold=None, adm_lang=20):
     """Reassign root-ladder facilities in municipalities with no settlement point to
     their nearest settlement by straight-line distance, and say how far that is."""
     p = point_io.Point(plain)
@@ -272,18 +272,10 @@ def fix_orphan_ladders(plain, municipalities, pois):
             recs.append(r)
     out, _, _ = point_io.assemble(p.prefix, p.df, p.keys, recs, names, list(p.tels),
                                    p.cr, p.kw, p.area, p.nlevel)
-    out = restore_slots(out, plain)
-    full = bytearray(out + p.extra)
-    assert len(full) == len(plain)
-    # the category and sub-category searches read their own copies of the data records
-    size = 2 * point_io.REC_W
-    for slot in (278, 279):
-        for e in point_io.category_table(full, slot):
-            for at in range(e['rec_at'], e['rec_at'] + size * e['nrec'], size):
-                lv = touched.get(point_io.parse_data_record(full[at:at + size])['name_idx'])
-                if lv is not None:
-                    struct.pack_into('>6H', full, at, *tuple(lv) + (0xffff,) * (6 - len(lv)))
-    return bytes(full)
+    # the search frames hold absolute addresses and the base structure may come out a block longer
+    # or shorter, so they are built again where they land; the category copies take the new ladders
+    full, _ = poi_point.add_frames(out, names, p.keys, recs, fold, adm_lang)
+    return full
 
 
 def add_icons(tile_plains, pois_json, allow_placeholder_refs=False):
@@ -453,7 +445,7 @@ def main(workdir, args, cfg: Settings):
     print('orphan municipality ladder override:')
     merged = open(merged_path, 'rb').read()
     pois = json.load(open(pois_json))
-    final_plain = fix_orphan_ladders(merged, munis, pois)
+    final_plain = fix_orphan_ladders(merged, munis, pois, dict(kv.split('=') for kv in cfg.fold.split(',')) if cfg.fold else None)
 
     print('POI slot check:')
     check_poi_slots(final_plain)
@@ -524,7 +516,7 @@ def parser():
 
 
 def configure(args, p):
-    global point_io, cb, clarion_tile, wrap
+    global point_io, cb, clarion_tile, wrap, poi_point
     if not args.config:
         p.error('--config PATH is required (or set $O2C_CONFIG)')
     config = load_config(args.config)
@@ -581,7 +573,8 @@ def configure(args, p):
     sys.path.insert(0, CARD_TOOLS)
     import point_io as _point_io, clarion_bg as _cb, clarion_tile as _clarion_tile  # noqa: E402
     from cmp_wrap import wrap as _wrap  # noqa: E402
-    point_io, cb, clarion_tile, wrap = _point_io, _cb, _clarion_tile, _wrap
+    import poi_point as _poi_point  # noqa: E402
+    point_io, cb, clarion_tile, wrap, poi_point = _point_io, _cb, _clarion_tile, _wrap, _poi_point
     cfg = Settings(base_img=base_img, out_img=out_img, pbf=pbf, o2c=o2c, o2c_root=root, venv_py=venv_py,
                    fat_time=fat_time, municipalities=poicap['municipalities'],
                    settlements=settlements, fold=fold, addr_only=addr_only, poi_tiles=poi_tiles)
