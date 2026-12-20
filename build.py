@@ -74,7 +74,7 @@ import cws_sys
 import clarion_profile
 
 GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'consent', 'cws', 'check']
-AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'addr', 'inter', 'point', 'ev', 'frway', 'master',
+AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'icons', 'addr', 'inter', 'point', 'ev', 'frway', 'master',
               'card', 'cws', 'check']
 
 
@@ -396,6 +396,41 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             '--jobs', jobs_for(B, os.cpu_count() or 1, 4),      # each process holds the shapes: 3 GB for Poland
             *[f for src, dest, _step in pairs for f in (src, dest)])
 
+    def icons():
+        """Facility icons on the map (restaurants, hotels, hospitals, rest areas) from OSM, where
+        the profile sets [build] map_icons; [icons] chains gives chain outlets their own icon
+        code (the BICON001.DAT on the card needs a PNG under each code). Runs on what the
+        background step wrote."""
+        icon_dir = j('icons')
+        if os.path.isdir(icon_dir):
+            shutil.rmtree(icon_dir)
+        if not B.get('map_icons'):
+            print('the profile sets no [build] map_icons; the area gets no facility icons')
+            return
+        os.makedirs(icon_dir)
+        listed = os.path.join(icon_dir, 'icons.json')
+        chains = os.path.join(icon_dir, 'chains.json')
+        with open(chains, 'w') as f:
+            json.dump(P.raw.get('icons', {}).get('chains', []), f)
+        box = ['--bbox', ','.join(map(str, A['bbox']))] if A.get('bbox') else []
+        run(tool('map_icons.py'), 'extract', need_osm(), listed, '--chains', chains, *box,
+            *(['--plain', ','.join(P.raw['icons']['plain'])] if 'plain' in P.raw.get('icons', {}) else []))
+        import map_icons
+        tiles_in = os.path.join(icon_dir, 'in')
+        os.makedirs(tiles_in)
+        for c in cells:
+            os.replace(os.path.join(outmap, c + '.DAT'), os.path.join(tiles_in, c + '.DAT'))
+        with open(listed) as f:
+            icons_list = json.load(f)
+        bg_pickle = j('bg.pickle')        # the background step's boundary: the 2011 icons inside it go
+        report = map_icons.write_icons_area(icons_list, tiles_in, outmap, P.fmt,
+                                            boundary=map_icons.load_boundary(bg_pickle) if os.path.exists(bg_pickle) else None)
+        for c in cells:      # a tile without an icon goes back as it was
+            if not os.path.exists(os.path.join(outmap, c + '.DAT')):
+                os.replace(os.path.join(tiles_in, c + '.DAT'), os.path.join(outmap, c + '.DAT'))
+        shutil.rmtree(tiles_in)
+        print('icons placed: %s' % ', '.join('%s %d' % kv for kv in sorted(report.items())))
+
     def addr():
         if os.path.isdir(addr_dir):
             shutil.rmtree(addr_dir)
@@ -596,7 +631,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         print('checked; card renamed to', out)
 
     return [('factory', factory), ('osm', osm_step), ('strip', strip), ('roads', roads_step),
-            ('coarse', coarse), ('sec4', sec4), ('background', background), ('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway),
+            ('coarse', coarse), ('sec4', sec4), ('background', background), ('icons', icons), ('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway),
             ('master', master), ('card', card_step), ('cws', cws_step), ('check', check)]
 
 
