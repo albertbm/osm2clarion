@@ -1439,6 +1439,23 @@ class TestRoadShapes(unittest.TestCase):
         self.assertEqual([i for i, (_, x, _) in enumerate(pts) if x & 0x2000], [1, 4],
                          'the second link is restyled too, so it carries 0x2000 as well')
 
+    def test_a_backward_walk_meets_every_point(self):
+        """Issue 25: a G word after a node's key needs one more in the next point's x count, or
+        the unit's backward walk stops inside the header and guidance falls silent."""
+        for styles in (None, [fa_encode.STYLE, fa_encode.style_word(30)]):
+            for gs in ({}, {0: 7}, {1: 9}, {0: 7, 1: 9, 2: 11}, {2: 11}):
+                words = fa_encode.shape_words(self.CHAIN, self.NODES, styles=styles, gs=gs)
+                pts = [o for o, _, _ in fa_encode.point_words(self.CHAIN, styles=styles, gs=gs)]
+                last = pts[-1]
+                q, seen = last, [last]
+                while q != pts[0]:
+                    q -= (words[q] >> 13) + 2
+                    self.assertGreaterEqual(q, pts[0], (styles, gs))
+                    seen.append(q)
+                self.assertEqual(seen[::-1], pts, (styles, gs))
+                self.assertEqual([o for o in pts if words[o] & 0x1800 == 0x0800], [pts[0]],
+                                 'only the start point stops the walk')
+
     def test_a_qy7_link_repeats_an_unchanged_style_word(self):
         old, fa_encode.FMT = fa_encode.FMT, clarion_format.X08_02
         try:
