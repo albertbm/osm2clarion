@@ -356,8 +356,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         if not os.path.exists(out) or os.path.getmtime(out) < os.path.getmtime(src):
             with open(src, 'rb') as f:
                 inside = pickle.load(f)['inside']
-            with open(out, 'wb') as f:
+            with open(out + '.tmp', 'wb') as f:     # a run that dies mid-write leaves no short file to reuse
                 f.write(inside)
+            os.replace(out + '.tmp', out)
         return out
 
     def roads_step():

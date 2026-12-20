@@ -631,8 +631,6 @@ class TestLevel5Record(unittest.TestCase):
         self.assertEqual(got[1][1] - got[0][1], 8.0)
 
 
-if __name__ == '__main__':
-    unittest.main()
 
 
 class TestLevel5Record(unittest.TestCase):
@@ -677,3 +675,7 @@ class TestOldNames(unittest.TestCase):
         self.assertEqual([e[0] for e in ents], [bg_osm.ROAD_LABEL, 0xa088, bg_osm.ROAD_LABEL])
         self.assertEqual(ents[2][5], b'2=A4')
         self.assertEqual(ents[0][5].strip(b'\0'), b'')
+
+
+if __name__ == '__main__':
+    unittest.main()
