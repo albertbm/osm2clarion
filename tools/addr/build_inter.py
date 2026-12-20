@@ -125,6 +125,19 @@ class Ladders:
         return self.lvs[int(self.tree.nearest(self.plane.points(p[1], p[0])[0]))], 'near'
 
 
+class StreetLadders:
+    """Ladders for a tree written anew: those the addr step gave the addresses on the street
+    of that name nearest the crossing (within NEAR_KM), else of the nearest addresses."""
+
+    def __init__(self, path):
+        from build_point import StreetLadders as S
+        self.s = S(path)
+
+    def __call__(self, name, p):
+        lv = self.s.on_street(name, p[0], p[1], NEAR_KM)
+        return (lv, 'name') if lv is not None else (self.s(p[0], p[1]), 'near')
+
+
 class Stats(TypedDict):
     pairs: int
     ladder: dict[str, int]
@@ -191,6 +204,7 @@ def main():
     ap.add_argument('--profile', required=True)
     ap.add_argument('--card', required=True, help='the base card image; read for ICODE001.DAT and its INTER file')
     ap.add_argument('--tiles', nargs='+', required=True)
+    ap.add_argument('--streets', help="the addr step's street_ladders.json (a tree written anew): ladders from the addresses")
     ap.add_argument('--roads', help='roads.json of the rebuilt roads: its names with a colon keep it')
     a = ap.parse_args()
     P = clarion_profile.load(a.profile)
@@ -208,7 +222,8 @@ def main():
     for t in a.tiles:
         for k, v in tile_nodes(t, colon).items():
             nodes[k] |= v
-    keys, rows, firsts, seconds, st = build(nodes, Ladders(old), fmt.codec)
+    ladders = StreetLadders(a.streets) if a.streets else Ladders(old)
+    keys, rows, firsts, seconds, st = build(nodes, ladders, fmt.codec)
     if not firsts:
         raise SystemExit('no two named roads meet in the tiles')
     out = inter_io.assemble(old.prefix, old.df, keys, rows, firsts, seconds, ordinal, fmt.deflate, packed=old.packed)

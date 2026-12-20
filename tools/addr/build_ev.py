@@ -45,7 +45,7 @@ import point_v5  # noqa: E402
 import poi_point  # noqa: E402
 from build_inter import card_file  # noqa: E402
 from addr_resolve import code_rc  # noqa: E402
-from build_point import Ladders, link_refs, point_ll  # noqa: E402
+from build_point import Ladders, StreetLadders, link_refs, point_ll  # noqa: E402
 
 NAME_MAX, STREET_MAX = 46, 40
 # Plug codes as the unit names them (leaf-hu-emulator, Charging Station Info): 0x0601 Quick
@@ -203,6 +203,7 @@ def main():
     ap.add_argument('--card', required=True, help='the base card image')
     ap.add_argument('--stations', required=True, help="extract_ev.py's output")
     ap.add_argument('--tiles', nargs='+', required=True, help='the rebuilt level-1 tiles, named by their cell')
+    ap.add_argument('--streets', help="the addr step's street_ladders.json (a tree written anew): the ladder of the nearest addresses")
     a = ap.parse_args()
     P = clarion_profile.load(a.profile)
     if not P.fmt.refer_v5:
@@ -231,7 +232,8 @@ def main():
     fields = [point_v5.parse_name_record(r) for r in point_v5.Point(poi).names]
     stations = json.load(open(a.stations))
     tile_recs = poi_point.road_tile_records(a.tiles)
-    new, st, skipped = build(template, Ladders(fields), stations, tile_recs, ordinal, own,
+    ladders = StreetLadders(a.streets) if a.streets else Ladders(fields)
+    new, st, skipped = build(template, ladders, stations, tile_recs, ordinal, own,
                              [clarion_profile.cell_box(Path(t).name.split('.')[0]) for t in a.tiles])
     if not new.names:
         raise SystemExit('no station lands on a road of these tiles')
