@@ -239,7 +239,7 @@ def area_cws(P, args):
     return raw.get('cws_url'), raw.get('cws_apn')
 
 
-def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=None, cws=(None, None)):
+def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=None, cws=(None, None), local=None):
     """The steps for a profile in area mode: factory tiles stay, one area's roads are rebuilt."""
     areas = P.areas
     if area is None and len(areas) == 1: area = next(iter(areas))
@@ -249,7 +249,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     cells = A['cells']
     if not cells:
         raise SystemExit('area %s lists no cells' % area)
-    B = P.build
+    B = merge(P.raw, local or {}).get('build', {})    # the local file's [build] wins
     outmap = os.path.join(work, 'MAPAL001')
     fac = os.path.join(work, 'factory')
     j = lambda *a: os.path.join(work, *a)
@@ -698,7 +698,7 @@ def make_config(P, local, cells, base, osm, work) -> GenerateConfig:
 
 def generate_steps(P, prof, base, out, work, areas, osm, local, args):
     """The steps for a profile in generate mode: the chain every Iceland card is built by."""
-    B = P.build
+    B = merge(P.raw, local).get('build', {})    # the local file's [build] wins
     cfg = make_config(P, local, P.cells, base, osm, work)
     naming = cfg['card_naming']
     pattern = re.compile(r'%s-(\d{3})-(%s)-(.+)\.img$' % (naming['prefix'], '|'.join(naming['units'])))
@@ -1077,7 +1077,7 @@ def main():
     if mode == 'area':
         plan = area_steps(P, prof, base, out, work, args.get('area'), args.get('osm'),
                           args.get('addresses') and os.path.abspath(expand(args['addresses'])),
-                          args.get('addr-area'), cws=area_cws(P, args))
+                          args.get('addr-area'), cws=area_cws(P, args), local=load_local(P, args.get('local')))
     else:
         local = load_local(P, args.get('local'))
         plan, before = generate_steps(P, prof, base, out, work, args.get('area'), args.get('osm'), local, args)

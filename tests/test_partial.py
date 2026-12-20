@@ -300,3 +300,20 @@ class TestAreaRoadsStep(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestLocalBuildTable(unittest.TestCase):
+    def test_the_local_files_signposts_reaches_the_cards_step(self):
+        from unittest import mock
+        P = clarion_profile.load('iceland')
+        seen = {}
+        for flag in (True, False):
+            with tempfile.TemporaryDirectory() as t:
+                out = os.path.join(t, 'cards', 'builds', 'IS-200-ZE1-test.img')
+                local = dict(LOCAL, build={'signposts': flag})
+                plan, _ = build.generate_steps(P, P.path, '/b.img', out, os.path.join(t, 'work'), None, None, local, {})
+                with mock.patch.object(build, 'run', lambda *a, **k: seen.update(cmd=a)), \
+                        contextlib.suppress(SystemExit):
+                    dict(plan)['cards']()
+                seen[flag] = '--signposts' in seen['cmd']
+        self.assertEqual((seen[True], seen[False]), (True, False))
