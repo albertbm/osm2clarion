@@ -4,16 +4,16 @@
 
 An area build keeps the base card's background, so its woods, water and towns are as old as
 the card. This swaps single classes of the background records for OSM's, inside the area's
-boundary only, on levels 1 and 2 (the tiles) and 3 and 4 (LEV3456R.DAT):
+boundary only, on levels 1 and 2 (the tiles) and 3 to 5 (LEV3456R.DAT):
 
     theme   layer  kind      class  what                       levels
-    built   0      polygon   02b    built-up land              1-4
+    built   0      polygon   02b    built-up land              1-5
     green   3      polygon   01a    wood                       1-4
     green   3      polygon   01b    heath                      1-4
     green   3      polygon   01d    park                       1-3
-    water   7      polygon   015    lake, pond, reservoir      1-4
+    water   7      polygon   015    lake, pond, reservoir      1-5
     water   8      polygon   010    river, as an area          1-4
-    water   8      line      010    river (stream: 1-2 only)   1-3
+    water   8      line      010    river (stream: 1-2 only)   1-5 (4, 5: RIVER_KM)
     water   9      polygon   011    canal, as an area          1-3
     water   9      line      011    canal                      1-3
     rail    10     line      001    railway (no sidings)       1-2
@@ -26,14 +26,14 @@ boundary only, on levels 1 and 2 (the tiles) and 3 and 4 (LEV3456R.DAT):
     sites   5      polygon   022    industrial land            1-2
     sites   5      polygon   073    university                 1-2
     sites   5      polygon   074    hospital                   1-2
-    borders 11     line      008    region border (admin_level 4)        1-4
+    borders 11     line      008    region border (admin_level 4)        1-5
     borders 11     line      009    county border (admin_level 6)        1-4
     borders 11     line      00a    municipality border (admin_level 8)  1-2
-    names   -      label     -      the names the record lacks (LABELS)   1-3
+    names   -      label     -      the names the record lacks (LABELS)   1-5 (4, 5: cities)
     names   25     point     -      the icon that goes with a name        1-2
 
-Everything else stays the card's: other classes of those layers, the country border, level 5
-and 6. Names are only added: lakes, waterways, national parks, parks, places and suburbs,
+Everything else stays the card's: other classes of those layers, the country border, level 6.
+A level-5 record also carries the roads of its parcel (w7/w8); they are kept as they are. Names are only added: lakes, waterways, national parks, parks, places and suburbs,
 airports, golf courses, shopping centres, stadiums, castles, theme parks, universities, town
 halls, museums, cemeteries. A tile whose roads step ran without --keep-names holds none of
 the card's own place and site labels; there the card's icons of those kinds go too, and each
@@ -46,7 +46,7 @@ the boundary, cut at it, and gets OSM's inside. A record that does not rebuild b
 is left as it is.
 
     bg_osm.py extract PBF OUT.pickle --relation ID[,ID] [--admin 4,6,8]
-    bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,borders,names] [--jobs N] FILE_IN FILE_OUT ...
+    bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,borders,names] [--levels 5] [--jobs N] FILE_IN FILE_OUT ...
 
 FILE is a map tile or LEV3456R.DAT. Meadows and grass are left out: the card draws none and
 in farmland they would paint whole parcels green. Needs osmium and shapely.
@@ -81,13 +81,13 @@ class Failures:
 
 # (theme, layer, kind, class, OSM kinds first-wins, levels)
 SPECS = [
-    ('built', 0, POLY, 0x2b, ('built',), (1, 2, 3, 4)),
+    ('built', 0, POLY, 0x2b, ('built',), (1, 2, 3, 4, 5)),
     ('green', 3, POLY, 0x1a, ('forest',), (1, 2, 3, 4)),
     ('green', 3, POLY, 0x1d, ('park',), (1, 2, 3)),
     ('green', 3, POLY, 0x1b, ('heath',), (1, 2, 3, 4)),
-    ('water', 7, POLY, 0x15, ('lake',), (1, 2, 3, 4)),
+    ('water', 7, POLY, 0x15, ('lake',), (1, 2, 3, 4, 5)),
     ('water', 8, POLY, 0x10, ('riverarea',), (1, 2, 3, 4)),
-    ('water', 8, LINE, 0x10, ('river', 'stream'), (1, 2, 3)),
+    ('water', 8, LINE, 0x10, ('river', 'stream'), (1, 2, 3, 4, 5)),
     ('water', 9, POLY, 0x11, ('canalarea',), (1, 2, 3)),
     ('water', 9, LINE, 0x11, ('canal',), (1, 2, 3)),
     ('rail', 10, LINE, 0x01, ('rail',), (1, 2)),
@@ -100,7 +100,7 @@ SPECS = [
     ('sites', 5, POLY, 0x22, ('industrial',), (1, 2)),
     ('sites', 5, POLY, 0x73, ('university',), (1, 2)),
     ('sites', 5, POLY, 0x74, ('hospital',), (1, 2)),
-    ('borders', 11, LINE, 0x08, ('adm4',), (1, 2, 3, 4)),
+    ('borders', 11, LINE, 0x08, ('adm4',), (1, 2, 3, 4, 5)),
     ('borders', 11, LINE, 0x09, ('adm6',), (1, 2, 3, 4)),
     ('borders', 11, LINE, 0x0a, ('adm8',), (1, 2)),
 ]
@@ -109,13 +109,25 @@ ADMIN = ('4', '6', '8')                             # admin_level of region, cou
 ADMIN_KINDS = ('adm4', 'adm6', 'adm8')
 RUNWAY_M = 45                                       # a runway's width where OSM gives none
 LINE_LEVELS = {'stream': (1, 2)}
-PREFIX = {1: 0xc100, 2: 0x5000, 3: 0xa000, 4: 0x8000}   # a shape type's high byte, read off the 2011 card
-PARCEL = {1: (1 / 32, 1 / 48), 2: (1 / 8, 1 / 12), 3: (1 / 2, 1 / 3), 4: (2, 4 / 3)}   # degrees of lon, lat
+# A river is drawn on level 4 or 5 only when the whole of it (whole_lengths: its pieces of one
+# name joined end to end) is at least this long. Measured on the 2011 card inside Poland: its
+# levels 4 and 5 draw about 8,800 km of the OSM rivers (lines and river areas of layer 8 class
+# 0x10 within 1.5 km; 8,809 km on level 4, 8,718 on level 5), and the OSM rivers of 80 km or
+# more come to 8,743 km (60 km: 11,352; 100 km: 7,124).
+RIVER_KM = {4: 80, 5: 80}
+PREFIX = {1: 0xc100, 2: 0x5000, 3: 0xa000, 4: 0x8000, 5: 0x8000}   # a shape type's high byte, read off the 2011 card
+PARCEL = {1: (1 / 32, 1 / 48), 2: (1 / 8, 1 / 12), 3: (1 / 2, 1 / 3), 4: (2, 4 / 3), 5: (8, 16 / 3)}   # degrees of lon, lat
 UNITS = 2048
 # Smallest patch drawn, in square parcel units. The 2011 card's 5th percentile is 400-560
 # (level 1), 70-200 (level 2), about 300 (levels 3, 4) for wood and built-up land, and a
 # quarter of that for lakes; OSM is cut into far more pieces, so the floors sit above it.
-MIN_AREA = {1: 1500, 2: 600, 3: 500, 4: 400}
+# Level 5: built-up land 5th percentile 792 (22 shapes), so 1000 sits above it as 400 does
+# over level 4's 300.
+MIN_AREA = {1: 1500, 2: 600, 3: 500, 4: 400, 5: 1000}
+# A coarse level drops a piece smaller than its floor over this before the pieces are joined:
+# a town's blocks are each far below its floor. A level-5 parcel unit is 4 level-4 units each
+# way, so 800 = 50 * 16 drops pieces of the same ground size as levels 3 and 4 do.
+SPECK = {3: 50, 4: 50, 5: 800}
 AREA_FACTOR = {'runway': 0.05, 'built': 0.7, 'lake': 0.25, 'riverarea': 0.25, 'canalarea': 0.25, 'airport': 0.5, 'cemetery': 0.5,
                'golf': 0.5, 'retail': 0.5, 'sports': 0.5, 'industrial': 0.7, 'university': 0.5, 'hospital': 0.5}
 # OSM maps a town block by block and a wood stand by stand; the card draws one shape. Before
@@ -138,7 +150,7 @@ BG_W2 = (0x19, 0xfa)
 # every icon left has its name; otherwise icons are only added. A name is added
 # only where the parcel's record does not carry it already, and after every entry the record
 # has: the road labels are found by their offset in the section, which must not move.
-LABEL_BANDS = {1: 0xc000, 2: 0x5000, 3: 0xa000, 4: 0x8000}     # both scale bands of a level, as the card's entries
+LABEL_BANDS = {1: 0xc000, 2: 0x5000, 3: 0xa000, 4: 0x8000, 5: 0x8000}     # both scale bands of a level, as the card's entries
 LABEL_OFFSET = 0x0c00                                          # the text offset word of most of the card's point labels
 LABELS = [
     (('lake',), 0x88, 0x100, 0x2800, (1, 2, 3), 6000, None, None),
@@ -148,6 +160,7 @@ LABELS = [
     (('natpark',), 0x8d, 0x100, 0x2800, (1, 2), None, None, None),
     (('park',), 0xce, 0, 0x4800, (1, 2), 5000, 0x76, 0x0c00),
     (('city', 'town'), 0x68, 0, 0x4800, (1, 2, 3), None, 0x0c, 0x0c00),
+    (('city',), 0x68, 0, 0x4800, (4, 5), None, 0x0c, 0x0c00),
     (('village',), 0x68, 0, 0x4800, (1, 2), None, 0x0c, 0x0c00),
     (('hamlet',), 0x68, 0, 0x4800, (1,), None, 0x0c, 0x0c00),
     (('suburb',), 0x69, 0x100, 0x4800, (1,), None, None, 0x2c00),
@@ -424,6 +437,7 @@ class Areas:
         from shapely import wkb
         from shapely.prepared import prep
         from shapely.geometry import box
+        self.levels: set[int] | None = None  # only these levels are redrawn (apply --levels); None: all
         self.placed = {}                # (level, parcel column, row) -> boxes of the labels given there, in degrees
         self.had = {}                   # the same of the labels the card's records carry (note_labels)
         from shapely.strtree import STRtree
@@ -448,18 +462,22 @@ class Areas:
         self.cells, self.cell_tree = cells, STRtree(cells)
         self.geoms, named = {}, {}
         label_kinds = {k for r in LABELS for k in r[0]} if 'names' in self.themes else set()
+        rivers = []
         for it in d['items']:
             kind, b = it[0], it[1]
             g = None
             if kind in wanted:
                 g = wkb.loads(b)
                 self.geoms.setdefault(kind, []).append(g)
+            if kind == 'river' and kind in wanted and len(it) > 2:
+                rivers.append((g, it[2]))
             if kind in label_kinds and len(it) > 2:
                 named.setdefault(kind, []).append((g if g is not None else wkb.loads(b), it[2]))
         self.base = {k: (v, STRtree(v)) for k, v in self.geoms.items()}
         named = {k: whole_lengths(v) for k, v in named.items()}
         self.named = {k: (v, STRtree([i[0] for i in v])) for k, v in named.items()}
         self.coarse = {}
+        self.river_km = whole_lengths(rivers)    # named rivers with the length of the whole river
 
     def land(self, rect):
         """The part of rect inside the boundary."""
@@ -476,10 +494,14 @@ class Areas:
             return [], None
         if level <= 2:
             return self.base[kind]
+        if (kind, level) not in self.coarse and kind == 'river' and level in RIVER_KM:
+            long = [g for g, _, km in self.river_km if km is not None and km >= RIVER_KM[level]]
+            out = [g for g in (g.simplify(PARCEL[level][0] / UNITS * 0.4) for g in long) if not g.is_empty]
+            self.coarse[kind, level] = (out, STRtree(out) if out else None)
         if (kind, level) not in self.coarse:
             w, h = PARCEL[level]
             unit = w / UNITS
-            floor = MIN_AREA[level] * AREA_FACTOR.get(kind, 1) * (w / UNITS) * (h / UNITS) / 50
+            floor = MIN_AREA[level] * AREA_FACTOR.get(kind, 1) * (w / UNITS) * (h / UNITS) / SPECK[level]
             out = []
             for g in self.base[kind][0]:
                 if g.geom_type in ('Polygon', 'MultiPolygon'):
@@ -863,6 +885,8 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
     import clarion_bg
     from shapely.geometry import box, Polygon, LineString
     from shapely.ops import unary_union
+    if areas.levels and level not in areas.levels:
+        return None
     specs = [s for s in areas.specs if level in s[5]]
     if not specs and 'names' not in areas.themes:
         return None
@@ -943,11 +967,18 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                     floor = MIN_AREA[level] * AREA_FACTOR.get(kinds[0], 1) * scale
                     new = poly_shapes(g, typ, lon0, lat0, w, h, floor, 2 * floor)
                 else:
-                    near = [p for k in kinds if level in LINE_LEVELS.get(k, (1, 2, 3, 4))
+                    near = [p for k in kinds if level in LINE_LEVELS.get(k, (1, 2, 3, 4, 5))
                             for p in areas.near(k, level, rect)]
                     if not near:
                         continue
                     g = overlay('intersection', unary_union(near), land)
+                    if level >= 4:
+                        # OSM cuts a river or a border into many ways; joined, a piece is long
+                        # enough to stay where it is drawn at all on a coarse parcel
+                        from shapely.ops import linemerge
+                        parts = list(lines(g))
+                        if len(parts) > 1:
+                            g = linemerge(cast(Any, parts))
                     new = line_shapes(g, typ, lon0, lat0, w, h, MIN_LINE * scale)
                 new.sort(key=lambda s: s['pts'])
                 groups[kind] += new
@@ -1061,28 +1092,32 @@ def tile_parcels(t, fmt):
 
 
 def lev_parcels(lev, fmt):
-    """The same of levels 3 and 4 of LEV3456R.DAT read by lev_file.read. Level 5 and 6 are left
-    alone: a level-5 parcel is 8 degrees wide and its record also carries the roads."""
+    """The same of levels 3, 4 and 5 of LEV3456R.DAT read by lev_file.read. Levels 3 and 4 pair
+    a road record with a background record per parcel; a level-5 directory has one record per
+    parcel (pairs == cols), 8 degrees wide, read as a background record like the others (2011
+    card: layers 0 built-up land, 1, 7 lakes, 8 rivers, 9 canals, 11 borders, 25 town points).
+    Level 6 is left alone."""
     import clarion_bg
     for sec in lev['sections']:
         if sec['id'] != 1:
             continue
         for L in sec['levels']:
             level = L['level']
-            if level not in (3, 4):
+            if level not in (3, 4, 5):
                 continue
             for D in L['dirs']:
-                assert D['pairs'] == 2 * D['cols'], 'level %d directory without road pairs' % level
+                step = D['pairs'] // D['cols']
+                assert (level, step) in ((3, 2), (4, 2), (5, 1)), 'level %d directory with %d records a parcel' % (level, step)
                 for row, recs in enumerate(D['rows']):
                     for k, r in enumerate(recs or []):
-                        if r is None or k % 2 == 0 or 'plain' not in r:
+                        if r is None or k % step != step - 1 or 'plain' not in r:
                             continue
                         if struct.unpack_from('>H', r['plain'], 4)[0] not in BG_W2:
                             continue
 
                         def store(new, recs=recs, k=k):
                             recs[k] = dict(plain=new)
-                        yield level, clarion_bg.parcel_geo(level, D['y'], (D['x'] + fmt.x_base) & 0xffff, row, k // 2), r['plain'], store
+                        yield level, clarion_bg.parcel_geo(level, D['y'], (D['x'] + fmt.x_base) & 0xffff, row, k // step), r['plain'], store
 
 
 def read_file(d, lev, fmt):
@@ -1171,13 +1206,17 @@ def main(argv):
     jobs = 1
     if '--jobs' in argv:
         i = argv.index('--jobs'); jobs = int(argv[i + 1]); del argv[i:i + 2]
+    levels = None
     if '--themes' in argv:
         i = argv.index('--themes'); themes = tuple(argv[i + 1].split(',')); del argv[i:i + 2]
+    if '--levels' in argv:
+        i = argv.index('--levels'); levels = {int(v) for v in argv[i + 1].split(',')}; del argv[i:i + 2]
     if set(themes) - set(THEMES):
         raise SystemExit('themes are %s' % ', '.join(THEMES))
     if len(argv) < 3 or len(argv) % 2 != 1:
         sys.exit(__doc__)
     areas = Areas(argv[0], themes)
+    areas.levels = levels
     is_lev = lambda path: os.path.basename(path).upper().startswith('LEV')
     if 'names' in areas.themes:
         # every file's own labels first, so that a new name near a parcel line keeps clear of the

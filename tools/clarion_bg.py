@@ -297,6 +297,10 @@ def parse_record(d) -> Record:
         p = base + 4*off
         layers[i] = parse_group(d, p, p + 4*ln)
     sections: dict[str, bytes] = {}
+    if gi == 9 and w[7] not in (0, 0xffff) and w[8]:
+        # a level-5 record carries its roads too: the road-shape block of w7/w8 comes first
+        # and is kept as it is (build_record writes it back ahead of the background layers)
+        sections['roads'] = d[4*w[7]:4*w[7] + 4*w[8]]
     for name, (oi, li) in dict(names=(11, 12), s13=(13, 14), points=(15, 16), s17=(17, 18)).items():
         if w[oi] != 0xffff and w[li]:
             sections[name] = d[4*w[oi]:4*w[oi] + 4*w[li]]
@@ -318,8 +322,11 @@ def build_record(r: Record) -> bytes:
         geo += b; off += len(b)//4
     out = bytearray(44)
     gi = r.get('gi', 9)
+    if 'roads' in r['sections']:
+        w[7], w[8] = len(out)//4, len(r['sections']['roads'])//4
+        out += r['sections']['roads']
     if nlayers:
-        w[gi], w[gi + 1] = 11, len(geo)//4
+        w[gi], w[gi + 1] = len(out)//4, len(geo)//4
         out += geo
     else:
         w[gi], w[gi + 1] = 0xffff, 0

@@ -113,8 +113,12 @@ INSIDE = 0x0200     # word 3 bits 11-9 = 1: a link inside a junction, between th
 
 def shape_words(chain, nodes, name_off=0xffff, level=1, cls=None, styles=None, dirs=None, gs=None, ring=False, upper=(), slip=False, inside=False):
     """Section-1 shape words for one link chain: start point, then each link's header and
-    points, with x flags 0x4000/0x2000/0x1000/0x0800 marking link starts, style changes and
-    ends (docs/GEOMETRY.md), and the one-way sense OR'd into bits 15-14 of y.
+    points, with 0x1000/0x0800 on x marking ends (docs/GEOMETRY.md) and bits 15-13 of a link's
+    first x counting the words of the link header before it, [style] key [G] lid. The unit
+    walks a string backwards by them, (x >> 13) + 2 words per point (Navi.exe 0x4fa680, the
+    ring walk that starts guidance), so a style and a G word give 4, not 0x4000 | 0x2000:
+    one short and guidance falls silent after its first prompt. Factory B48R058R: 557 of 557
+    headers with style and G carry 4, 342,473 of 342,473 with style and no G carry 3. The one-way sense is OR'd into bits 15-14 of y.
 
     gs (level 1 only) maps a node occurrence to its guidance word G: occurrence n is the
     start node of link n, occurrence len(chain) the chain's last node. The occurrence's y
@@ -152,7 +156,7 @@ def shape_words(chain, nodes, name_off=0xffff, level=1, cls=None, styles=None, d
         for k, (x, y) in enumerate(pts):
             first = k == 0; link_end = k == len(pts) - 1; chain_end = n == len(chain) - 1
             if level == 1:
-                xf = ((0x4000 if first else 0) | (0x2000 if first and fresh[n] else 0)
+                xf = ((header_words(fresh[n], n in gs) << 13 if first else 0)
                       | (0 if link_end and not chain_end else 0x1000)
                       | (0 if link_end else 0x0800))
                 if link_end and not chain_end: y |= 0x2800 if fresh[n + 1] else 0x0800
