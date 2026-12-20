@@ -261,6 +261,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     # what the coarse and sec4 steps wrote, before the background step: it starts from these each time
     lev_roads = j('LEV3456R.roads.DAT')
     tile_sec4 = {c: j(c + '.sec4.DAT') for c in cells}
+    # the background step's tiles, which the cameras step reads and never changes
+    bg_dir = j('bg')
+    tile_bg = {c: os.path.join(bg_dir, c + '.DAT') for c in cells}
     mmain = j('MMAIN001.DAT')
     shapes = {c: j(c + '.shapes.json') for c in cells}
     signs = {c: j(c + '.signs.json') for c in cells}
@@ -364,7 +367,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         # From the coarse and sec4 steps' own files every time, never from what an earlier run of
         # this step left: with other themes, or with the background turned off, a resumed build
         # must not keep the old run's water or labels.
-        pairs = [(tile_sec4[c], os.path.join(outmap, c + '.DAT'), 'sec4') for c in cells] + [(lev_roads, lev_out, 'coarse')]
+        os.makedirs(bg_dir, exist_ok=True)
+        pairs = [(tile_sec4[c], tile_bg[c], 'sec4') for c in cells] + [(lev_roads, lev_out, 'coarse')]
         for src, _dest, step in pairs:
             if not os.path.exists(src):
                 raise SystemExit('no %s; run from the %s step' % (src, step))
@@ -397,33 +401,39 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             *[f for src, dest, _step in pairs for f in (src, dest)])
 
     def cameras():
-        """Speed and red-light cameras from OSM onto the area's tiles, where the profile sets
-        [build] cameras: the EU 2011 card carries its own in the same layer-25 points and records,
-        and has none in Poland. Runs on what the background step wrote."""
+        """The area's finished tiles: the background step's, with speed and red-light cameras
+        from OSM where the profile sets [build] cameras (the EU 2011 card carries its own in the
+        same layer-25 points and records, and has none in Poland). Every tile is written from
+        the background step's file each time, so a run again, or one with cameras turned off,
+        carries nothing of an earlier run."""
+        for c in cells:
+            if not os.path.exists(tile_bg[c]):
+                raise SystemExit('no %s; run from the background step' % tile_bg[c])
         cam_dir = j('cameras')
         if os.path.isdir(cam_dir):
             shutil.rmtree(cam_dir)
         if not B.get('cameras'):
+            for c in cells:
+                shutil.copyfile(tile_bg[c], os.path.join(outmap, c + '.DAT'))
             print('the profile sets no [build] cameras; the area gets no safety cameras')
             return
         os.makedirs(cam_dir)
         listed = os.path.join(cam_dir, 'cameras.json')
         box = ['--bbox', ','.join(map(str, A['bbox']))] if A.get('bbox') else []
-        run(tool('extract_cameras.py'), need_osm(), listed, *box)
+        # inside the boundary only: beyond it the tiles keep the card's own cameras
+        run(tool('extract_cameras.py'), need_osm(), listed, *box, '--relations', ','.join(map(str, A['relations'])))
         import camera_write
         with open(roads) as f:
             cams, filled = camera_write.load_cameras(listed, json.load(f), P.raw.get('roads', {}).get('speed_unit', 'km/h'))
         print('cameras: %d, %d with a speed from their road, %d of those the class default' % (
             len(cams), len(filled), sum(1 for h in filled.values() if h['source'] == 'class default')))
-        tiles_in = os.path.join(cam_dir, 'in')
-        os.makedirs(tiles_in)
-        for c in cells:
-            os.replace(os.path.join(outmap, c + '.DAT'), os.path.join(tiles_in, c + '.DAT'))
-        report, missing = camera_write.write_cameras_area(cams, tiles_in, outmap, P.fmt)
-        for c in cells:      # a tile without a camera goes back as it was
-            if not os.path.exists(os.path.join(outmap, c + '.DAT')):
-                os.replace(os.path.join(tiles_in, c + '.DAT'), os.path.join(outmap, c + '.DAT'))
-        shutil.rmtree(tiles_in)
+        made = os.path.join(cam_dir, 'out')
+        os.makedirs(made)
+        report, missing = camera_write.write_cameras_area(cams, bg_dir, made, P.fmt)
+        for c in cells:      # a tile without a camera is the background step's as it is
+            got = os.path.join(made, c + '.DAT')
+            shutil.copyfile(got if os.path.exists(got) else tile_bg[c], os.path.join(outmap, c + '.DAT'))
+        shutil.rmtree(made)
         print('cameras placed: %d, outside the area tiles: %d' % (len(cams) - len(missing), len(missing)))
 
     def addr():
