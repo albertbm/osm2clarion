@@ -2082,6 +2082,20 @@ class TestMergeNames(unittest.TestCase):
             self.assertEqual(again, once, 'a second pass gives the same record')
             self.assertEqual(rd_build.STATE.stale_replaced, was + 2, 'only the old road labels count as stale')
 
+    def test_labels_inside_the_area_give_way(self):
+        # --drop-names: the card's labels where gone(x, y) holds go; road labels keep their offsets
+        lake = struct.pack('>HHHHH', 0x8088, 0x2800, 300, 400, 10) + b'LANGAVATN\0'
+        town = struct.pack('>HHHHHH', 0x4068, 0x4800, 1500, 600, 0x69b1, 4) + b'BORG'
+        bg_names = struct.pack('>HH', 6, 2) + b'\xff\xff\x00\x00' * 5 + lake + town
+        plain, _ = background_record(1, 96, 898, 7, 9, sections={'names': bg_names})
+        roads, _ = fa_encode.names_section(['Nyjavegur'], None)
+        was = rd_build.STATE.names_dropped
+        sec = clarion_bg.parse_record(rd_build.merge_names(plain, roads, lambda x, y: x < 1000))['sections']['names']
+        road_len = len(rd_build.labels_unpadded(roads[24:]))
+        self.assertEqual(sec[24:24 + road_len], roads[24:24 + road_len])
+        self.assertEqual(rd_build.labels_unpadded(sec[24:])[road_len:], town, 'only the label outside stays')
+        self.assertEqual(rd_build.STATE.names_dropped, was + 1)
+
     def test_a_fresh_tile_has_nothing_to_replace(self):
         plain, _ = background_record(1, 96, 898, 7, 9)
         new_section, _ = fa_encode.names_section(['Nyjavegur'], [[0] * 9])

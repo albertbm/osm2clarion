@@ -493,7 +493,10 @@ class TestNewLabels(unittest.TestCase):
         from shapely.geometry import Point
         a = self.areas([('village', Point(LON + 0.5 * W, LAT + 0.25 * H), 'Żerniki')])
         new = bg_osm.redraw(a, self.icon_record([(0xc068, 0x4800, 100, 100, 'STARE')]), 1, LON, LAT, W, H, bg_osm.new_stats())
-        self.assertEqual([t for t, _ in self.icons(new)], [0xc00c, 0xc00c, 0xc023, 0xc050])
+        # the card's icon at its kept label stays, its icon with no label goes (0xc023), a class
+        # the background step does not write stays (0xc050)
+        self.assertEqual(self.icons(new)[0], (0xc00c, (100, 100)))
+        self.assertEqual([t for t, _ in self.icons(new)], [0xc00c, 0xc00c, 0xc050])
 
 
     def test_a_name_that_would_run_into_another_is_left_out(self):
@@ -630,3 +633,15 @@ class TestLevel5Record(unittest.TestCase):
         got = [(lv, geo[0]) for lv, geo, _, _ in bg_osm.lev_parcels(lev, clarion_format.get('x08-02'))]
         self.assertEqual([g[0] for g in got], [5, 5])
         self.assertEqual(got[1][1] - got[0][1], 8.0)
+
+
+class TestOldNames(unittest.TestCase):
+    def test_tombstone_keeps_every_offset(self):
+        sec = bg_osm.add_names(None, [(0xa068, 0x4800, 100, 100, b'ZAKOPANE'), (0xa088, 0x4000 | 0x100, 900, 900, b'JEZIORO X')])
+        sec = bg_osm.add_names(sec, [(bg_osm.ROAD_LABEL, 0x2000, 0, 0, b'2=A4')])
+        new, n = bg_osm.tombstone_labels(sec, lambda x, y: x < 500)
+        self.assertEqual((len(new), n), (len(sec), 1))
+        ents = bg_osm.read_names(new)[0]
+        self.assertEqual([e[0] for e in ents], [bg_osm.ROAD_LABEL, 0xa088, bg_osm.ROAD_LABEL])
+        self.assertEqual(ents[2][5], b'2=A4')
+        self.assertEqual(ents[0][5].strip(b'\0'), b'')
