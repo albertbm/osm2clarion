@@ -7,7 +7,8 @@ Each tier under the country is the boundary relations of one admin_level that ca
 code tag ([addr.tree] code, Poland: teryt:terc); a unit sits under the one whose code starts
 with the first `prefix` characters of its own. The places (place=city/town/village nodes)
 go to the lowest unit whose boundary holds them; the places of one name in a unit are one
-row (as on the 2011 card; with [addr.tree] merge_km, only those within that distance), and a unit with none gets one row of its own name at the
+row (as on the 2011 card; with [addr.tree] merge_km, only those within that distance) that
+keeps every namesake's position after its own ([name, lat, lon, lat2, lon2, ...]), and a unit with none gets one row of its own name at the
 middle of its places of any kind. Names are written as the 2011 card spells them: capitals,
 no diacritics (L for Ł), with each tier's patterns ([addr.tree] tiers: strip, a regular
 expression removed, format), and a twin suffix for a unit whose name another unit under the
@@ -98,8 +99,10 @@ def build_spec(units, places, cfg):
         if kind not in rank:
             continue
         n = fold(name)
-        if any(m == n and math.hypot((a - lat) * 111.2, (b - lon) * 111.2 * math.cos(math.radians(lat))) < merge
-               for m, a, b in rows[code]):
+        same = next((r for r in rows[code] if r[0] == n and math.hypot((r[1] - lat) * 111.2, (r[2] - lon) * 111.2
+                                                                        * math.cos(math.radians(lat))) < merge), None)
+        if same is not None:
+            same += [round(lat, 6), round(lon, 6)]      # one row, every namesake's position kept on it
             continue
         rows[code].append([n, round(lat, 6), round(lon, 6)])
     spec, own_rows = {}, []

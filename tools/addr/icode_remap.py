@@ -22,6 +22,8 @@ class Remap:
         self.map = {tuple(a): tuple(b) for a, b in pairs}
         # every row of the new tree: (ladder, name, (lat, lon) or None)
         self.tree = [(tuple(r[0]), r[1], tuple(r[2:4]) or None) for r in tree] if tree is not None else None
+        # every position of a row: its own, then those of the namesakes merged into it
+        self.places = {tuple(r[0]): [tuple(r[i:i + 2]) for i in range(2, len(r) - 1, 2)] for r in tree or ()}
         self.unmatched: set[tuple[int, ...]] = set()       # old rows the new tree has no row of that name for
         # ladder: {frame language: name}, None where the spec gave none
         self.own_names: dict[tuple[int, ...], dict[int, str]] | None = None

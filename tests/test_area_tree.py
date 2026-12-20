@@ -45,7 +45,8 @@ class TestSpec(unittest.TestCase):
 
     def test_places_of_one_name_in_a_unit_are_one_row(self):
         """As on the 2011 card; a kind the profile does not list is no row."""
-        self.assertEqual(self.w['POWIAT WALBRZYSKI']['GLUSZYCA'], [['LOMNICA', 50.6, 16.4]])
+        self.assertEqual(self.w['POWIAT WALBRZYSKI']['GLUSZYCA'], [['LOMNICA', 50.6, 16.4, 50.61, 16.4, 50.7, 16.5]],
+                         'every namesake keeps its position on the one row')
 
     def test_merge_km_keeps_namesakes_far_apart(self):
         """Two of the three villages are 1.1 km apart, the third 13 km."""
@@ -161,6 +162,19 @@ class TestRebuild(unittest.TestCase):
 
 
 class TestRemap(unittest.TestCase):
+    def test_a_row_of_namesakes_gives_a_settle_record_per_position(self):
+        """An address in the second LOMNICA goes to the nearest position, still on LOMNICA's row."""
+        import settle
+        r = icode_remap.Remap([], [[[20, 0, 0], 'GMINA'], [[20, 0, 0, 0], 'LOMNICA', 50.6, 16.4, 50.7, 16.5], [[20, 0, 0, 1], 'ZAGAJE', 50.65, 16.45]])
+        self.assertEqual(r.places[(20, 0, 0, 0)], [(50.6, 16.4), (50.7, 16.5)])
+        self.assertEqual(r.tree[1][2], (50.6, 16.4))
+        recs = settle.tree_records(r, {7: ((20, 0, 0), None)})
+        self.assertEqual(recs, [(7, '', 0, 50.6, 16.4), (7, '', 0, 50.7, 16.5), (7, '', 1, 50.65, 16.45)])
+
+    def test_moves_json_keeps_every_position(self):
+        spec = {'A': {'G': [['LOMNICA', 50.6, 16.4, 50.7, 16.5]]}}
+        self.assertEqual(icode_rebuild.new_points(spec, 1), {(1, 0, 0, 0): ((50.6, 16.4), (50.7, 16.5))})
+
     def test_a_ladder_follows_its_longest_matched_prefix(self):
         r = icode_remap.Remap([((20, 0, 1), (20, 3, 0)), ((20, 0, 1, 5), (20, 3, 0, 2))], [])
         self.assertEqual(r((20, 0, 1, 5)), (20, 3, 0, 2))
