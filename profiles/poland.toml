@@ -22,9 +22,11 @@ point = true
 plain_letters = true    # GENERAŁA is GENERALA on this Latin-1 card, not GENERA?A
 poi_genres = "eu2011"   # petrol stations, shops, banks and the like under this card's own codes
 map_year = 26           # Information > Navigation Version reads "Map Version: 26-27YEAR" (the factory card: 11-12YEAR)
-background = "green,water,built,rail,sites,borders,names"   # these parts of the background redrawn from OSM inside Poland (levels 1 to 4); see tools/bg_osm.py
+background = "green,water,built,rail,sites,borders,names"   # these parts of the background redrawn from OSM inside Poland (levels 1 to 5); see tools/bg_osm.py
 background_admin = "4,6,7"   # admin_level of voivodeship, powiat and gmina borders (level 8 in Poland is each town and village)
 ev = true               # charging stations (Destination > Charging Station); the 2011 card has none in Poland
+cameras = true          # speed and red-light cameras from OSM (Settings > Navigation > Safety Guide); the 2011 card has none in Poland
+frway = true            # Destination > M-way Entrance/Exit lists today's A and S roads (the 2011 card: 23 routes)
 
 [source]
 osm = "build/poland.osm.pbf"

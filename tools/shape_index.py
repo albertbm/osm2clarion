@@ -23,8 +23,9 @@ def label_text(name):
 
 
 def label_name(label):
-    """The street name of a `1=NAME;2=REF` label, or the label itself."""
-    part = label.split(';')[0]
+    """The street name of a `1=NAME;2=REF` label, or the label itself, spelt as text() spells
+    it: a map_letters slot is read back as its letter (clarion_format.unslot)."""
+    part = clarion_format.unslot(label.split(';')[0])
     return part[2:] if part.startswith('1=') else part
 
 

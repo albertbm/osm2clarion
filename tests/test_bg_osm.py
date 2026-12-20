@@ -599,6 +599,38 @@ class TestBuildStep(unittest.TestCase):
                 self.assertEqual(seen[7:], ['extract', 'apply'])
 
 
+class TestLevel5Record(unittest.TestCase):
+    """A level-5 record carries its roads (w7/w8) ahead of the background layers (w9/w10)."""
+
+    def test_roads_block_is_kept_ahead_of_the_layers(self):
+        import clarion_bg
+        hdr = [0] * 22
+        hdr[2] = 0xfa
+        for i in (11, 13, 15, 17):
+            hdr[i] = 0xffff
+        roads = bytes(range(8))
+        rec: clarion_bg.Record = {'hdr': hdr, 'nlayers': 2, 'gi': 9,
+               'layers': {1: {'raw': b'\x00\x00\x00\x00\x11\x22\x33\x44'}},
+               'sections': {'roads': roads}}
+        b = clarion_bg.build_record(rec)
+        w = struct.unpack_from('>22H', b)
+        self.assertEqual((w[7], w[8]), (11, 2))
+        self.assertEqual((w[9], w[10]), (13, 4))
+        self.assertEqual(b[44:52], roads)
+        back = clarion_bg.parse_record(b)
+        self.assertEqual(back['sections']['roads'], roads)
+        self.assertEqual(clarion_bg.build_record(back), b)
+
+    def test_lev_parcels_reads_level_5_one_record_a_parcel(self):
+        lev = {'sections': [{'id': 1, 'levels': [{'level': 5, 'dirs': [
+            {'y': 32, 'x': 65416, 'cols': 2, 'pairs': 2,
+             'rows': [[{'plain': bytes(4) + b'\x00\xfa' + bytes(38)}, {'plain': bytes(4) + b'\x00\xfa' + bytes(38)}]]}]}]}]}
+        import clarion_format
+        got = [(lv, geo[0]) for lv, geo, _, _ in bg_osm.lev_parcels(lev, clarion_format.get('x08-02'))]
+        self.assertEqual([g[0] for g in got], [5, 5])
+        self.assertEqual(got[1][1] - got[0][1], 8.0)
+
+
 if __name__ == '__main__':
     unittest.main()
 

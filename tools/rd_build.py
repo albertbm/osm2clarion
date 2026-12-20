@@ -540,7 +540,12 @@ def ramp_kinds(ways, slips):
     motorway_link whose connector touches motorways only is a loop back onto the one road, or
     a connector between two. Factory Finland has code 6 on 98 of 105 such loops, and code 2 on
     34 of 34 connectors where its map has motorways at both ends too (51 of 78 over all). Any
-    other way in `slips` is a slip, of the class level 4 gives it."""
+    other way in `slips` is a slip, of the class level 4 gives it.
+
+    One road at both ends is still a connector where the road stops and starts again on the
+    links: two motorway ways of the same ref, each ending at the links with no motorway way going
+    on from there (S1 at Tychy, 50.157,19.146: the links named Tyska carry it). As a loop the
+    road would be cut on level 2 and above."""
     links = [w for w in ways if w['hw'].endswith('_link')]
     at = collections.defaultdict(list)
     for w in ways:
@@ -557,11 +562,19 @@ def ramp_kinds(ways, slips):
     for w in links:
         for p in map(tuple, w['nodes']):
             touched[find(w['id'])].update((v['hw'], v.get('ref')) for v in at[p] if not v['hw'].endswith('_link'))
+    ends = collections.Counter()            # link group: motorway way ends with no motorway going on
+    for w in links:
+        for p in map(tuple, w['nodes']):
+            mw = [v for v in at[p] if v['hw'] == 'motorway']
+            if len(mw) == 1 and p in (tuple(mw[0]['nodes'][0]), tuple(mw[0]['nodes'][-1])):
+                ends[find(w['id']), p] = 1
+    stops = collections.Counter(g for g, _ in ends)
     out = {}
     for w in links:
-        roads = touched[find(w['id'])]
+        g = find(w['id'])
+        roads = touched[g]
         if w['hw'] == 'motorway_link' and roads and all(hw == 'motorway' for hw, _ in roads):
-            out[w['id']] = 'loop' if len(roads) == 1 else 'connector'
+            out[w['id']] = 'loop' if len(roads) == 1 and stops[g] < 2 else 'connector'
         elif w['id'] in slips:
             out[w['id']] = 'slip6' if fa_encode.coarse_levels(w['hw'], w.get('ref'), w.get('junction'), w['id']) else 'slip'
     return out
@@ -1634,7 +1647,7 @@ def shape_index_record(level, pc, ix, groups, ids, links, label_of, no_names):
         keys = [links[g[0]][0]] + [key for k in g for key in links[k][8] + [links[k][1]]]
         assert len(keys) == len(S['points'])
         lab = '' if no_names else (label_of[S['chain']] or '')
-        lab = FMT.text(lab).decode(FMT.codec)    # as the tile spells it: QY7 Latin-1 has no en dash
+        lab = FMT.label(lab).decode(FMT.codec)    # as the tile spells it: QY7 Latin-1 has no en dash
         shapes.append(dict(name=links[g[0]][4], label=lab, layer=S['layer'], cls=S['cls'], at=S['at'],
                            links=[dict(id=ids[k], way=links[k][3]) for k in g],
                            points=[dict(word=wd, link=lid, role=role, lon=pt[0], lat=pt[1])

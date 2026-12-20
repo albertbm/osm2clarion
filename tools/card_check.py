@@ -1591,8 +1591,9 @@ def load_osm_roads(path, fmt=None):
 
 
 def road_key(label):
-    """What names a road across shapes and levels: its route number, or else its name."""
-    parts = dict(p.split('=', 1) for p in label.split(';') if '=' in p)
+    """What names a road across shapes and levels: its route number, or else its name (a
+    map_letters slot read back as its letter, as the OSM names are spelt)."""
+    parts = dict(p.split('=', 1) for p in clarion_format.unslot(label).split(';') if '=' in p)
     return '2=' + parts['2'] if parts.get('2') else '1=' + parts['1'].upper() if parts.get('1') else None
 
 
