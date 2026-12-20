@@ -10,9 +10,11 @@ device itself. Relations that put the same heading on one device give one camera
 headings give one camera each way. A relation whose from and to are one point gives no
 heading.
 
-    extract_cameras.py PBF OUT.json [--bbox lon0,lat0,lon1,lat1 ...]
+    extract_cameras.py PBF OUT.json [--bbox lon0,lat0,lon1,lat1 ...] [--relations ID,ID]
 
 --bbox may repeat; a node (or a relation's device node) outside every box is dropped.
+With --relations only the cameras inside those boundary relations are kept (an area build:
+the card's own cameras stay beyond the border, so one of OSM's there would be a second).
 Needs osmium.
 """
 import json
@@ -44,8 +46,21 @@ def heading(v):
         return None
 
 
+def inside(cams, region):
+    """The cameras that lie in the region (a shapely geometry), and how many do not."""
+    import shapely
+    shapely.prepare(region)
+    kept = [c for c in cams if shapely.intersects_xy(region, c['lon'], c['lat'])]
+    return kept, len(cams) - len(kept)
+
+
 def main(argv):
     import osmium
+    relation_ids = None
+    if '--relations' in argv:
+        i = argv.index('--relations')
+        relation_ids = {int(v) for v in argv[i + 1].split(',')}
+        del argv[i:i + 2]
     boxes = []
     while '--bbox' in argv:
         i = argv.index('--bbox')
@@ -56,18 +71,26 @@ def main(argv):
     nodes: dict[int, tuple[float, float, dict[str, str]]] = {}       # id -> (lon, lat, tags)
     relations = []   # (id, tags, [(ref, role)])
 
-    class H(osmium.SimpleHandler):
-        def node(self, n):
-            lon, lat = n.location.lon, n.location.lat
-            if in_boxes(lon, lat, boxes):
-                nodes[n.id] = (lon, lat, {t.k: t.v for t in n.tags})
-
+    # two passes, so only the nodes a camera needs are kept: a whole country's nodes do
+    # not fit in memory (Poland ran out of 16 GB)
+    class R(osmium.SimpleHandler):
         def relation(self, r):
             if 'enforcement' not in r.tags:
                 return
             relations.append((r.id, dict(r.tags), [(m.ref, m.role) for m in r.members if m.type == 'n']))
 
-    H().apply_file(src, locations=True)
+    R().apply_file(src)
+    wanted = {ref for _, _, members in relations for ref, _ in members}
+
+    class N(osmium.SimpleHandler):
+        def node(self, n):
+            if n.id not in wanted and n.tags.get('highway') != 'speed_camera':
+                return
+            lon, lat = n.location.lon, n.location.lat
+            if in_boxes(lon, lat, boxes):
+                nodes[n.id] = (lon, lat, {t.k: t.v for t in n.tags})
+
+    N().apply_file(src)
 
     used_devices = set()
     cams = []
@@ -118,6 +141,10 @@ def main(argv):
                           direction_bearing_deg=dirn, speed_limit_kmh=_kmh(tags.get('maxspeed')),
                           osm_source=dict(node=nid, tags=tags)))
 
+    if relation_ids:
+        import osm_roads
+        cams, outside = inside(cams, osm_roads.region(src, relation_ids))
+        print('outside the relations, left out:', outside)
     with open(dest, 'w') as f:
         json.dump(cams, f, indent=1, ensure_ascii=False)
     print('cameras', len(cams), 'with direction', sum(1 for c in cams if c['direction_bearing_deg'] is not None),
