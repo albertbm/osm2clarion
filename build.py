@@ -239,6 +239,19 @@ def area_cws(P, args):
     return raw.get('cws_url'), raw.get('cws_apn')
 
 
+def tree_refusal(B, addr_conf, addr_area):
+    """Why an [addr.tree] build cannot go on, or None. Every file of the card that names rows
+    of the area tree must be written anew with it: one the card keeps would name rows by the
+    factory tree, which now are other places."""
+    if addr_conf.get('municipality'):
+        return '[addr.tree] needs the whole country\'s addresses: --addr-area %s is one municipality' % addr_area
+    off = [k for k in ('inter', 'point', 'ev', 'frway') if not B.get(k)]
+    if off:
+        return ('[addr.tree] rewrites the area tree, so the card\'s %s files would name the wrong rows: set [build] %s'
+                % (', '.join(off), ', '.join(k + ' = true' for k in off)))
+    return None
+
+
 def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=None, cws=(None, None), local=None):
     """The steps for a profile in area mode: factory tiles stay, one area's roads are rebuilt."""
     areas = P.areas
@@ -280,6 +293,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     # Local address builds deliberately leave the rest of the country without street rows.
     country_addr = (addr_area == area and not areas[addr_area].get('municipality')
                     and (P.name not in areas or addr_area == P.name))
+    if want_icode and tree_refusal(B, areas[addr_area], addr_area):
+        raise SystemExit(tree_refusal(B, areas[addr_area], addr_area))
 
     def need_osm():
         path = osm or P.osm
@@ -485,7 +500,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         os.makedirs(icode_dir)
         spec = os.path.join(icode_dir, 'tree.json')
         run(tool('addr/tree_osm.py'), need_osm(), spec, '--profile', prof)
-        run(tool('addr/icode_rebuild.py'), base, icode_dir, '--iso', str(P.country), '--spec', spec)
+        twin = P.raw['addr']['tree'].get('twin', {}).get('suffix')
+        run(tool('addr/icode_rebuild.py'), base, icode_dir, '--iso', str(P.country), '--spec', spec,
+            *(['--twin-suffix', twin] if twin else []))
 
     def addr_card():
         """What the addr, inter, point, ev and frway steps left for the card: {card path: file} and {DIR:NAME: plain

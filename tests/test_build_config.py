@@ -197,5 +197,18 @@ class TestCameras(unittest.TestCase):
                          {'a': (1, 'posted'), 'b': (2, 'class default')})
 
 
+class TestAreaTree(unittest.TestCase):
+    def test_tree_needs_every_step_that_names_rows(self):
+        on = {'inter': True, 'point': True, 'ev': True, 'frway': True}
+        self.assertIsNone(build.tree_refusal(on, {}, 'poland'))
+        why = build.tree_refusal(dict(on, ev=False, frway=False), {}, 'poland')
+        self.assertIn('ev, frway', why)
+        self.assertIn('set [build] ev = true, frway = true', why)
+
+    def test_tree_needs_the_whole_country(self):
+        on = {'inter': True, 'point': True, 'ev': True, 'frway': True}
+        self.assertIn('one municipality', build.tree_refusal(on, {'municipality': 'X'}, 'x'))
+
+
 if __name__ == '__main__':
     unittest.main()
