@@ -74,7 +74,7 @@ import cws_sys
 import clarion_profile
 
 GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'consent', 'cws', 'check']
-AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'addr', 'inter', 'point', 'ev', 'frway', 'master',
+AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'cameras', 'icons', 'addr', 'inter', 'point', 'ev', 'frway', 'master',
               'card', 'cws', 'check']
 
 
@@ -239,7 +239,7 @@ def area_cws(P, args):
     return raw.get('cws_url'), raw.get('cws_apn')
 
 
-def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=None, cws=(None, None)):
+def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=None, cws=(None, None), local=None):
     """The steps for a profile in area mode: factory tiles stay, one area's roads are rebuilt."""
     areas = P.areas
     if area is None and len(areas) == 1: area = next(iter(areas))
@@ -249,7 +249,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     cells = A['cells']
     if not cells:
         raise SystemExit('area %s lists no cells' % area)
-    B = P.build
+    B = merge(P.raw, local or {}).get('build', {})    # the local file's [build] wins
     outmap = os.path.join(work, 'MAPAL001')
     fac = os.path.join(work, 'factory')
     j = lambda *a: os.path.join(work, *a)
@@ -261,6 +261,12 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     # what the coarse and sec4 steps wrote, before the background step: it starts from these each time
     lev_roads = j('LEV3456R.roads.DAT')
     tile_sec4 = {c: j(c + '.sec4.DAT') for c in cells}
+    # the background step's tiles, which the cameras step reads and never changes
+    bg_dir = j('bg')
+    tile_bg = {c: os.path.join(bg_dir, c + '.DAT') for c in cells}
+    # and the cameras step's, which the icons step reads to make the finished tiles
+    cam_tiles = j('cam')
+    tile_cam = {c: os.path.join(cam_tiles, c + '.DAT') for c in cells}
     mmain = j('MMAIN001.DAT')
     shapes = {c: j(c + '.shapes.json') for c in cells}
     signs = {c: j(c + '.signs.json') for c in cells}
@@ -364,7 +370,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         # From the coarse and sec4 steps' own files every time, never from what an earlier run of
         # this step left: with other themes, or with the background turned off, a resumed build
         # must not keep the old run's water or labels.
-        pairs = [(tile_sec4[c], os.path.join(outmap, c + '.DAT'), 'sec4') for c in cells] + [(lev_roads, lev_out, 'coarse')]
+        os.makedirs(bg_dir, exist_ok=True)
+        pairs = [(tile_sec4[c], tile_bg[c], 'sec4') for c in cells] + [(lev_roads, lev_out, 'coarse')]
         for src, _dest, step in pairs:
             if not os.path.exists(src):
                 raise SystemExit('no %s; run from the %s step' % (src, step))
@@ -395,6 +402,84 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         run(tool('bg_osm.py'), 'apply', '--profile', prof, areas_file, '--themes', themes,
             '--jobs', jobs_for(B, os.cpu_count() or 1, 4),      # each process holds the shapes: 3 GB for Poland
             *[f for src, dest, _step in pairs for f in (src, dest)])
+
+    def cameras():
+        """The area's tiles after the background step, with speed and red-light cameras
+        from OSM where the profile sets [build] cameras (the EU 2011 card carries its own in the
+        same layer-25 points and records, and has none in Poland). Every tile is written from
+        the background step's file each time, so a run again, or one with cameras turned off,
+        carries nothing of an earlier run. The icons step makes the finished tiles of these."""
+        for c in cells:
+            if not os.path.exists(tile_bg[c]):
+                raise SystemExit('no %s; run from the background step' % tile_bg[c])
+        os.makedirs(cam_tiles, exist_ok=True)
+        cam_dir = j('cameras')
+        if os.path.isdir(cam_dir):
+            shutil.rmtree(cam_dir)
+        if not B.get('cameras'):
+            for c in cells:
+                shutil.copyfile(tile_bg[c], tile_cam[c])
+            print('the profile sets no [build] cameras; the area gets no safety cameras')
+            return
+        os.makedirs(cam_dir)
+        listed = os.path.join(cam_dir, 'cameras.json')
+        box = ['--bbox', ','.join(map(str, A['bbox']))] if A.get('bbox') else []
+        # inside the boundary only: beyond it the tiles keep the card's own cameras
+        run(tool('extract_cameras.py'), need_osm(), listed, *box, '--relations', ','.join(map(str, A['relations'])))
+        import camera_write
+        with open(roads) as f:
+            cams, filled = camera_write.load_cameras(listed, json.load(f), P.raw.get('roads', {}).get('speed_unit', 'km/h'))
+        print('cameras: %d, %d with a speed from their road, %d of those the class default' % (
+            len(cams), len(filled), sum(1 for h in filled.values() if h['source'] == 'class default')))
+        made = os.path.join(cam_dir, 'out')
+        os.makedirs(made)
+        report, missing = camera_write.write_cameras_area(cams, bg_dir, made, P.fmt)
+        for c in cells:      # a tile without a camera is the background step's as it is
+            got = os.path.join(made, c + '.DAT')
+            shutil.copyfile(got if os.path.exists(got) else tile_bg[c], tile_cam[c])
+        shutil.rmtree(made)
+        print('cameras placed: %d, outside the area tiles: %d' % (len(cams) - len(missing), len(missing)))
+    def icons():
+        """The area's finished tiles: the cameras step's, with facility icons (restaurants,
+        hotels, hospitals, rest areas) from OSM where the profile sets [build] map_icons;
+        [icons] chains gives chain outlets their own icon code (the BICON001.DAT on the card
+        needs a PNG under each code). The card's own icons of those kinds inside the area's
+        boundary go first. Every tile is written from the cameras step's file each time, so a
+        run again, or one with the option turned off, carries nothing of an earlier run."""
+        for c in cells:
+            if not os.path.exists(tile_cam[c]):
+                raise SystemExit('no %s; run from the cameras step' % tile_cam[c])
+        icon_dir = j('icons')
+        if os.path.isdir(icon_dir):
+            shutil.rmtree(icon_dir)
+        if not B.get('map_icons'):
+            for c in cells:
+                shutil.copyfile(tile_cam[c], os.path.join(outmap, c + '.DAT'))
+            print('the profile sets no [build] map_icons; the area gets no facility icons')
+            return
+        os.makedirs(icon_dir)
+        listed = os.path.join(icon_dir, 'icons.json')
+        boundary = os.path.join(icon_dir, 'boundary.wkb')
+        chains = os.path.join(icon_dir, 'chains.json')
+        with open(chains, 'w') as f:
+            json.dump(P.raw.get('icons', {}).get('chains', []), f)
+        box = ['--bbox', ','.join(map(str, A['bbox']))] if A.get('bbox') else []
+        # one boundary for both: the icons taken from OSM and the card's own that make way for them
+        run(tool('map_icons.py'), 'extract', need_osm(), listed, '--chains', chains, *box,
+            '--relations', ','.join(map(str, A['relations'])), '--boundary-out', boundary,
+            *(['--plain', ','.join(P.raw['icons']['plain'])] if 'plain' in P.raw.get('icons', {}) else []))
+        import map_icons
+        with open(listed) as f:
+            icons_list = json.load(f)
+        made = os.path.join(icon_dir, 'out')
+        kinds = map_icons.replaced_kinds(tuple(P.raw['icons']['plain'])) if 'plain' in P.raw.get('icons', {}) else None
+        report = map_icons.write_icons_area(icons_list, cam_tiles, made, P.fmt, boundary=map_icons.load_boundary(boundary), kinds=kinds)
+        for c in cells:      # a tile without an icon is the cameras step's as it is
+            got = os.path.join(made, c + '.DAT')
+            shutil.copyfile(got if os.path.exists(got) else tile_cam[c], os.path.join(outmap, c + '.DAT'))
+        shutil.rmtree(made)
+        print('icons placed: %s' % ', '.join('%s %d' % kv for kv in sorted(report.items())))
+
 
     def addr():
         if os.path.isdir(addr_dir):
@@ -596,7 +681,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         print('checked; card renamed to', out)
 
     return [('factory', factory), ('osm', osm_step), ('strip', strip), ('roads', roads_step),
-            ('coarse', coarse), ('sec4', sec4), ('background', background), ('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway),
+            ('coarse', coarse), ('sec4', sec4), ('background', background), ('cameras', cameras), ('icons', icons), ('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway),
             ('master', master), ('card', card_step), ('cws', cws_step), ('check', check)]
 
 
@@ -698,7 +783,7 @@ def make_config(P, local, cells, base, osm, work) -> GenerateConfig:
 
 def generate_steps(P, prof, base, out, work, areas, osm, local, args):
     """The steps for a profile in generate mode: the chain every Iceland card is built by."""
-    B = P.build
+    B = merge(P.raw, local).get('build', {})    # the local file's [build] wins
     cfg = make_config(P, local, P.cells, base, osm, work)
     naming = cfg['card_naming']
     pattern = re.compile(r'%s-(\d{3})-(%s)-(.+)\.img$' % (naming['prefix'], '|'.join(naming['units'])))
@@ -1077,7 +1162,7 @@ def main():
     if mode == 'area':
         plan = area_steps(P, prof, base, out, work, args.get('area'), args.get('osm'),
                           args.get('addresses') and os.path.abspath(expand(args['addresses'])),
-                          args.get('addr-area'), cws=area_cws(P, args))
+                          args.get('addr-area'), cws=area_cws(P, args), local=load_local(P, args.get('local')))
     else:
         local = load_local(P, args.get('local'))
         plan, before = generate_steps(P, prof, base, out, work, args.get('area'), args.get('osm'), local, args)

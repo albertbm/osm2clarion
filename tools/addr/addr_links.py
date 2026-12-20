@@ -570,9 +570,10 @@ def house_rows(links, e, reach=None):
     return grouped, cands, unmatched
 
 
-def records(links, e, grouped):
+def records(links, e, grouped, points=True):
     """One range per link from the rows of house_rows: its items the right and left side
-    seen along its references."""
+    seen along its references. points=False leaves out each range's houses (num, lat, lon,
+    along, side), which only build_addr_area0.py reads: a whole country's are gigabytes."""
     out = []
     for rows in grouped.values():
         chain = rows[0][5]
@@ -599,8 +600,9 @@ def records(links, e, grouped):
                         la=R['code'][0], lo_word=R['code'][1], refs=refs, shape_at=S['at'], link=L['id'],
                         way=L['way'], label=S['label'], addresses=len(real), max_metres=round(max(r[1] for r in rows), 1),
                         of=[r[6] for r in real or rows],
-                        points=[dict(num=r[2], lat=r[3]['lat'], lon=r[3]['lon'], along=r[0],
-                                     side='left' if r[4] * turn > 0 else 'right') for r in real])
+                        **({'points': [dict(num=r[2], lat=r[3]['lat'], lon=r[3]['lon'], along=r[0],
+                                            side='left' if r[4] * turn > 0 else 'right') for r in real]}
+                           if points else {}))
         out.append(links.used[id(chain)])
     return sorted(out, key=lambda r: (r['la'], r['lo_word'], r['shape_at'], r['link']))
 
