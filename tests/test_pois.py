@@ -437,11 +437,17 @@ class TestOrphanLadder(unittest.TestCase):
     """A POI moved to the nearest town moves in the category search too."""
 
     def test_the_category_records_take_the_new_ladder(self):
+        self.check(0)
+
+    def test_a_longer_base_structure_moves_the_search_frames_with_it(self):
+        self.check(256)
+
+    def check(self, grow):
         import contextlib, io
         import shapely
         from shapely.geometry import box
         import build_poicap
-        for name, mod in (('point_io', point_io), ('cb', clarion_bg)):
+        for name, mod in (('point_io', point_io), ('cb', clarion_bg), ('poi_point', poi_point)):
             self.addCleanup(setattr, build_poicap, name, getattr(build_poicap, name, None))
             setattr(build_poicap, name, mod)
         munis = {'Reykjavíkurborg': box(-22.1, 64.0, -21.6, 64.3), 'Akureyrarbær': box(-18.3, 65.6, -18.0, 65.75),
@@ -453,7 +459,10 @@ class TestOrphanLadder(unittest.TestCase):
             merged, _ = poi_point.merge(TestPoiPoint.base_file(TestPoiPoint()), pois, TestPoiPoint.FOLD,
                                         municipalities=list(munis.items()), allow_placeholder_refs=True,
                                         allow_missing_ladder=True)
-            final = build_poicap.fix_orphan_ladders(merged, munis, pois)
+            real = point_io.assemble
+            point_io.assemble = lambda *a, **k: (lambda r: (r[0] + b'\0' * grow,) + tuple(r[1:]))(real(*a, **k))
+            self.addCleanup(setattr, point_io, 'assemble', real)
+            final = build_poicap.fix_orphan_ladders(merged, munis, pois, TestPoiPoint.FOLD)
         p = point_io.Point(final)
         hotel = len(p.names) - 1
         akureyri = (0, 3, 0)
