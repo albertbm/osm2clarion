@@ -445,6 +445,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             return
         areas_file = bg_extract()
         run(tool('bg_osm.py'), 'apply', '--profile', prof, areas_file, '--themes', themes,
+            *(['--level6'] if B.get('background_level6') else []),
             '--jobs', jobs_for(B, os.cpu_count() or 1, 4),      # each process holds the shapes: 3 GB for Poland
             *[f for src, dest, _step in pairs for f in (src, dest)])
 
@@ -750,7 +751,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         # fails does not hide what the others find
         checks = []      # (the GB it takes on a country of Poland's size, the command)
         checks.append((13, tool('card_check.py'), '--tiles', *ours, '--lev', lev_cells, '--roads', roads))
-        checks.append((3, tool('card_check.py'), '--card', part, '--base', base, '--cells', ','.join(cells)))
+        # with background_level6 the background step draws level 6 (one record for the whole card) from OSM
+        redrawn = ['--redrawn', '6'] if B.get('background') and B.get('background_level6') else []
+        checks.append((3, tool('card_check.py'), '--card', part, '--base', base, '--cells', ','.join(cells), *redrawn))
         checks.append((9, tool('drive_check.py'), '--tiles', *ours, '--lev', lev_cells))
         for name in sorted(addr_card()[1]):
             if not name.startswith('REFER001:'):
