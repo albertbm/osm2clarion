@@ -179,6 +179,45 @@ class TestFormats(unittest.TestCase):
         import bg_osm
         self.assertEqual(bg_osm.fold('Park Władysława w Łodzi, Ółta'), b'PARK WLADYSLAWA W LODZI, OLTA')
 
+    def test_list_letters_needs_map_letters(self):
+        import tomllib
+        path = os.path.join(clarion_profile.ROOT, 'profiles', 'poland.toml')
+        with open(path, 'rb') as f:
+            data = tomllib.load(f)
+        data['build'] = dict(data['build'], list_letters=True)
+        data['build'].pop('map_letters', None)
+        try:
+            with self.assertRaises(SystemExit) as e:
+                clarion_profile.Profile(data, path)
+            self.assertIn('map_letters', str(e.exception))
+            data['build'].update(map_letters='pl', upper_names=True)
+            clarion_profile.Profile(data, path)
+            self.assertTrue(clarion_format.LIST_LETTERS)
+        finally:
+            clarion_format.list_letters(False)
+            clarion_format.map_letters('')
+
+    def test_list_letters(self):
+        import addre_io
+        import point_v5
+        self.assertRaises(ValueError, clarion_format.list_letters, True)   # needs map_letters
+        try:
+            clarion_format.map_letters('pl')
+            self.assertEqual(QY7.text('ŁÓDŹ'), b'L\xd3DZ')             # off: text() folds
+            clarion_format.list_letters(True)
+            self.assertEqual(os.environ[clarion_format.LIST_LETTERS_ENV], '1')
+            self.assertEqual(QY7.text('ŁÓDŹ'), b'\xa3\xd3D\xb1')
+            self.assertEqual(point_v5.facility_text('ŻABKA'), b'\xb3ABKA')
+            stored = QY7.text('ŚLĘŻNA').decode('latin-1')
+            self.assertEqual(addre_io.fold_key(stored), 'SLEZNA')       # the key stays what the keyboard types
+            self.assertEqual(point_v5.search_key(QY7.text('ŁÓDŹ KALISKA').decode('latin-1')), 'LODZ KALISKA')
+            self.assertEqual(clarion_format.unslot_key('\xa3\xa4\xa2\xbc\xa9\xa5\xb1\xb3\xd3'), 'LACSENZZ\xd3')
+        finally:
+            clarion_format.list_letters(False)
+            clarion_format.map_letters('')
+        self.assertNotIn(clarion_format.LIST_LETTERS_ENV, os.environ)
+        self.assertEqual(QY7.text('ŁÓDŹ'), b'L\xd3DZ')
+
     def test_deflate(self):
         for fmt, magic, pad in ((QY7, b'\x78\x9c', 4), (QY8, b'\x58\x85', 2)):
             for n in range(1, 40):

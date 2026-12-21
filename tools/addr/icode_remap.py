@@ -27,6 +27,7 @@ class Remap:
         self.unmatched: set[tuple[int, ...]] = set()       # old rows the new tree has no row of that name for
         # ladder: {frame language: name}, None where the spec gave none
         self.own_names: dict[tuple[int, ...], dict[int, str]] | None = None
+        self.spell: dict[tuple[int, ...], str] = {}       # ladder: the name with its own letters (moves.json "spell")
 
     @property
     def rebuilt(self):
@@ -55,6 +56,7 @@ class Remap:
         r.unmatched = {tuple(a) for a in m.get('unmatched', ())}
         if 'own_names' in m:
             r.own_names = {tuple(a): {int(k): v for k, v in t.items()} for a, t in m['own_names']}
+        r.spell = {tuple(a): d for a, d in m.get('spell', [])}
         return r
 
 

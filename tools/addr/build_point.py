@@ -35,6 +35,7 @@ import clarion_bg  # noqa: E402
 import clarion_profile  # noqa: E402
 import fatread  # noqa: E402
 import icode_io  # noqa: E402
+import clarion_format  # noqa: E402
 import icode_remap  # noqa: E402
 import inter_io  # noqa: E402
 import point_v5  # noqa: E402
@@ -154,6 +155,14 @@ def untwin(name, twin):
     return name[:-len(twin)] if twin and name.endswith(twin) else name
 
 
+def list_name(remap, lad, name):
+    """A row's name for the lists: with [build] list_letters its own letters in the font
+    slots (moves.json spell); without it the folded name, as before."""
+    if not clarion_format.LIST_LETTERS:
+        return name
+    return clarion_format.list_text(remap.spell.get(lad, name))
+
+
 def rebuilt_adm(names, remap, codec='latin-1', twin=''):
     """The ADM name records of a tree written anew (icode_rebuild.py): as the card has them,
     a record for every row at the depths the frame lists (Poland: gminas and settlements),
@@ -171,7 +180,7 @@ def rebuilt_adm(names, remap, codec='latin-1', twin=''):
             continue
         if len(lad) == deepest and name == untwin(named[lad[:-1]], twin):
             continue
-        out.append(adm_new(lad, name.encode(codec, 'replace')))
+        out.append(adm_new(lad, list_name(remap, lad, name).encode(codec, 'replace')))
     if remap.own_names is not None:
         # other languages from the tree (OSM name:de and the like), by the same rule
         for lad, langs in remap.own_names.items():
@@ -205,7 +214,7 @@ def tree_settlements(remap, tile_recs, fmt, skipped, st):
             st['settlements without a road'] += 1
             continue
         refs, _fx, _fy, (gla, glo) = got
-        out.append(dict(name=fmt.text(name), levels=lad, category=point_v5.SETTLEMENT,
+        out.append(dict(name=fmt.text(list_name(remap, lad, name)), levels=lad, category=point_v5.SETTLEMENT,
                         subcategory=0xffff, lat=la, lon=lo, xw=0x800 | max(0, min(2047, round(x))),
                         y=max(0, min(2047, round(y))), glat=gla, glon=glo, refs=refs, items=b'', address=b'',
                         tel=(0xffff, 0xffff), flags=0x0c, tail=None))

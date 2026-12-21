@@ -132,6 +132,43 @@ def map_letters(name):
         os.environ.pop(MAP_LETTERS_ENV, None)
 
 
+# [build] list_letters = true: names in the address, crossing and POI lists (ADDRE, INTER,
+# POINT, ICODE/ICADM, EV, FRWAY) take the same slots, through Format.text. The unit draws
+# those lists with the same font; their search keys stay ASCII (addre_io.fold_key reads a
+# slot back as its plain letter, unslot_key).
+LIST_LETTERS_ENV = 'O2C_LIST_LETTERS'
+LIST_LETTERS = os.environ.get(LIST_LETTERS_ENV) == '1'
+
+
+def list_letters(on):
+    """Turn slot letters in list names on (needs a map_letters set) or off."""
+    global LIST_LETTERS
+    if on and not MAP_LETTERS:
+        raise ValueError('list_letters needs [build] map_letters')
+    LIST_LETTERS = bool(on)
+    if LIST_LETTERS:
+        os.environ[LIST_LETTERS_ENV] = '1'
+    else:
+        os.environ.pop(LIST_LETTERS_ENV, None)
+
+
+def unslot_key(s):
+    """A stored name with each slot read back as its plain letter (\xa3 -> L): the key the
+    keyboard types. Unchanged unless list_letters is on: without it no list name holds a slot,
+    and a symbol there (®, §, ½) is the symbol."""
+    if not (MAP_LETTERS and LIST_LETTERS):
+        return s
+    import unicodedata
+    back = {v: PLAIN.get(k) or NAME_FOLD.get(k) or unicodedata.normalize('NFKD', k)[0]
+            for k, v in MAP_LETTERS.items() if k not in MAP_GLYPH}
+    return ''.join(back.get(c) or c for c in s)
+
+
+def list_text(s):
+    """A list name with the slots of list_letters (text before Latin-1 encoding)."""
+    return slot_letters(s) if LIST_LETTERS else s
+
+
 def slot_letters(s):
     """A map label with its letters moved to the font slots of map_letters, in upper case
     as the map font has them; unchanged when no set is on."""
@@ -204,9 +241,12 @@ class Format:
         self.lane_one_exit = lane_one_exit  # a lane entry may have a single exit: none of 19,286 on QY8, 7,972 of 17,078 on QY7
         self.bg_by_type = bg_by_type    # a polygon or line layer opens a subgroup per shape type; else one with types mixed
 
-    def text(self, s):
+    def text(self, s, list_name=True):
         """Label bytes. A letter outside Latin-1 takes the factory's spelling (NAME_FOLD), or
-        else loses its accent rather than the label."""
+        else loses its accent rather than the label. With list_letters a list name takes the
+        font slots; list_name=False (signposts: not seen drawn with slots) leaves them out."""
+        if LIST_LETTERS and list_name:
+            s = slot_letters(s)
         try:
             return s.encode(self.codec)
         except UnicodeEncodeError:
