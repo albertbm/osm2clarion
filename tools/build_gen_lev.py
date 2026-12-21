@@ -8,7 +8,7 @@ the card's manifest. build.py runs it; docs/BUILD-STEPS.md explains every option
                      [--map-from CARD | --restamp-from CARD]
                      [--roads [--also NAME,NAME] [--to NAME,NAME [--by time]] | --area NAME[,NAME...] [--coarse-graph]]
                      [--write lev|tiles,addr] [--addr-only NAME,NAME]
-                     [--landuse lon0,lat0,lon1,lat1 [--landuse-kinds forest,water,...] [--buildings LAYER:CLASS]
+                     [--landuse lon0,lat0,lon1,lat1 [--no-landuse-draw] [--landuse-kinds forest,water,...] [--buildings LAYER:CLASS]
                       [--house [--house-city-buffer M] [--house-landuse-buffer M]]]
 """
 import fnmatch
@@ -272,9 +272,10 @@ def icode_step(B, icode_base):
 
 def steps(B, coast, icode_base, roads=False, also=None, to=None, by=None, area=None, landuse=None, kinds=None,
           buildings=None, house=False, coarse_graph=False, signposts=False, city_buffer: float = HOUSE_CITY_BUFFER,
-          landuse_buffer: float = HOUSE_LANDUSE_BUFFER):
+          landuse_buffer: float = HOUSE_LANDUSE_BUFFER, draw_landuse=True):
     t = OSM
     lu = B + '/landuse/landuse.json'
+    box, landuse = landuse, landuse if draw_landuse else None     # the box still sizes the building-scale map
     lu_step = [dict(name='landuse', cwd=OSM_ROOT,
                     cmd=[sys.executable, t + '/extract_landuse.py',
                          PBF, lu, '--bbox', landuse] + (['--kinds', kinds + (',building' if buildings else '')]
@@ -295,7 +296,7 @@ def steps(B, coast, icode_base, roads=False, also=None, to=None, by=None, area=N
              products=[p for _, p in tiles_out.values()] if roads else [],
              outputs={} if roads else tiles_out),
     ] + (road_steps(B, also, to, by, area, coarse_graph, signposts) if roads else []) + \
-        (house_step(B, landuse, coast, city_buffer, landuse_buffer) if house else []) + [
+        (house_step(B, box, coast, city_buffer, landuse_buffer) if house else []) + [
         dict(name='lev', cwd=OSM_ROOT,
              cmd=[sys.executable, t + '/lev_build.py', '--profile', PROFILE, '--coastline', coast]
                  + (['--roads', B + '/roads/roads.json'] + [x for p in l2_tiles for x in ('--l2-tile', p)] if area else [])
@@ -799,7 +800,7 @@ def main(argv):
     S = steps(B, coast or osm_paths(B)['coast'], icode_base, roads='--roads' in argv or bool(area), also=also,
               to=to, by=by, area=area, landuse=landuse, kinds=opt('--landuse-kinds'), buildings=opt('--buildings'),
               house='--house' in argv, coarse_graph='--coarse-graph' in argv, signposts='--signposts' in argv,
-              city_buffer=city_buffer, landuse_buffer=landuse_buffer)
+              city_buffer=city_buffer, landuse_buffer=landuse_buffer, draw_landuse='--no-landuse-draw' not in argv)
     if '--house' in argv:
         groups.append('house')
     run_steps(S, B, reuse, force=ran)

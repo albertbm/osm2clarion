@@ -81,7 +81,12 @@ v2014 = { label = "2014 European database", volume = "GEURX-30-100-100", retarge
 [build]
 mode = "generate"          # a card from scratch on the unit base card
 local = "local/iceland.toml"   # read if present; --local FILE overrides
-landuse = "area"           # forest, parks and water from OSM, drawn under the roads
+landuse = "area"           # the box of the building-scale map; the background below draws the land
+# the background from OSM (bg_osm.py), the only source of what is drawn under the roads
+background = "green,water,built,rail,sites,borders,names"
+background_border = true   # the country border along OSM's
+background_level6 = true   # level 6 from OSM
+version_label = true       # the build's label (IS-NNN-) on the Navigation Version screen
 house = true               # building-scale map (HOUSE001)
 write = "lev,tiles,addr"   # what is written onto the card; the rest is only checked
 coarse_graph = true

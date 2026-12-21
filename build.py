@@ -71,10 +71,9 @@ sys.path.insert(0, TOOLS)
 import buildstamp
 import cardcopy
 import cws_sys
-import version_label
 import clarion_profile
 
-GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'consent', 'cws', 'check']
+GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'background', 'consent', 'cws', 'label', 'check']
 AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'cameras', 'icons', 'icode', 'addr', 'inter', 'point', 'ev', 'frway', 'master',
               'card', 'font', 'cws', 'check']
 
@@ -251,6 +250,48 @@ def tree_refusal(B, addr_conf, addr_area):
         return ('[addr.tree] rewrites the area tree, so the card\'s %s files would name the wrong rows: set [build] %s'
                 % (', '.join(off), ', '.join(k + ' = true' for k in off)))
     return None
+
+
+def background_extract(osm, areas_file, relations, B):
+    """bg.pickle, the shapes and boundary of the relations from OSM (bg_osm.py extract)."""
+    extract = ['extract', osm, areas_file, '--relation', ','.join(map(str, relations)),
+               *(['--admin', B['background_admin']] if B.get('background_admin') else []),
+               *(['--border'] if B.get('background_border') else [])]
+    # the shapes read from the extract are the same until the extract, what is asked of it or
+    # the tool changes: a resumed or repeated build reads them once
+    st = os.stat(osm)
+    with open(tool('bg_osm.py'), 'rb') as f:
+        stamp = json.dumps([extract, st.st_size, st.st_mtime_ns, hashlib.sha1(f.read()).hexdigest()])
+    stamp_file = areas_file + '.stamp'
+    had = None
+    if os.path.exists(areas_file) and os.path.exists(stamp_file):
+        with open(stamp_file) as f: had = f.read()
+    if had == stamp:
+        print('the background shapes of this extract are in %s already' % areas_file)
+    else:
+        if os.path.exists(stamp_file): os.remove(stamp_file)
+        run(tool('bg_osm.py'), *extract)
+        with open(stamp_file, 'w') as f: f.write(stamp)
+    return areas_file
+
+
+def background_apply(prof, areas_file, B, pairs):
+    """bg_osm.py apply on (source, result) file pairs, with the profile's background options."""
+    run(tool('bg_osm.py'), 'apply', '--profile', prof, areas_file, '--themes', B['background'],
+        *(['--level6'] if B.get('background_level6') else []),
+        *(['--border'] if B.get('background_border') else []),       # the card's country border along OSM's
+        '--jobs', jobs_for(B, os.cpu_count() or 1, 4),      # each process holds the shapes: 3 GB for Poland
+        *[f for pair in pairs for f in pair])
+
+
+def label_card(part, out):
+    """[build] version_label: the build's label in the map file headers; run after the background."""
+    import version_label
+    label = version_label.label_for(out)
+    print('version label %r written to %d map file headers' % (label, version_label.write_card(part, label)))
+    if version_label.dll_state(part) not in ('patched', 'no lz4'):
+        print('warning: this base card lacks the getMapVersion patch (navgeneral_patch.py), so the screen shows the year range')
+    return label
 
 
 def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=None, cws=(None, None), local=None):
@@ -445,34 +486,10 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             print('the card keeps its own background ([build] background is not set)')
             return
         areas_file = bg_extract()
-        run(tool('bg_osm.py'), 'apply', '--profile', prof, areas_file, '--themes', themes,
-            *(['--level6'] if B.get('background_level6') else []),
-            *(['--border'] if B.get('background_border') else []),       # the card's country border along OSM's
-            '--jobs', jobs_for(B, os.cpu_count() or 1, 4),      # each process holds the shapes: 3 GB for Poland
-            *[f for src, dest, _step in pairs for f in (src, dest)])
+        background_apply(prof, areas_file, B, [(src, dest) for src, dest, _step in pairs])
 
     def bg_extract():
-        """bg.pickle, the area's background shapes and boundary from OSM (bg_osm.py extract)."""
-        areas_file = j('bg.pickle')
-        extract = ['extract', need_osm(), areas_file, '--relation', ','.join(map(str, A['relations'])),
-                   *(['--admin', B['background_admin']] if B.get('background_admin') else []),
-                   *(['--border'] if B.get('background_border') else [])]
-        # the shapes read from the extract are the same until the extract, what is asked of it or
-        # the tool changes: a resumed or repeated build reads them once
-        st = os.stat(need_osm())
-        with open(tool('bg_osm.py'), 'rb') as f:
-            stamp = json.dumps([extract, st.st_size, st.st_mtime_ns, hashlib.sha1(f.read()).hexdigest()])
-        stamp_file = areas_file + '.stamp'
-        had = None
-        if os.path.exists(areas_file) and os.path.exists(stamp_file):
-            with open(stamp_file) as f: had = f.read()
-        if had == stamp:
-            print('the background shapes of this extract are in %s already' % areas_file)
-        else:
-            if os.path.exists(stamp_file): os.remove(stamp_file)
-            run(tool('bg_osm.py'), *extract)
-            with open(stamp_file, 'w') as f: f.write(stamp)
-        return areas_file
+        return background_extract(need_osm(), j('bg.pickle'), A['relations'], B)
 
     def cameras():
         """The area's tiles after the background step, with speed and red-light cameras
@@ -697,10 +714,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         run(tool('drstr_refresh.py'), part, *['MAPAL001:' + os.path.basename(t) for t in tiles()],
             'MAPAL001:LEV3456R.DAT', *['%s=%d' % e for e in sorted(addr_card()[1].items())])
         if B.get('version_label'):
-            label = version_label.label_for(out)
-            print('version label %r written to %d map file headers' % (label, version_label.write_card(part, label)))
-            if version_label.dll_state(part) not in ('patched', 'no lz4'):
-                print('warning: this base card lacks the getMapVersion patch (navgeneral_patch.py), so the screen shows the year range')
+            label_card(part, out)
 
     def font_step():
         """The letters of [build] map_letters copied into the card's map font, under the bytes
@@ -938,6 +952,8 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
         cmd = [py, tool('build_gen_lev.py'), '--config', conf, '--unit', unit, '--slug', slug, work, '--reuse',
                '--number', str(number), '--base', base, '--area', area_arg]
         if B.get('landuse'): cmd += ['--landuse', B['landuse']]
+        # one background source: with [build] background set, the box stays for --house but nothing is drawn from it
+        if B.get('landuse') and B.get('background'): cmd += ['--no-landuse-draw']
         if B.get('house'): cmd += ['--house']
         cmd += ['--write', args.get('write') or B['write']]
         if B.get('coarse_graph'): cmd += ['--coarse-graph']
@@ -1076,6 +1092,43 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
             '--allow-new', *cfg['allow_leftovers'], env=env)
         finish()
 
+    def background():
+        """bg_osm.py on the finished card's road tiles and coarse file, written back onto the card."""
+        if not B.get('background'):
+            print('no [build] background: the card keeps what the cards step drew')
+            return
+        os.environ.update(O2C_CONFIG=conf, CARDS_DIR=cards)     # build_gen_lev reads its config on import
+        import build_gen_lev as gl
+        names = [*cfg['road_tiles'], 'LEV3456R']
+        src, dest = (os.path.join(work, 'bg', d) for d in ('in', 'out'))
+        for d in (src, dest):
+            shutil.rmtree(d, ignore_errors=True)
+            os.makedirs(d)
+        for n in names:
+            gl.extract(part, 'MAPAL001/%s.DAT' % n, os.path.join(src, n + '.DAT'))
+        relations = sorted({r for a in cfg['areas'].values() for r in a['relations']}, key=str)
+        areas_file = background_extract(need_osm(), os.path.join(work, 'bg', 'bg.pickle'), relations, B)
+        background_apply(prof, areas_file, B, [(os.path.join(src, n + '.DAT'), os.path.join(dest, n + '.DAT')) for n in names])
+        exp = {}
+        for n in names:
+            with open(os.path.join(dest, n + '.DAT'), 'rb') as f: data = f.read()
+            exp['MAPAL001/%s.DAT' % n] = (data, None, len(data))
+        gl.assemble(part, exp, ['lev', 'tiles'])
+        stamp('bg_osm', B['background'], part)
+
+    def need_osm():
+        path = osm or cfg['data']['pbf']
+        if not os.path.exists(path):
+            raise SystemExit('no OSM extract: pass --osm FILE.osm.pbf')
+        return path
+
+    def label():
+        if not B.get('version_label'):
+            return
+        text = label_card(part, out)
+        if os.path.exists(mpart):
+            stamp('version_label', text, part)
+
     def clear_stale(plan_names):
         """A run that makes the card refuses a finished one and removes a half-made one."""
         if not {'cards', 'map', 'restamp'} & set(plan_names):
@@ -1091,11 +1144,11 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
                 print('removed a stale file from an earlier run:', p)
 
     if args.get('map-from'):
-        return [('prep', prep), ('map', map_step), ('consent', consent), ('cws', cws), ('check', check)], clear_stale
+        return [('prep', prep), ('map', map_step), ('consent', consent), ('cws', cws), ('label', label), ('check', check)], clear_stale
     if args.get('restamp-from'):
-        return [('prep', prep), ('restamp', restamp_step), ('consent', consent), ('cws', cws), ('check', check)], clear_stale
+        return [('prep', prep), ('restamp', restamp_step), ('consent', consent), ('cws', cws), ('label', label), ('check', check)], clear_stale
     return [('prep', prep), ('cards', cards_step), ('poi', poi), ('icons', icons), ('addr', addr),
-            ('consent', consent), ('cws', cws), ('check', check)], clear_stale
+            ('background', background), ('consent', consent), ('cws', cws), ('label', label), ('check', check)], clear_stale
 
 
 def start_checks(profile, args):
@@ -1262,7 +1315,7 @@ def main():
     if '--list' in argv:
         short = [k for k in ('map-from', 'restamp-from') if k in args]
         if short and mode == 'generate':
-            names = ['prep', short[0].split('-')[0], 'consent', 'cws', 'check']
+            names = ['prep', short[0].split('-')[0], 'consent', 'cws', 'label', 'check']
         print('\n'.join(names))
         return
     if argv or 'base' not in args or 'out' not in args:

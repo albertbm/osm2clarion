@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Generate mode with [build] background: bg_osm is the one background source, the label comes last."""
+import os
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'tools'))
+import build
+import clarion_profile
+
+LOCAL = {'poicap': {'addr_only_default': 'X'}, 'addr': {'poc_streets': {'X': 101}, 'poc_anchor': {'X': 1}}}
+
+
+class Chain(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.d = Path(d.name)
+        (self.d / 'cards' / 'builds').mkdir(parents=True)
+        self.out = str(self.d / 'cards' / 'builds' / 'IS-150-ZE1-x.img')
+        self.work = str(self.d / 'work')
+        os.makedirs(self.work + '/config')
+        self.osm = str(self.d / 'x.osm.pbf')
+        Path(self.osm).write_bytes(b'')
+
+    def steps(self, build_opts=None, args=None):
+        P = clarion_profile.load('iceland')
+        local = dict(LOCAL, build=build_opts or {})
+        plan, _ = build.generate_steps(P, P.path, '/b.img', self.out, self.work, None, self.osm, local, args or {})
+        return dict(plan)
+
+    def test_order(self):
+        names = list(self.steps())
+        self.assertEqual(names[-6:], ['addr', 'background', 'consent', 'cws', 'label', 'check'])
+        self.assertEqual(names, build.GENERATE_STEPS)
+
+    def test_restamp_and_map_carry_the_label_not_the_background(self):
+        for key in ('restamp-from', 'map-from'):
+            names = list(self.steps(args={key: '/s.img'}))
+            self.assertNotIn('background', names)
+            self.assertEqual(names[-2:], ['label', 'check'])
+
+    def test_cards_step_draws_no_landuse_with_a_background(self):
+        steps = self.steps()
+        with mock.patch.object(build, 'run') as run, mock.patch.object(os.path, 'exists', return_value=True):
+            steps['cards']()
+        cmd = run.call_args.args
+        self.assertIn('--no-landuse-draw', cmd)
+        self.assertIn('--landuse', cmd)      # the box stays for --house
+
+    def test_cards_step_without_a_background_is_as_before(self):
+        steps = self.steps({'background': ''})
+        with mock.patch.object(build, 'run') as run, mock.patch.object(os.path, 'exists', return_value=True):
+            steps['cards']()
+        self.assertNotIn('--no-landuse-draw', run.call_args.args)
+
+    def test_no_background_step_does_nothing(self):
+        with mock.patch.object(build, 'background_apply') as ap:
+            self.steps({'background': ''})['background']()
+        ap.assert_not_called()
+
+    def test_background_then_label(self):
+        calls = []
+        P = clarion_profile.load('iceland')
+        roads = P.raw['build']['road_tiles']
+        os.makedirs(self.work + '/bg', exist_ok=True)
+
+        def apply(prof, areas, B, pairs):
+            self.assertEqual([Path(s).stem for s, _ in pairs], [*roads, 'LEV3456R'])
+            self.assertEqual(B['background'], 'green,water,built,rail,sites,borders,names')
+            for _, dest in pairs:
+                Path(dest).write_bytes(b'bg')
+            calls.append('apply')
+
+        fake = types.SimpleNamespace(extract=lambda img, path, dest: Path(dest).write_bytes(b'in'),
+                                     assemble=lambda img, exp, g: calls.append('assemble'))
+        steps = self.steps()
+        with mock.patch.object(build, 'run'), \
+                mock.patch.object(build, 'background_extract', lambda *a: calls.append('extract') or 'bg.pickle'), \
+                mock.patch.object(build, 'background_apply', apply), \
+                mock.patch.object(build, 'label_card', lambda part, out: calls.append('label') or 'IS-150-'), \
+                mock.patch.dict(sys.modules, build_gen_lev=fake), mock.patch.dict(os.environ):
+            steps['background']()
+            steps['label']()
+        self.assertEqual(calls, ['extract', 'apply', 'assemble', 'label'])
+
+    def test_label_off_writes_nothing(self):
+        with mock.patch.object(build, 'label_card') as lab:
+            self.steps({'version_label': False})['label']()
+        lab.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()
