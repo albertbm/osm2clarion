@@ -1156,13 +1156,14 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
         new_rec = rec.copy()
         new_rec['layers'] = layers
         thin = nout                          # what a larger scale can thin: not the country border
+        bordered = False
         if areas.border and 'borders' in areas.themes and 11 in layers:
             got11 = country_border(layers[11], areas.outline, rect, lon0, lat0, w, h)
             if got11 is not None:
                 layers = dict(layers)
                 layers[11] = got11[0]
                 new_rec['layers'] = layers
-                nin += got11[1]; nout += got11[2]; st['border'] += 1
+                nin += got11[1]; nout += got11[2]; bordered = True
         if 'names' in areas.themes and fix is None and scale == 1.0:
             sec = rec['sections'].get('names')
             got = read_names(sec) if sec is not None else ([], 0, None)
@@ -1216,6 +1217,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
             st['kept_big'] += 1
             return None
         scale *= 2; st['thinned'] += 1
+    st['border'] += bordered               # once a record, not once a thinning retry
     st['names_added'] += names_added
     st['names_dropped'] += stoned
     st['icons_added'] += icons_added
