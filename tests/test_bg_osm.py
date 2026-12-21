@@ -800,6 +800,17 @@ class TestCountryBorderRedraw(unittest.TestCase):
             self.assertIsNone(bg_osm.redraw(a, self.plain, 1, LON, LAT, W, H, st))
         self.assertEqual(st['kept_big'], 1)
 
+    def test_the_border_counts_once_a_record_however_often_it_is_thinned(self):
+        woods = [('forest', geo(100 * i, 1200 + 40 * j, 100 * i + 60, 1230 + 40 * j)) for i in range(20) for j in range(15)]
+        a = areas_of(self, woods, inside=box(16, self.EDGE, 18, 52), themes=('green', 'borders'))
+        a.border = True
+        full = some(bg_osm.redraw(a, self.plain, 1, LON, LAT, W, H, bg_osm.new_stats()))
+        st = bg_osm.new_stats()
+        with mock.patch.object(bg_osm, 'MAX_PLAIN', len(full) - 1):
+            some(bg_osm.redraw(a, self.plain, 1, LON, LAT, W, H, st))
+        self.assertGreater(st['thinned'], 0)
+        self.assertEqual(st['border'], 1)
+
     def test_tolerance_is_metres_the_same_both_ways(self):
         from shapely.geometry import Point
         g = bg_osm.buffer_m(Point(17.0, 52.0), 1000, 52.0)
