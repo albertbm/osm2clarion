@@ -825,6 +825,27 @@ def note_labels(areas, plain, level, lon0, lat0, w, h):
         areas.had[(level, round(lon0 / w), round(lat0 / h))] = boxes
 
 
+def tombstone_labels(sec, gone):
+    """The names section with the card's place, water and POI labels for which gone(x, y)
+    holds turned into road labels nobody points at, entry for entry and byte for byte the
+    same length: the road labels after them are addressed by offset, so nothing may move.
+    (section, how many) or (None, 0) when the section is not in a form this reads."""
+    got = read_names(sec)
+    if got is None:
+        return None, 0
+    ents = got[0]
+    road_flags = next((e[1] for e in ents if e[0] == ROAD_LABEL), 0x2000) & ~0x4000
+    out = bytearray(sec)
+    p, n = 24, 0
+    for typ, flags, x, y, off, text in ents:
+        size = 10 + (2 if flags & 0x4000 else 0) + len(text)
+        if typ != ROAD_LABEL and gone(x, y):
+            out[p:p + size] = struct.pack('>HHHHH', ROAD_LABEL, road_flags, 0, 0, size - 10) + bytes(size - 10)
+            n += 1
+        p += size
+    return bytes(out), n
+
+
 def with_icons(layer, icons, level, drop, inside):
     """Layer 25 with icon points [(class, x, y)] added, after the card's own of ICONS are
     dropped where drop is set and inside(x, y) holds. None when the layer is not in a form
@@ -995,6 +1016,18 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
     if draw_only:
         before = Failures.count
         return (*draw(1.0), Failures.count - before)
+    stoned = 0
+    if 'names' in areas.themes and fix is None and level >= 3 and rec['sections'].get('names'):
+        # the card's own names on the coarse levels go inside the boundary; OSM's take their place.
+        # The coarse step leaves them out of the records it gives roads (lev_add_roads.py
+        # --drop-names); what is left here (a record with a road label or sub-table and no road of
+        # ours) is turned into road labels nobody points at, so no offset moves
+        from shapely.geometry import Point
+        sec2, stoned = tombstone_labels(rec['sections']['names'], lambda x, y: whole or land.contains(
+            Point(lon0 + x / UNITS * w, lat0 + y / UNITS * h)))
+        if stoned and sec2 is not None:
+            rec = rec.copy()
+            rec['sections'] = {**rec['sections'], 'names': sec2}
     scale = 1.0
     while True:
         names_added = icons_added = 0
@@ -1021,13 +1054,19 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                 labels, icons = new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes, taken)
                 added = add_names(sec, labels) if labels else None
                 if added is not None:
-                    new_rec['sections'] = dict(rec['sections'], names=added)
+                    new_rec['sections'] = {**rec['sections'], 'names': added}
                     names_added = len(labels)
-                drop = not have and level <= 2
+                # the card's own icons inside the boundary go with its labels: the roads step (levels
+                # 1 and 2, rd_build.py --drop-names) and the coarse step (3 to 5, lev_add_roads.py
+                # --drop-names) left those labels out, or they were stoned. An icon at a label the
+                # record still has stays: the card's beside a label outside the area, or one an
+                # earlier pass gave an OSM name, so a second pass changes nothing
+                drop = True
+                named = {(e[2], e[3]) for e in got[0] if e[0] != ROAD_LABEL}
                 if icons or (drop and ICON_LAYER in layers):
                     from shapely.geometry import Point
-                    got25 = with_icons(layers.get(ICON_LAYER), icons, level, drop, lambda x, y: whole or land.contains(
-                        Point(lon0 + x / UNITS * w, lat0 + y / UNITS * h)))
+                    got25 = with_icons(layers.get(ICON_LAYER), icons, level, drop, lambda x, y: (x, y) not in named and (
+                        whole or land.contains(Point(lon0 + x / UNITS * w, lat0 + y / UNITS * h))))
                     if got25 is None or 0 < rec['nlayers'] <= ICON_LAYER:
                         st['icons_odd'] += 1
                     else:
@@ -1053,6 +1092,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
             return None
         scale *= 2; st['thinned'] += 1
     st['names_added'] += names_added
+    st['names_dropped'] += stoned
     st['icons_added'] += icons_added
     st['redrawn' if whole else 'mixed'] += 1
     st['shapes_in'] += nin; st['shapes_out'] += nout
@@ -1062,7 +1102,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
 
 def new_stats():
     return dict(records=0, redrawn=0, mixed=0, outside=0, kept_odd=0, kept_big=0, thinned=0, shapes_in=0, shapes_out=0,
-                names_added=0, names_odd=0, icons_added=0, icons_odd=0)
+                names_added=0, names_odd=0, icons_added=0, icons_odd=0, names_dropped=0)
 
 
 def tile_parcels(t, fmt):

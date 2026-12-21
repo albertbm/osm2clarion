@@ -90,6 +90,10 @@ class Profile:
         letters = data.get('build', {}).get('map_letters', '')
         if letters and self.fmt.codec != 'latin-1':
             raise SystemExit('[build] map_letters is for a Latin-1 card (format x08-02); %s spells names in %s' % (self.format, self.fmt.codec))
+        if letters and not data.get('build', {}).get('upper_names'):
+            # a slot holds the capital only and unslot gives the capital back: mixed-case labels
+            # would draw ŚlĄska on the map and put SlAska into the intersection names
+            raise SystemExit('[build] map_letters needs [build] upper_names = true: a font slot holds a capital letter only')
         try:
             clarion_format.map_letters(letters)
         except ValueError as e:

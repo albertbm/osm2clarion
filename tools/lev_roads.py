@@ -531,16 +531,69 @@ def road_block(plain, shapes, country, where=''):
     return struct.pack('>22H', *w) + road + plain[44:]
 
 
-def kept_names(plain, country):
+# DROP_NAMES(level, lon0, lat0, w, h) -> gone(x, y) or None: the card's place, water and POI
+# labels for which gone holds are left out of a rebuilt names section (lev_add_roads.py
+# --drop-names: inside the area boundary, where the background step writes OSM's). They go
+# before the road labels are numbered, so no road shape's word offset has to change.
+DROP_NAMES = None
+DROPPED = [0]           # labels kept_names left out
+NAMED = set()           # (id of the directory, row, column) of the records put() gave a names section
+
+
+def drop_names_rest(levels, only=(3, 4, 5)):
+    """DROP_NAMES on the background records put() did not write (no road in the parcel): their
+    names section without the labels gone, where it holds no road label and no sub-table
+    (nothing can point into it). Returns (records rewritten, labels dropped, records left as
+    they were although a label there is gone)."""
+    import clarion_bg, fa_encode, rd_build
+    done = dropped = left = 0
+    if DROP_NAMES is None:
+        return done, dropped, left
+    for level in only:
+        for D in levels.get(level, []):
+            ppc = D['pairs'] // D['cols']
+            for row, recs in enumerate(D['rows']):
+                for col in range(D['cols']):
+                    r = recs[col * ppc + ppc - 1] if recs else None
+                    if r is None or 'plain' not in r or (id(D), row, col) in NAMED:
+                        continue
+                    w = struct.unpack_from('>22H', r['plain'])
+                    if w[11] == 0xffff:
+                        continue
+                    sec = r['plain'][4 * w[11]:4 * (w[11] + w[12])]
+                    h = struct.unpack_from('>12H', sec)
+                    if h[0] != 6:
+                        continue
+                    body = rd_build.labels_unpadded(sec[24:4 * h[4]] if h[4] != 0xffff else sec[24:])
+                    gone = DROP_NAMES(level, *clarion_bg.parcel_geo(level, D['y'], (D['x'] + fa_encode.FMT.x_base) & 0xffff, row, col))
+                    if gone is None:
+                        continue
+                    allk, n_all = rd_build.other_labels(body)
+                    kept, n_kept = rd_build.other_labels(body, gone)
+                    if n_kept == n_all:
+                        continue
+                    if h[4] != 0xffff or rd_build.count_labels(body) != n_all:
+                        left += 1
+                        continue
+                    section, _ = fa_encode.names_section([], None, (kept, n_kept))
+                    recs[col * ppc + ppc - 1] = dict(plain=rd_build.replace_names(r['plain'], section))
+                    done += 1; dropped += n_all - n_kept
+    return done, dropped, left
+
+
+def kept_names(plain, country, gone=None):
     """What a factory background record's names section holds that a rebuild keeps: the
     place, water and POI names as (bytes, count), and the area codes most of its items carry
-    for the country, or zeros."""
+    for the country, or zeros. gone(x, y): a label there is left out."""
     import rd_build
     w = struct.unpack_from('>22H', plain)
     if w[11] == 0xffff: return (b'', 0), (0, 0, 0)
     sec = plain[4 * w[11]:4 * (w[11] + w[12])]; h = struct.unpack_from('>12H', sec)
     if h[0] != 6: return (b'', 0), (0, 0, 0)
-    base = rd_build.other_labels(rd_build.labels_unpadded(sec[24:4 * h[4]] if h[4] != 0xffff else sec[24:]))
+    body = rd_build.labels_unpadded(sec[24:4 * h[4]] if h[4] != 0xffff else sec[24:])
+    base = rd_build.other_labels(body, gone)
+    if gone:
+        DROPPED[0] += rd_build.other_labels(body)[1] - base[1]
     seen = collections.Counter()
     if h[4] != 0xffff:
         sub = sec[4 * h[4]:]; o = 16
@@ -603,7 +656,12 @@ def put(D, level, row, col, items, country, keep):
     bg = D['rows'][row][col * ppc + ppc - 1]
     if bg is None: return None
     labels = list(dict.fromkeys('2=' + it[1] for it in items if it[1]))
-    base, area = kept_names(bg['plain'], country) if keep else ((b'', 0), None)
+    gone = None
+    if keep and DROP_NAMES is not None:
+        import clarion_bg
+        gone = DROP_NAMES(level, *clarion_bg.parcel_geo(level, D['y'], (D['x'] + fa_encode.FMT.x_base) & 0xffff, row, col))
+    base, area = kept_names(bg['plain'], country, gone) if keep else ((b'', 0), None)
+    NAMED.add((id(D), row, col))
     _, offs = fa_encode.names_section(labels, [], base)
     shapes = []
     for run in link_runs(items) if level != 3 else [[it] for it in items]:
