@@ -702,5 +702,116 @@ class TestLevel6(unittest.TestCase):
             bg_osm.apply_l6, bg_osm.apply_file = real, real_file
 
 
+class TestSharedBorders(unittest.TestCase):
+    def test_no_line_where_the_units_end_inside_the_area(self):
+        from shapely.geometry import box
+        # the area reaches out to sea (territorial waters), the regions end at the shore
+        from shapely.geometry import Polygon
+        west = Polygon([(0, 0), (1, 0), (1, 1), (1, 2), (0, 2), (0, 1)])
+        east = Polygon([(1, 0), (2, 0), (2, 2), (1, 2), (1, 1)])
+        got = bg_osm.border_lines({'4': [west, east]}, box(-1, -1, 3, 3), shared=True)
+        self.assertGreater(sum(l.length for l in bg_osm.border_lines({'4': [west, east]}, box(-1, -1, 3, 3))['adm4']), 2.5, 'without --border: the shore too')
+        self.assertAlmostEqual(sum(l.length for l in got['adm4']), 2.0, delta=0.01)
+
+    def test_a_unit_alone_in_its_parent_keeps_its_outline(self):
+        from shapely.geometry import Polygon, box
+        region = Polygon([(0, 0), (4, 0), (4, 4), (0, 4)])
+        town = box(1, 1, 2, 2)                   # no other level-8 unit beside it
+        got = bg_osm.border_lines({'4': [region], '8': [town]}, box(-1, -1, 5, 5), shared=True)
+        self.assertAlmostEqual(sum(l.length for l in got['adm8']), 4.0, delta=0.01)
+        self.assertNotIn('adm4', got, 'the region\'s outer edge is the outline: no region line')
+
+
+class TestCountryBorder(unittest.TestCase):
+    def test_country_border_follows_osm_on_land_only(self):
+        from shapely.geometry import LineString, box
+        lon0, lat0, w, h = 17.0, 50.0, 1 / 32, 1 / 48
+        card = bg_encode_line(0xc107, [(0, 1000), (2047, 1010)])
+        layer = bg_osm.Sub(kind=bg_osm.LINE, shapes=card)
+        osm = LineString([(lon0 - 1, lat0 + 1010 / 2048 * h), (lon0 + 1, lat0 + 1030 / 2048 * h)])
+        got = bg_osm.country_border(layer, osm, box(lon0, lat0, lon0 + w, lat0 + h), lon0, lat0, w, h)
+        self.assertIsNotNone(got)
+        ys = [y for sh in got[0]['shapes'] for _x, y in sh['pts']]
+        self.assertTrue(all(abs(y - 1020) < 15 for y in ys), ys)
+        far = LineString([(lon0 - 1, lat0 + 5 * h), (lon0 + 1, lat0 + 5 * h)])
+        self.assertIsNone(bg_osm.country_border(layer, far, box(lon0, lat0, lon0 + w, lat0 + h), lon0, lat0, w, h))
+
+    def test_country_border_keeps_far_card_lines_as_they_are(self):
+        from shapely.geometry import LineString, box
+        lon0, lat0, w, h = 17.0, 50.0, 1 / 32, 1 / 48
+        near = bg_encode_line(0xc107, [(0, 1000), (2047, 1010)])[0]
+        short = bg_encode_line(0xc107, [(100, 100), (101, 100)])[0]     # one unit: line_shapes would drop it
+        layer = bg_osm.Sub(kind=bg_osm.LINE, shapes=[near, short])
+        osm = LineString([(lon0 - 1, lat0 + 1010 / 2048 * h), (lon0 + 1, lat0 + 1030 / 2048 * h)])
+        got = bg_osm.country_border(layer, osm, box(lon0, lat0, lon0 + w, lat0 + h), lon0, lat0, w, h)
+        self.assertIn(short, got[0]['shapes'])
+
+    def test_no_country_border_on_a_level_without_a_tolerance(self):
+        from shapely.geometry import LineString, box
+        lon0, lat0, w, h = -20.0, 21.0, 88.0, 176 / 3
+        layer = bg_osm.Sub(kind=bg_osm.LINE, shapes=bg_encode_line(0x8007, [(0, 1000), (2047, 1010)]))
+        osm = LineString([(lon0, lat0 + 1010 / 2048 * h), (lon0 + w, lat0 + 1030 / 2048 * h)])
+        self.assertIsNone(bg_osm.country_border(layer, osm, box(lon0, lat0, lon0 + w, lat0 + h), lon0, lat0, w, h))
+
+
+class TestCountryBorderRedraw(unittest.TestCase):
+    """redraw with background_border on and off: the card's border near OSM's outline."""
+    EDGE = LAT + 1020 / 2048 * H               # the area's southern edge runs through the parcel
+
+    def setUp(self):
+        import bg_encode
+        # layer 11 as lines (the builder's coast argument): the card's country border
+        self.plain, _ = bg_encode.build_parcel_record(1, 76, 941, 3, 4, [], bg_encode_line(
+            0xc107, bg_encode.densify([(0, 1000), (2047, 1010)])), [])
+
+    def areas(self, border):
+        a = areas_of(self, [], inside=box(16, self.EDGE, 18, 52), themes=('borders',))
+        a.border = border
+        return a
+
+    def card_ys(self, plain):
+        layer = parsed(plain)['layers'][11]
+        return [y for g in bg_osm.subs_of(layer) for sh in g['shapes'] if sh['type'] & 0xff == bg_osm.COUNTRY for _x, y in sh['pts']]
+
+    def test_on_the_border_follows_osm(self):
+        st = bg_osm.new_stats()
+        new = bg_osm.redraw(self.areas(True), self.plain, 1, LON, LAT, W, H, st)
+        self.assertEqual(st['border'], 1)
+        ys = self.card_ys(some(new))
+        self.assertTrue(ys and all(abs(y - 1020) <= 2 for y in ys), ys)
+
+    def test_off_the_record_keeps_the_cards_border(self):
+        st = bg_osm.new_stats()
+        new = bg_osm.redraw(self.areas(False), self.plain, 1, LON, LAT, W, H, st)
+        self.assertEqual(st['border'], 0)
+        self.assertEqual(self.card_ys(new or self.plain), self.card_ys(self.plain))
+
+    def test_a_record_that_stays_too_large_is_kept_and_the_loop_ends(self):
+        """OSM's outline zigzags: the border drawn is more than the card's line, and nothing
+        else in the record can be thinned."""
+        from shapely.geometry import Polygon
+        u = H / 2048
+        edge = [(LON + i / 64 * W, self.EDGE + (8 * u if i % 2 else 0)) for i in range(65)]
+        a = areas_of(self, [], inside=Polygon([(16, 52), *edge, (LON + W, 52)]), themes=('borders',))
+        a.border = True
+        st = bg_osm.new_stats()
+        self.assertGreater(len(some(bg_osm.redraw(a, self.plain, 1, LON, LAT, W, H, bg_osm.new_stats()))), len(self.plain))
+        with mock.patch.object(bg_osm, 'MAX_PLAIN', 10):
+            self.assertIsNone(bg_osm.redraw(a, self.plain, 1, LON, LAT, W, H, st))
+        self.assertEqual(st['kept_big'], 1)
+
+    def test_tolerance_is_metres_the_same_both_ways(self):
+        from shapely.geometry import Point
+        g = bg_osm.buffer_m(Point(17.0, 52.0), 1000, 52.0)
+        x0, y0, x1, y1 = g.bounds
+        import math
+        self.assertAlmostEqual((y1 - y0) / 2 * bg_osm.M_PER_DEG, 1000, delta=5)
+        self.assertAlmostEqual((x1 - x0) / 2 * bg_osm.M_PER_DEG * math.cos(math.radians(52.0)), 1000, delta=5)
+
+
+def bg_encode_line(typ, pts):
+    return [bg_osm.Shape(type=typ, ref=0xffff, pts=pts)]
+
+
 if __name__ == '__main__':
     unittest.main()
