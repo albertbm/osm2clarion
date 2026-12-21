@@ -346,7 +346,7 @@ def sign_text(dest, upper=False, fmt=clarion_format.DEFAULT):
         text = ';'.join('%d=%s' % (t, fmt.sign_sep.join(v)) for t, v in ((0, places), (2, refs), (4, exits)) if v)
         if not text: return None
         if upper: text = text.upper()
-        if len(text_bytes(fmt.text(text))) <= MAX_TEXT: return text
+        if len(text_bytes(fmt.text(text, list_name=False))) <= MAX_TEXT: return text
         (places if len(places) > 1 else refs if len(refs) > 1 else places or refs or exits).pop()
 
 
@@ -475,7 +475,7 @@ def load_signs(path, fmt=clarion_format.DEFAULT):
                 g['entries'] = [e for e in g['entries'] if e['text'] is not None]   # a blank sign names nothing
                 for e in g['entries']:
                     e['pairs'] = [tuple(p) for p in e['pairs']]
-                    e['text'] = fmt.text(e['text'])
+                    e['text'] = fmt.text(e['text'], list_name=False)      # signposts keep plain letters
         # The sidecar's pairs and texts now match the encoder's schema.
         out.setdefault((P['y'], P['x']), {})[(P['row'], P['col'])] = cast(list[SubRecord], subs)
     return side, out

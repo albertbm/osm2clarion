@@ -285,7 +285,7 @@ def moves_json(pairs, new, ordinal):
         for k, (n, s) in enumerate(t or []):
             lad = prefix + (k,)
             rows.append([list(lad), n] + [v for ll in pts.get(lad, ()) for v in ll])
-            if path + (n,) in spell:
+            if clarion_format.LIST_LETTERS and path + (n,) in spell:      # without it moves.json is as before
                 shown.append([list(lad), spell[path + (n,)]])
             if own and own.get(path + (n,)):
                 names.append([list(lad), own[path + (n,)]])

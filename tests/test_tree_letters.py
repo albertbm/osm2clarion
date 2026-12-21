@@ -70,18 +70,73 @@ class RebuildTest(unittest.TestCase):
     def test_rows_take_the_slots_only_with_list_letters(self):
         from test_addr_country import icode
         d = icode()
-        new, pairs, tree = icode_rebuild.rebuild(d, 1, self.SPEC, 4)
-        self.assertEqual(self.row(new, (1, 0, 0, 1)), 'PALOKKA')
-        m = icode_rebuild.moves_json(pairs, tree, 1)
-        self.assertEqual(m['spell'], [[[1, 0, 0, 1], 'PAŁOKKA']])
         try:
             clarion_format.map_letters('pl')
             clarion_format.list_letters(True)
-            new, _p, _t = icode_rebuild.rebuild(d, 1, self.SPEC, 4)
+            new, pairs, tree = icode_rebuild.rebuild(d, 1, self.SPEC, 4)
+            m = icode_rebuild.moves_json(pairs, tree, 1)
         finally:
             clarion_format.list_letters(False)
             clarion_format.map_letters('')
         self.assertEqual(self.row(new, (1, 0, 0, 1)), 'PA\xa3OKKA')
+        self.assertEqual(m['spell'], [[[1, 0, 0, 1], 'PAŁOKKA']])
+
+    def test_off_the_output_is_as_without_the_spelling(self):
+        """map_letters on, list_letters off: the ICODE file and moves.json as a spec with no
+        _spell gives them (as before this option)."""
+        from test_addr_country import icode
+        d = icode()
+        plain = {k: v for k, v in self.SPEC.items() if k != '_spell'}
+        try:
+            clarion_format.map_letters('pl')
+            got = icode_rebuild.rebuild(d, 1, self.SPEC, 4)
+            want = icode_rebuild.rebuild(d, 1, plain, 4)
+        finally:
+            clarion_format.map_letters('')
+        self.assertEqual(got[0], want[0])
+        self.assertEqual(icode_rebuild.moves_json(got[1], got[2], 1), icode_rebuild.moves_json(want[1], want[2], 1))
+
+
+class PointNamesTest(unittest.TestCase):
+    """The POINT build's ADM names and settlements from moves.json."""
+
+    def test_the_spelling_only_with_list_letters(self):
+        import build_point
+        r = icode_remap.Remap([], [[[20, 0], 'LODZ', 51.77, 19.46]])
+        r.spell = {(20, 0): 'ŁÓDŹ'}
+        try:
+            clarion_format.map_letters('pl')
+            self.assertEqual(build_point.list_name(r, (20, 0), 'LODZ'), 'LODZ')
+            clarion_format.list_letters(True)
+            self.assertEqual(build_point.list_name(r, (20, 0), 'LODZ'), '\xa3\xd3D\xb1')
+        finally:
+            clarion_format.list_letters(False)
+            clarion_format.map_letters('')
+        self.assertEqual(build_point.list_name(r, (20, 0), 'LODZ'), 'LODZ')
+
+
+class KeysAndSignsTest(unittest.TestCase):
+    def test_a_symbol_keeps_its_key_without_list_letters(self):
+        import addre_io
+        try:
+            clarion_format.map_letters('cs')
+            before = addre_io.fold_key('KFC\xae \xa75 \xbd')
+        finally:
+            clarion_format.map_letters('')
+        self.assertEqual(before, addre_io.fold_key('KFC\xae \xa75 \xbd'))
+
+    def test_signposts_keep_plain_letters(self):
+        import sec4_write
+        fmt = clarion_format.get('x08-02')
+        try:
+            clarion_format.map_letters('pl')
+            clarion_format.list_letters(True)
+            self.assertEqual(fmt.text('ŁÓDŹ'), b'\xa3\xd3D\xb1')
+            self.assertEqual(fmt.text('ŁÓDŹ', list_name=False), b'L\xd3DZ')
+            self.assertEqual(sec4_write.sign_text({'destination': 'Łódź'}, upper=True, fmt=fmt), '0=ŁÓDŹ')
+        finally:
+            clarion_format.list_letters(False)
+            clarion_format.map_letters('')
 
 
 if __name__ == '__main__':

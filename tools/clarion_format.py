@@ -154,8 +154,9 @@ def list_letters(on):
 
 def unslot_key(s):
     """A stored name with each slot read back as its plain letter (\xa3 -> L): the key the
-    keyboard types. Unchanged when no set is on."""
-    if not MAP_LETTERS:
+    keyboard types. Unchanged unless list_letters is on: without it no list name holds a slot,
+    and a symbol there (®, §, ½) is the symbol."""
+    if not (MAP_LETTERS and LIST_LETTERS):
         return s
     import unicodedata
     back = {v: PLAIN.get(k) or NAME_FOLD.get(k) or unicodedata.normalize('NFKD', k)[0]
@@ -240,10 +241,11 @@ class Format:
         self.lane_one_exit = lane_one_exit  # a lane entry may have a single exit: none of 19,286 on QY8, 7,972 of 17,078 on QY7
         self.bg_by_type = bg_by_type    # a polygon or line layer opens a subgroup per shape type; else one with types mixed
 
-    def text(self, s):
+    def text(self, s, list_name=True):
         """Label bytes. A letter outside Latin-1 takes the factory's spelling (NAME_FOLD), or
-        else loses its accent rather than the label."""
-        if LIST_LETTERS:
+        else loses its accent rather than the label. With list_letters a list name takes the
+        font slots; list_name=False (signposts: not seen drawn with slots) leaves them out."""
+        if LIST_LETTERS and list_name:
             s = slot_letters(s)
         try:
             return s.encode(self.codec)
