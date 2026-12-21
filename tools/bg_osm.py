@@ -141,6 +141,11 @@ FORMAT_NO_BUILT = {'x08-03': (1, 2, 5)}
 # Smallest patch in square parcel units. The US park (0x1d) 5th percentile is 435 on level 1 (Orlando,
 # 254 parks; Providence 950, Quebec 1,160) and 81 on level 2 (Orlando; Providence 58, Quebec 83).
 FORMAT_MIN_AREA = {'x08-03': {1: 450, 2: 70}}
+# The largest level-1 and level-2 background record on the US tiles, in bytes plain: 81,888 (Providence)
+# and 169,624 (Providence; Orlando 62,268, Quebec 88,172; EU Koeln 147,840). A record too large is thinned
+# smallest patches first, and a site kind (mall, school, hospital, sports, cemetery, airport) is not thinned.
+FORMAT_MAX_PLAIN = {'x08-03': {1: 82000, 2: 170000}}
+FORMAT_SITES_STAY = ('x08-03',)
 
 
 def format_specs(specs, name):
@@ -502,6 +507,8 @@ class Areas:
         self.border = False                  # apply --border: the card's country border along OSM's (country_border)
         self.prefix = PREFIX                 # a shape type's high byte per level; main sets the format's (FORMAT_PREFIX)
         self.min_area = MIN_AREA             # the same of the smallest patch (FORMAT_MIN_AREA)
+        self.max_plain: dict[int, int] = {}  # a level's largest record where the format's differs (FORMAT_MAX_PLAIN)
+        self.sites_stay = False              # a record too large is thinned without its site kinds (FORMAT_SITES_STAY)
         self.placed = {}                # (level, parcel column, row) -> boxes of the labels given there, in degrees
         self.had = {}                   # the same of the labels the card's records carry (note_labels)
         from shapely.strtree import STRtree
@@ -1109,7 +1116,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                         kept += line_shapes(rest, sh['type'], lon0, lat0, w, h, 2)
                 groups[kind] = kept
             taken = None
-            for _, _, kind, cls, kinds, _ in lspecs:
+            for theme, _, kind, cls, kinds, _ in lspecs:
                 typ = areas.prefix[level] | cls
                 if kind == POLY:
                     near = [valid(p) for k in kinds for p in areas.near(k, level, rect)]
@@ -1123,7 +1130,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                     if taken is not None:
                         g = only_polygons(overlay('difference', g, taken))   # an overlap is drawn once, as the first class
                     taken = g if taken is None else unary_union([taken, g])
-                    floor = areas.min_area[level] * AREA_FACTOR.get(kinds[0], 1) * scale
+                    floor = areas.min_area[level] * AREA_FACTOR.get(kinds[0], 1) * (1.0 if theme == 'sites' and areas.sites_stay else scale)
                     new = poly_shapes(g, typ, lon0, lat0, w, h, floor, 2 * floor)
                 else:
                     near = [p for k in kinds if level in LINE_LEVELS.get(k, (1, 2, 3, 4, 5, 6))
@@ -1232,12 +1239,12 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
             new_rec['nlayers'] = NLAYERS       # a parcel of bare land: the record had no layer table
         new = build_whole(new_rec, fix)
         # a record the card already has above the limit may stay as large as it was
-        if len(new) <= max(MAX_PLAIN, len(plain)):
+        if len(new) <= max(areas.max_plain.get(level, MAX_PLAIN), len(plain)):
             break
         # A retry starts from the original record, without these names or icons.
         if placed is not None:
             del placed[nplaced:]
-        if thin == 0:
+        if thin == 0 or scale > 1e6:
             # nothing of ours is left to thin and what must stay is still too much (the
             # card's record stays, its country border included)
             st['kept_big'] += 1
@@ -1457,6 +1464,8 @@ def main(argv):
     areas.prefix = {**PREFIX, **FORMAT_PREFIX.get(P.fmt.name, {})}
     areas.min_area = {**MIN_AREA, **FORMAT_MIN_AREA.get(P.fmt.name, {})}
     areas.specs = format_specs(areas.specs, P.fmt.name)
+    areas.max_plain = FORMAT_MAX_PLAIN.get(P.fmt.name, {})
+    areas.sites_stay = P.fmt.name in FORMAT_SITES_STAY
     is_lev = lambda path: os.path.basename(path).upper().startswith('LEV')
     if 'names' in areas.themes:
         # every file's own labels first, so that a new name near a parcel line keeps clear of the

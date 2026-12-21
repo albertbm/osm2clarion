@@ -314,6 +314,18 @@ class TestRedraw(unittest.TestCase):
         self.assertEqual(got[3], [(0x80, [0xc01d])])
 
 
+    def test_qy8_thinning_stops_with_the_site_kinds_left(self):
+        self.assertEqual(bg_osm.FORMAT_MAX_PLAIN, {'x08-03': {1: 82000, 2: 170000}})
+        w = W / 2048
+        a = self.areas([('sports', box(LON + 200 * w, LAT + 0.2 * H, LON + 900 * w, LAT + 0.4 * H)),
+                        ('park', box(LON + 200 * w, LAT + 0.5 * H, LON + 260 * w, LAT + 0.5 * H + 40 * H / 2048))])
+        a.sites_stay, a.max_plain = True, {1: 1}
+        st = bg_osm.new_stats()
+        self.assertIsNone(bg_osm.redraw(a, self.record({}), 1, LON, LAT, W, H, st))
+        self.assertEqual(st['kept_big'], 1)
+        self.assertGreater(st['thinned'], 0)
+
+
 class TestRecordForms(unittest.TestCase):
     def test_extra_units_in_front_of_the_table(self):
         import bg_encode
