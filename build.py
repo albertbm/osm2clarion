@@ -71,6 +71,7 @@ sys.path.insert(0, TOOLS)
 import buildstamp
 import cardcopy
 import cws_sys
+import version_label
 import clarion_profile
 
 GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'consent', 'cws', 'check']
@@ -695,6 +696,11 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             run(tool('fatedit.py'), part, '--write', *['%s=%s' % (p.replace('/', ':'), f) for p, f in packed])
         run(tool('drstr_refresh.py'), part, *['MAPAL001:' + os.path.basename(t) for t in tiles()],
             'MAPAL001:LEV3456R.DAT', *['%s=%d' % e for e in sorted(addr_card()[1].items())])
+        if B.get('version_label'):
+            label = version_label.label_for(out)
+            print('version label %r written to %d map file headers' % (label, version_label.write_card(part, label)))
+            if version_label.dll_state(part) not in ('patched', 'no lz4'):
+                print('warning: this base card lacks the getMapVersion patch (navgeneral_patch.py), so the screen shows the year range')
 
     def font_step():
         """The letters of [build] map_letters copied into the card's map font, under the bytes
