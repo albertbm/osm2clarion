@@ -445,6 +445,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             return
         areas_file = bg_extract()
         run(tool('bg_osm.py'), 'apply', '--profile', prof, areas_file, '--themes', themes,
+            *(['--border'] if B.get('background_border') else []),       # the card's country border along OSM's
             '--jobs', jobs_for(B, os.cpu_count() or 1, 4),      # each process holds the shapes: 3 GB for Poland
             *[f for src, dest, _step in pairs for f in (src, dest)])
 
@@ -452,7 +453,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         """bg.pickle, the area's background shapes and boundary from OSM (bg_osm.py extract)."""
         areas_file = j('bg.pickle')
         extract = ['extract', need_osm(), areas_file, '--relation', ','.join(map(str, A['relations'])),
-                   *(['--admin', B['background_admin']] if B.get('background_admin') else [])]
+                   *(['--admin', B['background_admin']] if B.get('background_admin') else []),
+                   *(['--border'] if B.get('background_border') else [])]
         # the shapes read from the extract are the same until the extract, what is asked of it or
         # the tool changes: a resumed or repeated build reads them once
         st = os.stat(need_osm())

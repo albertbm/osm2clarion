@@ -677,5 +677,53 @@ class TestOldNames(unittest.TestCase):
         self.assertEqual(ents[0][5].strip(b'\0'), b'')
 
 
+class TestSharedBorders(unittest.TestCase):
+    def test_no_line_where_the_units_end_inside_the_area(self):
+        from shapely.geometry import box
+        # the area reaches out to sea (territorial waters), the regions end at the shore
+        from shapely.geometry import Polygon
+        west = Polygon([(0, 0), (1, 0), (1, 1), (1, 2), (0, 2), (0, 1)])
+        east = Polygon([(1, 0), (2, 0), (2, 2), (1, 2), (1, 1)])
+        got = bg_osm.border_lines({'4': [west, east]}, box(-1, -1, 3, 3), shared=True)
+        self.assertGreater(sum(l.length for l in bg_osm.border_lines({'4': [west, east]}, box(-1, -1, 3, 3))['adm4']), 2.5, 'without --border: the shore too')
+        self.assertAlmostEqual(sum(l.length for l in got['adm4']), 2.0, delta=0.01)
+
+
+class TestCountryBorder(unittest.TestCase):
+    def test_country_border_follows_osm_on_land_only(self):
+        from shapely.geometry import LineString, box
+        lon0, lat0, w, h = 17.0, 50.0, 1 / 32, 1 / 48
+        card = bg_encode_line(0xc107, [(0, 1000), (2047, 1010)])
+        layer = bg_osm.Sub(kind=bg_osm.LINE, shapes=card)
+        osm = LineString([(lon0 - 1, lat0 + 1010 / 2048 * h), (lon0 + 1, lat0 + 1030 / 2048 * h)])
+        got = bg_osm.country_border(layer, osm, box(lon0, lat0, lon0 + w, lat0 + h), lon0, lat0, w, h)
+        self.assertIsNotNone(got)
+        ys = [y for sh in got[0]['shapes'] for _x, y in sh['pts']]
+        self.assertTrue(all(abs(y - 1020) < 15 for y in ys), ys)
+        far = LineString([(lon0 - 1, lat0 + 5 * h), (lon0 + 1, lat0 + 5 * h)])
+        self.assertIsNone(bg_osm.country_border(layer, far, box(lon0, lat0, lon0 + w, lat0 + h), lon0, lat0, w, h))
+
+    def test_country_border_keeps_far_card_lines_as_they_are(self):
+        from shapely.geometry import LineString, box
+        lon0, lat0, w, h = 17.0, 50.0, 1 / 32, 1 / 48
+        near = bg_encode_line(0xc107, [(0, 1000), (2047, 1010)])[0]
+        short = bg_encode_line(0xc107, [(100, 100), (101, 100)])[0]     # one unit: line_shapes would drop it
+        layer = bg_osm.Sub(kind=bg_osm.LINE, shapes=[near, short])
+        osm = LineString([(lon0 - 1, lat0 + 1010 / 2048 * h), (lon0 + 1, lat0 + 1030 / 2048 * h)])
+        got = bg_osm.country_border(layer, osm, box(lon0, lat0, lon0 + w, lat0 + h), lon0, lat0, w, h)
+        self.assertIn(short, got[0]['shapes'])
+
+    def test_no_country_border_on_a_level_without_a_tolerance(self):
+        from shapely.geometry import LineString, box
+        lon0, lat0, w, h = -20.0, 21.0, 88.0, 176 / 3
+        layer = bg_osm.Sub(kind=bg_osm.LINE, shapes=bg_encode_line(0x8007, [(0, 1000), (2047, 1010)]))
+        osm = LineString([(lon0, lat0 + 1010 / 2048 * h), (lon0 + w, lat0 + 1030 / 2048 * h)])
+        self.assertIsNone(bg_osm.country_border(layer, osm, box(lon0, lat0, lon0 + w, lat0 + h), lon0, lat0, w, h))
+
+
+def bg_encode_line(typ, pts):
+    return [bg_osm.Shape(type=typ, ref=0xffff, pts=pts)]
+
+
 if __name__ == '__main__':
     unittest.main()
