@@ -95,7 +95,7 @@ def fold_key(s, extra=None):
     """
     table = dict(KEY_FOLD, **(extra or {}))
     out = []
-    for ch in s:
+    for ch in clarion_format.unslot_key(s):
         if ch in table:
             out.append(table[ch])
         elif ch == '-':

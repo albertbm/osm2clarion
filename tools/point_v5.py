@@ -28,6 +28,7 @@ from typing import TypedDict
 
 import inter_io
 from addre_io import ALIGN, V5_PER, addr, build_trie, unaddr
+import clarion_format
 from clarion_format import NAME_FOLD
 from point_io import _bcd, _read_frame
 
@@ -222,7 +223,7 @@ def facility_text(name: str):
     """A facility name in Latin-1, or None where a letter has no factory spelling. Other
     letters lose their accent (ZAKLADNI SKOLA, GLEDALISCE, KNIZNICA)."""
     out = []
-    for c in ''.join(NAME_FOLD.get(ch, ch) for ch in name):
+    for c in ''.join(NAME_FOLD.get(ch, ch) for ch in clarion_format.list_text(name)):
         if ord(c) < 256:
             out.append(c)
             continue
