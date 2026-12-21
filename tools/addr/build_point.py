@@ -21,6 +21,7 @@ import argparse
 import collections
 import json
 import math
+import struct
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +35,7 @@ import clarion_bg  # noqa: E402
 import clarion_profile  # noqa: E402
 import fatread  # noqa: E402
 import icode_io  # noqa: E402
+import icode_remap  # noqa: E402
 import inter_io  # noqa: E402
 import point_v5  # noqa: E402
 import poi_point  # noqa: E402
@@ -84,6 +86,39 @@ class Ladders:
         return self.lvs[int(self.tree.nearest(self.plane.points(lon, lat)[0]))]
 
 
+class StreetLadders:
+    """The ladder at a point from the addr step's street_ladders.json (a tree written anew):
+    that of the nearest addresses, or of the nearest addresses on a street of a given name."""
+
+    def __init__(self, path):
+        import numpy as np
+        from shapely import STRtree
+        rows = json.load(open(path))
+        self.np = np
+        self.lvs = [tuple(r[1]) for r in rows]
+        lat = np.array([r[2] for r in rows])
+        lon = np.array([r[3] for r in rows])
+        self.plane = addr_links.Plane(lon, lat)
+        self.tree = STRtree(self.plane.points(lon, lat))
+        named = collections.defaultdict(list)
+        for i, r in enumerate(rows):
+            named[addre_io.fold_key(r[0].upper())].append(i)
+        self.byname = {n: (np.array(ix), lat[ix], lon[ix]) for n, ix in named.items()}
+
+    def __call__(self, lat, lon):
+        return self.lvs[int(self.tree.nearest(self.plane.points(lon, lat)[0]))]
+
+    def on_street(self, name, lat, lon, km):
+        """The ladder of the nearest addresses on a street of that name within km, else None."""
+        got = self.byname.get(addre_io.fold_key(str(name).upper()))
+        if got is None:
+            return None
+        ix, la, lo = got
+        d = self.np.hypot((la - lat) * 111.2, (lo - lon) * 111.2 * math.cos(math.radians(lat)))
+        i = int(d.argmin())
+        return self.lvs[ix[i]] if d[i] <= km else None
+
+
 def link_refs(tile_recs, la, lo, x, y, lat, around=False):
     """(refs, foot x, foot y, parcel code) of the nearest link to a point, in its own parcel
     or, with around, the nearest of its own and the eight around it; None when none has a road."""
@@ -106,14 +141,99 @@ def link_refs(tile_recs, la, lo, x, y, lat, around=False):
     return None if best is None else best[1:]
 
 
-def build(old, pois, tile_recs, fmt):
-    """A point_v5.Point-shaped object with the new content, and the stats."""
+def adm_new(ladder, name, lang=20):
+    """An ADM name record: u16 halfwords, depth, 1, name halfwords, ff, ladder, the 2 bytes
+    after it (00 14 on all but 49 of POINT021's 26,222: the local language), name."""
+    nm = name + b'\0' * (len(name) % 2)
+    body = bytes((len(ladder), 1, len(nm) // 2, 0xff)) + struct.pack('>%dHH' % len(ladder), *ladder, lang) + nm
+    return struct.pack('>H', (2 + len(body)) // 2) + body
+
+
+def untwin(name, twin):
+    """A unit's name without the profile's twin suffix ([addr.tree] twin.suffix: STARGARD (GMINA))."""
+    return name[:-len(twin)] if twin and name.endswith(twin) else name
+
+
+def rebuilt_adm(names, remap, codec='latin-1', twin=''):
+    """The ADM name records of a tree written anew (icode_rebuild.py): as the card has them,
+    a record for every row at the depths the frame lists (Poland: gminas and settlements),
+    none for a settlement named like its gmina (the gmina's record stands for it), in search
+    key order. Records in other languages (CRACOVIE, GRUNBERG) come from the tree's own names
+    (moves.json own_names), or, for a tree with none, follow the card's where their row was
+    found again by name."""
+    parsed = [point_v5.adm_parse(r) for r in names]
+    depths = {d for d, _l, _m, _n in parsed}
+    deepest = max(depths)
+    named = {lad: n for lad, n, _ll in remap.tree}
+    out = []
+    for lad, name, _ll in remap.tree:
+        if len(lad) not in depths:
+            continue
+        if len(lad) == deepest and name == untwin(named[lad[:-1]], twin):
+            continue
+        out.append(adm_new(lad, name.encode(codec, 'replace')))
+    if remap.own_names is not None:
+        # other languages from the tree (OSM name:de and the like), by the same rule
+        for lad, langs in remap.own_names.items():
+            if len(lad) not in depths:
+                continue
+            if len(lad) == deepest and named[lad] == untwin(named[lad[:-1]], twin):
+                continue
+            for lang, nm in sorted(langs.items()):
+                out.append(adm_new(lad, nm.encode(codec, 'replace'), lang))
+    else:
+        for r, (d, lad, mid, _n) in zip(names, parsed):
+            old = struct.unpack('>%dH' % d, lad)
+            if mid != b'\0\x14' and old not in remap.unmatched:
+                out.append(r[:6] + struct.pack('>%dH' % d, *remap(old)) + r[6 + 2 * d:])
+    out.sort(key=lambda r: (point_v5.search_key(point_v5.adm_parse(r)[3].decode(codec)), point_v5.adm_parse(r)[1]))
+    return out
+
+
+def tree_settlements(remap, tile_recs, fmt, skipped, st):
+    """Settlement records (the destination of a city chosen on the keyboard) for every row of
+    a tree written anew that has coordinates, each on its nearest road."""
+    deepest = max(len(lad) for lad, _n, _ll in remap.tree)
+    out = []
+    for lad, name, ll in remap.tree:
+        if len(lad) != deepest or not ll:
+            continue
+        la, lo, y, x = addre_io.parcel_point(*ll)
+        got = link_refs(tile_recs, la, lo, x, y, ll[0], around=True)
+        if got is None:
+            skipped.append(dict(name=name, why='no road in or around its parcel'))
+            st['settlements without a road'] += 1
+            continue
+        refs, _fx, _fy, (gla, glo) = got
+        out.append(dict(name=fmt.text(name), levels=lad, category=point_v5.SETTLEMENT,
+                        subcategory=0xffff, lat=la, lon=lo, xw=0x800 | max(0, min(2047, round(x))),
+                        y=max(0, min(2047, round(y))), glat=gla, glon=glo, refs=refs, items=b'', address=b'',
+                        tel=(0xffff, 0xffff), flags=0x0c, tail=None))
+        st['settlements'] += 1
+    return out
+
+
+def build(old, pois, tile_recs, fmt, remap=None, streets=None, twin=''):
+    """A point_v5.Point-shaped object with the new content, and the stats. remap
+    (icode_remap.Remap): the area tree written anew by the icode step, whose rows become
+    the settlements and the ADM frame; streets (StreetLadders) gives a facility its ladder."""
     fields = [point_v5.parse_name_record(r) for r in old.names]
+    adm_names, adm_keys, adm_rows = old.adm_names, old.adm_keys, old.adm_rows
+    if remap and remap.rebuilt:
+        adm_names = rebuilt_adm(old.adm_names, remap, fmt.codec, twin)
+    if adm_names != old.adm_names:
+        adm_keys, adm_rows = point_v5.adm_index(adm_names, fmt.codec)
     lang_of = {point_v5.parse_row(r)['name_idx']: point_v5.parse_row(r)['lang'] for r in old.rows}
-    ladder = Ladders(fields)
     recs: list[tuple[point_v5.NameRecord, int, str | None]] = []    # (record fields, language, phone)
     st = collections.Counter()
     skipped = []
+    if remap and remap.rebuilt:
+        towns = tree_settlements(remap, tile_recs, fmt, skipped, st)
+        recs += [(point_v5.NameRecord(**f), point_v5.LANG_LOCAL, None) for f in towns]
+        fields = []
+        ladder = streets or Ladders(towns)
+    else:
+        ladder = Ladders(fields)
     for i, f in enumerate(fields):
         if f['category'] != point_v5.SETTLEMENT:
             continue
@@ -182,7 +302,7 @@ def build(old, pois, tile_recs, fmt):
         cats=[((old.area, c), *full_keys(lambda f, c=c: f['category'] == c)) for c in cats],
         subs=[((old.area, *cs), *full_keys(lambda f, cs=cs: (f['category'], f['subcategory']) == cs)) for cs in subs],
         near=[], adm_head=old.adm_head, adm_df=old.adm_df,
-        adm_keys=old.adm_keys, adm_rows=old.adm_rows, adm_names=old.adm_names)
+        adm_keys=adm_keys, adm_rows=adm_rows, adm_names=adm_names)
     for c in cats:
         seen, items = set(), []
         for i, f in enumerate(fields):
@@ -204,13 +324,15 @@ def main():
     ap.add_argument('--card', required=True, help='the base card image; read for ICODE001.DAT and its POINT file')
     ap.add_argument('--pois', required=True, help="extract_pois.py's output")
     ap.add_argument('--tiles', nargs='+', required=True)
+    ap.add_argument('--icode', help="the icode step's folder: its area tree and moves.json in place of the card's")
+    ap.add_argument('--streets', help="the addr step's street_ladders.json: a facility's ladder is that of the addresses nearest it")
     a = ap.parse_args()
     P = clarion_profile.load(a.profile)
     fmt = P.fmt
     if not fmt.refer_v5:
         raise SystemExit('profile %s is format %s; this writes X08-02 POINT files only' % (P.name, fmt.name))
     with fatread.Fat32(a.card) as fs:
-        ic, _ = card_file(fs, '/REFER001/ICODE001.DAT')
+        ic, remap = icode_remap.area_icode(a.icode, card_file(fs, '/REFER001/ICODE001.DAT')[0])
         ordinal = icode_io.iso_ordinal(ic, P.country)
         name = 'POINT%03d.DAT' % (ordinal + 1)
         factory, packed = card_file(fs, '/REFER001/' + name)
@@ -219,7 +341,8 @@ def main():
         raise SystemExit('%s on the card is area %d, not country %d (ordinal %d)' % (name, old.area, P.country, ordinal))
     pois = json.load(open(a.pois))
     tile_recs = poi_point.road_tile_records(a.tiles)
-    new, st, skipped = build(old, pois, tile_recs, fmt)
+    twin = P.raw.get('addr', {}).get('tree', {}).get('twin', {}).get('suffix', '')
+    new, st, skipped = build(old, pois, tile_recs, fmt, remap, StreetLadders(a.streets) if a.streets else None, twin)
     out = point_v5.assemble(new, fmt.deflate)
     back = point_v5.Point(out)
     assert (back.keys, back.rows, back.names, back.infos) == (new.keys, new.rows, new.names, new.infos)

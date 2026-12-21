@@ -74,7 +74,7 @@ import cws_sys
 import clarion_profile
 
 GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'consent', 'cws', 'check']
-AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'cameras', 'icons', 'addr', 'inter', 'point', 'ev', 'frway', 'master',
+AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'cameras', 'icons', 'icode', 'addr', 'inter', 'point', 'ev', 'frway', 'master',
               'card', 'font', 'cws', 'check']
 
 
@@ -239,6 +239,19 @@ def area_cws(P, args):
     return raw.get('cws_url'), raw.get('cws_apn')
 
 
+def tree_refusal(B, addr_conf, addr_area):
+    """Why an [addr.tree] build cannot go on, or None. Every file of the card that names rows
+    of the area tree must be written anew with it: one the card keeps would name rows by the
+    factory tree, which now are other places."""
+    if addr_conf.get('municipality'):
+        return '[addr.tree] needs the whole country\'s addresses: --addr-area %s is one municipality' % addr_area
+    off = [k for k in ('inter', 'point', 'ev', 'frway') if not B.get(k)]
+    if off:
+        return ('[addr.tree] rewrites the area tree, so the card\'s %s files would name the wrong rows: set [build] %s'
+                % (', '.join(off), ', '.join(k + ' = true' for k in off)))
+    return None
+
+
 def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=None, cws=(None, None), local=None):
     """The steps for a profile in area mode: factory tiles stay, one area's roads are rebuilt."""
     areas = P.areas
@@ -278,9 +291,16 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     if len(addr_cells) != len(areas[addr_area]['cells']):
         raise SystemExit('--addr-area %s has cells outside the roads of area %s' % (addr_area, area))
     has_addr = 'addr' in P.raw and areas[addr_area].get('addr', True)
+    icode_dir = j('icode')
+    want_icode = bool(has_addr and P.raw['addr'].get('tree'))       # [addr.tree]: the area tree written anew from OSM
+    icode_arg = ['--icode', icode_dir] if want_icode else []
+    # with such a tree the later steps take a point's row from the addresses around it
+    streets_arg = ['--streets', os.path.join(j('addr'), 'street_ladders.json')] if want_icode else []
     # Local address builds deliberately leave the rest of the country without street rows.
     country_addr = (addr_area == area and not areas[addr_area].get('municipality')
                     and (P.name not in areas or addr_area == P.name))
+    if want_icode and tree_refusal(B, areas[addr_area], addr_area):
+        raise SystemExit(tree_refusal(B, areas[addr_area], addr_area))
 
     def need_osm():
         path = osm or P.osm
@@ -538,7 +558,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         # the coarse and section-4 steps rewrote the tile; the address words must still land
         for cell in cells:
             run(tool('shape_index.py'), 'verify', shapes[cell], os.path.join(outmap, cell + '.DAT'))
-        run(tool('addr/build_addr_country.py'), addr_dir, '--profile', prof, '--area', addr_area, '--card', base,
+        run(tool('addr/build_addr_country.py'), addr_dir, '--profile', prof, '--area', addr_area, '--card', base, *icode_arg,
             '--shapes', *[shapes[c] for c in addr_cells], '--pbf', need_osm(),
             *(['--addresses', addresses] if addresses else []))
 
@@ -549,7 +569,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             print('the profile sets no [build] inter; the card keeps its intersection files')
             return
         same_base()
-        run(tool('addr/build_inter.py'), inter_dir, '--profile', prof, '--card', base, '--roads', roads,
+        run(tool('addr/build_inter.py'), inter_dir, '--profile', prof, '--card', base, '--roads', roads, *streets_arg,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells])
 
     def point():
@@ -565,7 +585,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         os.makedirs(point_dir)
         pois = os.path.join(point_dir, 'pois.json')
         run(tool('extract_pois.py'), need_osm(), pois, *(['--genres', B['poi_genres']] if B.get('poi_genres') else []))
-        run(tool('addr/build_point.py'), point_dir, '--profile', prof, '--card', base, '--pois', pois,
+        run(tool('addr/build_point.py'), point_dir, '--profile', prof, '--card', base, '--pois', pois, *icode_arg, *streets_arg,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells])
 
     def ev():
@@ -580,7 +600,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         stations = os.path.join(ev_dir, 'stations.json')
         run(tool('extract_ev.py'), need_osm(), stations, '--relations', ','.join(map(str, A['relations'])),
             *(['--plugs', B['ev_plugs']] if B.get('ev_plugs') else []))
-        run(tool('addr/build_ev.py'), ev_dir, '--profile', prof, '--card', base, '--stations', stations,
+        run(tool('addr/build_ev.py'), ev_dir, '--profile', prof, '--card', base, '--stations', stations, *streets_arg,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells])
 
     def frway():
@@ -594,8 +614,27 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         os.makedirs(frway_dir)
         ramps = os.path.join(frway_dir, 'ramps.json')
         run(tool('extract_frway.py'), need_osm(), ramps, *(['--refs', B['frway_refs']] if B.get('frway_refs') else []))
-        run(tool('addr/build_frway.py'), frway_dir, '--profile', prof, '--card', base, '--ramps', ramps,
+        run(tool('addr/build_frway.py'), frway_dir, '--profile', prof, '--card', base, '--ramps', ramps, *streets_arg,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells], '--shapes', *[shapes[c] for c in cells])
+
+    def icode():
+        """The country's area tree (regions down to settlements) written anew from OSM, where the
+        profile has an [addr.tree] table: tree_osm.py reads the units and places, icode_rebuild.py
+        writes them into ICODE001.DAT and ICADMnnn.DAT. The addr and point steps read the new
+        tree; inter, point, ev and frway take a point's row from the addresses the addr step
+        placed (street_ladders.json)."""
+        if os.path.isdir(icode_dir):
+            shutil.rmtree(icode_dir)
+        if not want_icode:
+            print('the profile has no [addr.tree]; the card keeps its area tree')
+            return
+        same_base()
+        os.makedirs(icode_dir)
+        spec = os.path.join(icode_dir, 'tree.json')
+        run(tool('addr/tree_osm.py'), need_osm(), spec, '--profile', prof)
+        twin = P.raw['addr']['tree'].get('twin', {}).get('suffix')
+        run(tool('addr/icode_rebuild.py'), base, icode_dir, '--iso', str(P.country), '--spec', spec,
+            *(['--twin-suffix', twin] if twin else []))
 
     def addr_card():
         """What the addr, inter, point, ev and frway steps left for the card: {card path: file} and {DIR:NAME: plain
@@ -604,8 +643,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         files, index = {}, {}
         for d, wanted, step in ((addr_dir, has_addr, 'addr'), (inter_dir, B.get('inter'), 'inter'),
                                 (point_dir, B.get('point') and P.fmt.refer_v5, 'point'), (ev_dir, B.get('ev'), 'ev'),
-                                (frway_dir, B.get('frway'), 'frway')):
-            if step in ('ev', 'frway') and not wanted:
+                                (frway_dir, B.get('frway'), 'frway'),
+                                (icode_dir, want_icode, 'icode')):
+            if step in ('ev', 'frway', 'icode') and not wanted:
                 continue
             try:
                 with open(os.path.join(d, 'card.json')) as f:
@@ -723,7 +763,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
                 checks.append((4, tool('addr_resolve.py'), part, *(['--place-streets', names] if os.path.exists(names) else []),
                                *(['--joined', str(share)] if share is not None else []), '--only', fn))
                 if country_addr:
-                    checks.append((1, tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country)))
+                    checks.append((1, tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country), *icode_arg))
             elif fn.startswith('INTER'):
                 # every crossing lands on a node both streets' shapes share
                 checks.append((1, tool('inter_resolve.py'), part, '--only', fn))
@@ -747,7 +787,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         print('checked; card renamed to', out)
 
     return [('factory', factory), ('osm', osm_step), ('strip', strip), ('roads', roads_step),
-            ('coarse', coarse), ('sec4', sec4), ('background', background), ('cameras', cameras), ('icons', icons), ('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway),
+            ('coarse', coarse), ('sec4', sec4), ('background', background), ('cameras', cameras), ('icons', icons), ('icode', icode), ('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway),
             ('master', master), ('card', card_step), ('font', font_step), ('cws', cws_step), ('check', check)]
 
 

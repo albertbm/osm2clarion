@@ -45,7 +45,7 @@ import poi_point  # noqa: E402
 import shape_index  # noqa: E402
 from addr_resolve import code_rc  # noqa: E402
 from build_inter import card_file, point_ll  # noqa: E402
-from build_point import Ladders  # noqa: E402
+from build_point import Ladders, StreetLadders  # noqa: E402
 
 TWIN_M = 300
 REFS_MAX = 30          # the most references of a factory record (FRWAY021)
@@ -167,6 +167,7 @@ def main():
     ap.add_argument('--card', required=True, help='the base card image')
     ap.add_argument('--ramps', required=True, help="extract_frway.py's output")
     ap.add_argument('--tiles', nargs='+', required=True, help='the rebuilt level-1 tiles, named by their cell')
+    ap.add_argument('--streets', help="the addr step's street_ladders.json (a tree written anew): the ladder of the nearest addresses")
     ap.add_argument('--shapes', nargs='+', required=True, help="the roads step's sidecars of those tiles")
     a = ap.parse_args()
     P = clarion_profile.load(a.profile)
@@ -194,7 +195,8 @@ def main():
         with open(p) as f:
             links.update(way_links([json.load(f)], ways))
     boxes = [clarion_profile.cell_box(Path(t).name.split('.')[0]) for t in a.tiles]
-    routes, st, skipped = build(ramps, Ladders(fields), poi_point.road_tile_records(a.tiles), links,
+    ladders = StreetLadders(a.streets) if a.streets else Ladders(fields)
+    routes, st, skipped = build(ramps, ladders, poi_point.road_tile_records(a.tiles), links,
                                 template.routes, boxes)
     if not routes:
         raise SystemExit('no ramp lands on a road of these tiles')

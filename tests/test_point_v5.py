@@ -135,5 +135,43 @@ class Layout(unittest.TestCase):
         self.assertEqual(struct.unpack_from('>IH', out, 0x800 + 6 * 279), (0xffffffff, 0))
 
 
+
+class TestAdm(unittest.TestCase):
+    """The ADM frame (the city keyboard's names) written for an area tree made anew."""
+
+    @staticmethod
+    def rec(name, ladder, lang=20):
+        nm = name + b'\0' * (len(name) % 2)
+        body = bytes([len(ladder), 1, len(nm) // 2, 0xff]) + struct.pack('>%dHH' % len(ladder), *ladder, lang) + nm
+        return struct.pack('>H', (2 + len(body)) // 2) + body
+
+    def test_index_keys_every_word(self):
+        names = [self.rec(b'CZYZEW', (20, 6, 5, 3, 2)), self.rec(b'CZYZEW-OSADA', (20, 9, 14, 1)),
+                 self.rec(b'CZYZEW SIEDLISKA', (20, 9, 14, 1, 1))]
+        keys, rows = point_v5.adm_index(names)
+        self.assertEqual([k[0] for k in keys], [b'CZYZEW', b'CZYZEW O', b'CZYZEW S', b'O', b'S'])
+        self.assertEqual(rows[keys[3][1]][-6:], struct.pack('>HI', point_v5.LATER, 1))
+        self.assertEqual(point_v5.adm_parse(names[1]), (4, struct.pack('>4H', 20, 9, 14, 1), b'\0\x14', b'CZYZEW-OSADA'))
+
+    def test_a_new_record_is_the_factory_form(self):
+        import build_point
+        self.assertEqual(build_point.adm_new((20, 5, 8, 12), b'SZCZAWA'), self.rec(b'SZCZAWA', (20, 5, 8, 12)))
+        self.assertEqual(build_point.adm_new((20, 5, 8), b'BRESLAU', 5), self.rec(b'BRESLAU', (20, 5, 8), 5))
+
+    def test_records_of_a_tree_written_anew(self):
+        """A record for every gmina and settlement of the new tree, none for a settlement named
+        like its gmina, the other languages from the tree's own names, in search-key order."""
+        import build_point
+        import icode_remap
+        old = [self.rec(b'STARA', (20, 0, 0, 0)), self.rec(b'STARA WIES', (20, 0, 0, 0, 0))]     # depths 4 and 5
+        tree = [[[20, 0], 'WOJ. A'], [[20, 0, 0], 'POWIAT'], [[20, 0, 0, 0], 'NOWA (GMINA)'], [[20, 0, 0, 0, 0], 'NOWA', 50.0, 20.0],
+                [[20, 0, 0, 0, 1], 'ZAGAJE', 50.1, 20.1], [[20, 0, 0, 1], 'BRZEG'], [[20, 0, 0, 1, 0], 'BRZEG', 50.2, 20.2]]
+        remap = icode_remap.Remap([], tree)
+        remap.own_names = {(20, 0, 0, 1): {5: 'BRIEG'}, (20, 0, 0, 1, 0): {5: 'BRIEG'}}
+        got = [(n, struct.unpack('>%dH' % d, lad), mid) for d, lad, mid, n in map(point_v5.adm_parse, build_point.rebuilt_adm(old, remap, twin=' (GMINA)'))]
+        self.assertEqual(got, [(b'BRIEG', (20, 0, 0, 1), b'\0\x05'), (b'BRZEG', (20, 0, 0, 1), b'\0\x14'),
+                               (b'NOWA (GMINA)', (20, 0, 0, 0), b'\0\x14'), (b'ZAGAJE', (20, 0, 0, 0, 1), b'\0\x14')])
+
+
 if __name__ == '__main__':
     unittest.main()

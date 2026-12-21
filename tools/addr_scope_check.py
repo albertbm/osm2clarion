@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check that a rebuilt country's city scopes and municipality prefixes still find streets."""
+"""Check that a rebuilt country's city scopes and municipality prefixes still find streets.
+
+With --icode (the icode step's folder) the base card's ladders go through its moves.json
+first: once the area tree is written anew from OSM, a factory ladder names another row."""
 import argparse
+import os
 import struct
+import sys
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -12,6 +17,10 @@ import card_pack
 import fatread
 import icode_io
 import point_io
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'addr'))
+import icode_remap  # noqa: E402
+from icode_remap import child_counts, remap_ladder, tree_counts  # noqa: E402,F401
 
 Ladder = tuple[int, ...]
 PROBES = ('FONSEENINTIE', 'EMELEUKSENKUJA', 'AAMITIE', 'MANNERHEIMINTIE')
@@ -134,7 +143,7 @@ def settlement_scopes(ic: bytes, ordinal: int, depth: int) -> set[Ladder]:
     return set(walk(root, (ordinal,)))
 
 
-def read_image(path: str, iso: int):
+def read_image(path: str, iso: int, remap=None):
     with fatread.Fat32(path) as card:
         ic = read_refer(card, 'ICODE001.DAT')
         ordinal = icode_io.iso_ordinal(ic, iso)
@@ -154,6 +163,10 @@ def read_image(path: str, iso: int):
     if not scopes:
         raise ValueError('%s has no city scopes for ISO %d' % (path, iso))
     ladders = list(street_ladders(a, depth))
+    if remap:
+        old, new = child_counts(ic, ordinal, depth), tree_counts(remap)
+        ladders = [remap_ladder(remap, k, old, new) for k in ladders]
+        scopes = {remap_ladder(remap, k, old, new) for k in scopes}
     return ordinal, labels, scopes, coverage(ladders, depth), probe_ladders(a, ladders)
 
 
@@ -170,13 +183,15 @@ def main() -> int:
                     help='most base street rows allowed in newly empty scopes, as a share of all base rows (default 0.01)')
     ap.add_argument('--big-scope', type=int, default=100,
                     help='fail if any newly empty scope held at least this many base rows (default 100)')
+    ap.add_argument('--icode', help="the icode step's folder: send the base card's ladders through its moves.json")
     args = ap.parse_args()
     if not 0 <= args.row_share <= 1:
         ap.error('--row-share must be between 0 and 1')
     if args.big_scope < 1:
         ap.error('--big-scope must be at least 1')
     try:
-        ordinal, labels, base_scopes, base, base_probes = read_image(args.base, args.iso)
+        remap = icode_remap.Remap.load(args.icode)
+        ordinal, labels, base_scopes, base, base_probes = read_image(args.base, args.iso, remap)
         new_ordinal, new_labels, scopes, image, probes = read_image(args.image, args.iso)
         if (ordinal, labels) != (new_ordinal, new_labels):
             raise ValueError('country ordinal or tier labels changed for ISO %d' % args.iso)
