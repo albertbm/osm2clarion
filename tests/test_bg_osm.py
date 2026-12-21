@@ -545,6 +545,7 @@ class TestBorders(unittest.TestCase):
         self.assertNotIn('adm8', got)
 
 
+
 def _die(i):
     os._exit(9)
 
@@ -675,6 +676,30 @@ class TestOldNames(unittest.TestCase):
         self.assertEqual([e[0] for e in ents], [bg_osm.ROAD_LABEL, 0xa088, bg_osm.ROAD_LABEL])
         self.assertEqual(ents[2][5], b'2=A4')
         self.assertEqual(ents[0][5].strip(b'\0'), b'')
+
+
+class TestLevel6(unittest.TestCase):
+    def test_level_6_box_is_a_parcel_size(self):
+        self.assertEqual(bg_osm.PARCEL[6], (88, 176 / 3))
+        self.assertIn(6, bg_osm.MIN_AREA)
+
+    def test_level_6_only_when_asked(self):
+        class A:
+            levels, level6 = None, False
+        d = b'not a LEV3456R file'
+        called = []
+        real = bg_osm.apply_l6
+        bg_osm.apply_l6 = lambda areas, d, fmt, st: called.append(1) or d
+        real_file = bg_osm.apply_file
+        bg_osm.apply_file = lambda areas, d, fmt, lev=False, jobs=1: (d, bg_osm.new_stats())
+        try:
+            bg_osm.apply_lev(A(), d, None)
+            self.assertEqual(called, [])
+            A.level6 = True
+            bg_osm.apply_lev(A(), d, None)
+            self.assertEqual(called, [1])
+        finally:
+            bg_osm.apply_l6, bg_osm.apply_file = real, real_file
 
 
 class TestSharedBorders(unittest.TestCase):

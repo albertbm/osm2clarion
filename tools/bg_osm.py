@@ -32,10 +32,14 @@ boundary only, on levels 1 and 2 (the tiles) and 3 to 5 (LEV3456R.DAT):
     names   -      label     -      the names the record lacks (LABELS)   1-5 (4, 5: cities)
     names   25     point     -      the icon that goes with a name        1-2
 
+With --level6, level 6 (one record for the whole card, all of Europe) is drawn again inside the
+boundary: its lakes and rivers (L6_AREA, L6_RIVER); the card's shapes clear of the boundary stay
+as they are.
 With --border (extract and apply), the card's country border near OSM's outline is drawn along
 OSM's (country_border, levels 1 to 5), and region lines run only where two units meet, not along
 the area's own outline (the coast where the regions end at the shore).
-Everything else stays the card's: other classes of those layers, the country border, level 6.
+Everything else stays the card's: other classes of those layers, the country border elsewhere
+(and on level 6).
 A level-5 record also carries the roads of its parcel (w7/w8); they are kept as they are. Names are only added: lakes, waterways, national parks, parks, places and suburbs,
 airports, golf courses, shopping centres, stadiums, castles, theme parks, universities, town
 halls, museums, cemeteries. A tile whose roads step ran without --keep-names holds none of
@@ -49,7 +53,7 @@ the boundary, cut at it, and gets OSM's inside. A record that does not rebuild b
 is left as it is.
 
     bg_osm.py extract PBF OUT.pickle --relation ID[,ID] [--admin 4,6,8] [--border]
-    bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,borders,names] [--levels 5] [--border] [--jobs N] FILE_IN FILE_OUT ...
+    bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,borders,names] [--levels 5] [--border] [--level6] [--jobs N] FILE_IN FILE_OUT ...
 
 FILE is a map tile or LEV3456R.DAT. Meadows and grass are left out: the card draws none and
 in farmland they would paint whole parcels green. Needs osmium and shapely.
@@ -88,9 +92,9 @@ SPECS = [
     ('green', 3, POLY, 0x1a, ('forest',), (1, 2, 3, 4)),
     ('green', 3, POLY, 0x1d, ('park',), (1, 2, 3)),
     ('green', 3, POLY, 0x1b, ('heath',), (1, 2, 3, 4)),
-    ('water', 7, POLY, 0x15, ('lake',), (1, 2, 3, 4, 5)),
+    ('water', 7, POLY, 0x15, ('lake',), (1, 2, 3, 4, 5, 6)),
     ('water', 8, POLY, 0x10, ('riverarea',), (1, 2, 3, 4)),
-    ('water', 8, LINE, 0x10, ('river', 'stream'), (1, 2, 3, 4, 5)),
+    ('water', 8, LINE, 0x10, ('river', 'stream'), (1, 2, 3, 4, 5, 6)),
     ('water', 9, POLY, 0x11, ('canalarea',), (1, 2, 3)),
     ('water', 9, LINE, 0x11, ('canal',), (1, 2, 3)),
     ('rail', 10, LINE, 0x01, ('rail',), (1, 2)),
@@ -117,20 +121,28 @@ LINE_LEVELS = {'stream': (1, 2)}
 # levels 4 and 5 draw about 8,800 km of the OSM rivers (lines and river areas of layer 8 class
 # 0x10 within 1.5 km; 8,809 km on level 4, 8,718 on level 5), and the OSM rivers of 80 km or
 # more come to 8,743 km (60 km: 11,352; 100 km: 7,124).
-RIVER_KM = {4: 80, 5: 80}
-PREFIX = {1: 0xc100, 2: 0x5000, 3: 0xa000, 4: 0x8000, 5: 0x8000}   # a shape type's high byte, read off the 2011 card
-PARCEL = {1: (1 / 32, 1 / 48), 2: (1 / 8, 1 / 12), 3: (1 / 2, 1 / 3), 4: (2, 4 / 3), 5: (8, 16 / 3)}   # degrees of lon, lat
+# Level 6 (--level6), measured on the 2011 card's one level-6 record against OSM Poland: its
+# rivers inside Poland come to 3,246 km, the OSM rivers of 250 km whole length or more to 3,504
+# (200 km: 4,898; 300 km: 2,249). It draws 3 lakes in Poland, and OSM has 3 of 60 km2 or more
+# (the next is 48); a level-6 square parcel unit is about 9.4 km2 there, so 25 * 0.25 (AREA_FACTOR)
+# is about 59 km2. The speck floor changes nothing on this level (the record comes out byte for
+# byte the same with none), so it is the levels 3 and 4 one.
+L6_RIVER, L6_AREA, L6_SPECK = 250, 25, 50
+RIVER_KM = {4: 80, 5: 80, 6: L6_RIVER}
+PREFIX = {1: 0xc100, 2: 0x5000, 3: 0xa000, 4: 0x8000, 5: 0x8000, 6: 0x8000}   # a shape type's high byte, read off the 2011 card
+PARCEL = {1: (1 / 32, 1 / 48), 2: (1 / 8, 1 / 12), 3: (1 / 2, 1 / 3), 4: (2, 4 / 3), 5: (8, 16 / 3),
+          6: (88, 176 / 3)}   # degrees of lon, lat; level 6 is one record for the whole card (EU 2011 box)
 UNITS = 2048
 # Smallest patch drawn, in square parcel units. The 2011 card's 5th percentile is 400-560
 # (level 1), 70-200 (level 2), about 300 (levels 3, 4) for wood and built-up land, and a
 # quarter of that for lakes; OSM is cut into far more pieces, so the floors sit above it.
 # Level 5: built-up land 5th percentile 792 (22 shapes), so 1000 sits above it as 400 does
 # over level 4's 300.
-MIN_AREA = {1: 1500, 2: 600, 3: 500, 4: 400, 5: 1000}
+MIN_AREA = {1: 1500, 2: 600, 3: 500, 4: 400, 5: 1000, 6: L6_AREA}
 # A coarse level drops a piece smaller than its floor over this before the pieces are joined:
 # a town's blocks are each far below its floor. A level-5 parcel unit is 4 level-4 units each
 # way, so 800 = 50 * 16 drops pieces of the same ground size as levels 3 and 4 do.
-SPECK = {3: 50, 4: 50, 5: 800}
+SPECK = {3: 50, 4: 50, 5: 800, 6: L6_SPECK}
 AREA_FACTOR = {'runway': 0.05, 'built': 0.7, 'lake': 0.25, 'riverarea': 0.25, 'canalarea': 0.25, 'airport': 0.5, 'cemetery': 0.5,
                'golf': 0.5, 'retail': 0.5, 'sports': 0.5, 'industrial': 0.7, 'university': 0.5, 'hospital': 0.5}
 # OSM maps a town block by block and a wood stand by stand; the card draws one shape. Before
@@ -447,6 +459,7 @@ class Areas:
         from shapely.prepared import prep
         from shapely.geometry import box
         self.levels: set[int] | None = None  # only these levels are redrawn (apply --levels); None: all
+        self.level6 = False                  # apply --level6: the one level-6 record of the card too
         self.border = False                  # apply --border: the card's country border along OSM's (country_border)
         self.placed = {}                # (level, parcel column, row) -> boxes of the labels given there, in degrees
         self.had = {}                   # the same of the labels the card's records carry (note_labels)
@@ -1027,6 +1040,9 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                         continue
                     # the boundary crosses this parcel: the card's shape stays outside it
                     co = unit_coords(sh['pts'], lon0, lat0, w, h)
+                    if level == 6 and len(co) > 1 and not land.intersects(valid(Polygon(co)) if kind == POLY and len(co) >= 4 else LineString(co)):
+                        # the one record of all Europe: a shape clear of the boundary stays as it is
+                        kept.append(sh); continue
                     if kind == POLY:
                         if len(co) < 4:
                             continue
@@ -1054,7 +1070,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                     floor = MIN_AREA[level] * AREA_FACTOR.get(kinds[0], 1) * scale
                     new = poly_shapes(g, typ, lon0, lat0, w, h, floor, 2 * floor)
                 else:
-                    near = [p for k in kinds if level in LINE_LEVELS.get(k, (1, 2, 3, 4, 5))
+                    near = [p for k in kinds if level in LINE_LEVELS.get(k, (1, 2, 3, 4, 5, 6))
                             for p in areas.near(k, level, rect)]
                     if not near:
                         continue
@@ -1307,8 +1323,46 @@ def apply_tile(areas, d, fmt):
     return apply_file(areas, d, fmt)
 
 
-def apply_lev(areas, d, fmt):
-    return apply_file(areas, d, fmt, True)
+def apply_lev(areas, d, fmt, jobs=1):
+    d, st = apply_file(areas, d, fmt, True, jobs)
+    if areas.level6 and (areas.levels is None or 6 in areas.levels):
+        d = apply_l6(areas, d, fmt, st)
+    return d, st
+
+
+L6_DIR = 0x1300                         # the level-6 directory of LEV3456R.DAT (lev_l6.py)
+
+
+def apply_l6(areas, d, fmt, st):
+    """LEV3456R.DAT with its one level-6 record redrawn (lakes, large rivers), the new record
+    written at the end of the file; the same bytes where nothing changes."""
+    import clarion_bg
+    from clarion_tile import addr_of, enc_addr, pad256
+    nw = struct.unpack_from('>H', d, 0x1000)[0]
+    w = struct.unpack_from('>%dH' % nw, d, 0x1000)
+    o = w[1]
+    y1, y0, x0, x1, z, t = w[o + 2:o + 8]
+    a = addr_of((z << 16) | t)
+    if a != L6_DIR or d[a + 10:a + 12] != b'\x00\x80':
+        return d
+    tag, ln = struct.unpack_from('>II', d, a + 12)
+    plain = bytes(d[addr_of(tag):addr_of(tag) + 2 * ln])
+    lon0 = clarion_bg.mesh_to_lon((x0 + fmt.x_base) & 0xffff)
+    w6, h6 = float((x1 - x0) & 0xffff), (y1 - y0) / 1.5
+    if abs(w6 - PARCEL[6][0]) > 1e-9 or abs(h6 - PARCEL[6][1]) > 1e-9:
+        return d                        # another card's box: the level's floors were set for this one
+    st['records'] += 1
+    new = redraw(areas, plain, 6, lon0, clarion_bg.mesh_to_lat(y0), w6, h6, st)
+    if new is None:
+        return d
+    if len(new) % 2:
+        new += b'\0'
+    out = bytearray(d)
+    pos = pad256(len(out))
+    out += b'\0' * (pos - len(out)) + new
+    out += b'\0' * (pad256(len(out)) - len(out))
+    struct.pack_into('>II', out, a + 12, enc_addr(pos), len(new) // 2)
+    return bytes(out)
 
 
 def main(argv):
@@ -1328,6 +1382,8 @@ def main(argv):
         i = argv.index('--themes'); themes = tuple(argv[i + 1].split(',')); del argv[i:i + 2]
     if '--levels' in argv:
         i = argv.index('--levels'); levels = {int(v) for v in argv[i + 1].split(',')}; del argv[i:i + 2]
+    level6 = '--level6' in argv
+    if level6: argv.remove('--level6')
     border = '--border' in argv
     if border: argv.remove('--border')
     if set(themes) - set(THEMES):
@@ -1336,6 +1392,7 @@ def main(argv):
         sys.exit(__doc__)
     areas = Areas(argv[0], themes)
     areas.levels = levels
+    areas.level6 = level6
     areas.border = border
     is_lev = lambda path: os.path.basename(path).upper().startswith('LEV')
     if 'names' in areas.themes:
@@ -1348,7 +1405,7 @@ def main(argv):
         Failures.count = 0
         with open(src, 'rb') as f:
             d = f.read()
-        b, st = apply_file(areas, d, P.fmt, is_lev(src), jobs)
+        b, st = apply_lev(areas, d, P.fmt, jobs) if is_lev(src) else apply_file(areas, d, P.fmt, False, jobs)
         with open(dest + '.tmp', 'wb') as f:
             f.write(b)
         os.replace(dest + '.tmp', dest)
