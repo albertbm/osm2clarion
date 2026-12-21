@@ -130,12 +130,30 @@ LINE_LEVELS = {'stream': (1, 2)}
 L6_RIVER, L6_AREA, L6_SPECK = 250, 25, 50
 RIVER_KM = {4: 80, 5: 80, 6: L6_RIVER}
 PREFIX = {1: 0xc100, 2: 0x5000, 3: 0xa000, 4: 0x8000, 5: 0x8000, 6: 0x8000}   # a shape type's high byte, read off the 2011 card
-# What a format changes in the table above. Level 1 on the shipped QY8 tiles (Leeds B50R068R, Koeln
-# B48R060R, Oslo B58R060R, Helsinki B58R050R; 247,000 level-1 polygons) is 0xc0 in every one, never
-# 0xc1; the other levels match. Its floors and the built-up closing match the QY7 ones: the 5th
-# percentile of a park is 474 square parcel units (Leeds) and the built-up land is one fill with no
-# gap of 26 m left in it (closing it by 13 m changes it by under 0.2 %), so they stay as they are.
+# What a format changes in the tables around here. The shipped QY8 cards are the reference.
+# Level 1 on the EU tiles (Leeds B50R068R, Koeln B48R060R, Oslo B58R060R, Helsinki B58R050R) and the
+# US tiles (Quebec B40R0B0R, Providence B38R0B0R, Orlando B28R0B8R) is 0xc0 in every polygon, never 0xc1.
 FORMAT_PREFIX = {'x08-03': {1: 0xc000}}
+# The US card has no built-up kind (0x2b) on levels 1 and 2: around Quebec, Providence and Orlando
+# layer 0 is empty there (class 0x2d, 37 level-1 shapes in the 124 MB Quebec tile), and on level 5 of
+# LEV3456R; level 3 has class 0x2d (2,515 shapes). The EU tiles do draw 0x2b, one fill over each town.
+FORMAT_NO_BUILT = {'x08-03': (1, 2, 5)}
+# Smallest patch in square parcel units. The US park (0x1d) 5th percentile is 435 on level 1 (Orlando,
+# 254 parks; Providence 950, Quebec 1,160) and 81 on level 2 (Orlando; Providence 58, Quebec 83).
+FORMAT_MIN_AREA = {'x08-03': {1: 450, 2: 70}}
+
+
+def format_specs(specs, name):
+    """specs with a format's level changes applied; a format that changes nothing gets them back as they are."""
+    skip = FORMAT_NO_BUILT.get(name, ())
+    if not skip:
+        return specs
+    out = []
+    for s in specs:
+        levels = tuple(v for v in s[5] if not (s[4][0] == 'built' and v in skip))
+        if levels:
+            out.append(s[:5] + (levels,))
+    return out
 PARCEL = {1: (1 / 32, 1 / 48), 2: (1 / 8, 1 / 12), 3: (1 / 2, 1 / 3), 4: (2, 4 / 3), 5: (8, 16 / 3),
           6: (88, 176 / 3)}   # degrees of lon, lat; level 6 is one record for the whole card (EU 2011 box)
 UNITS = 2048
@@ -483,6 +501,7 @@ class Areas:
         self.level6 = False                  # apply --level6: the one level-6 record of the card too
         self.border = False                  # apply --border: the card's country border along OSM's (country_border)
         self.prefix = PREFIX                 # a shape type's high byte per level; main sets the format's (FORMAT_PREFIX)
+        self.min_area = MIN_AREA             # the same of the smallest patch (FORMAT_MIN_AREA)
         self.placed = {}                # (level, parcel column, row) -> boxes of the labels given there, in degrees
         self.had = {}                   # the same of the labels the card's records carry (note_labels)
         from shapely.strtree import STRtree
@@ -1104,7 +1123,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                     if taken is not None:
                         g = only_polygons(overlay('difference', g, taken))   # an overlap is drawn once, as the first class
                     taken = g if taken is None else unary_union([taken, g])
-                    floor = MIN_AREA[level] * AREA_FACTOR.get(kinds[0], 1) * scale
+                    floor = areas.min_area[level] * AREA_FACTOR.get(kinds[0], 1) * scale
                     new = poly_shapes(g, typ, lon0, lat0, w, h, floor, 2 * floor)
                 else:
                     near = [p for k in kinds if level in LINE_LEVELS.get(k, (1, 2, 3, 4, 5, 6))
@@ -1436,6 +1455,8 @@ def main(argv):
     areas.level6 = level6
     areas.border = border
     areas.prefix = {**PREFIX, **FORMAT_PREFIX.get(P.fmt.name, {})}
+    areas.min_area = {**MIN_AREA, **FORMAT_MIN_AREA.get(P.fmt.name, {})}
+    areas.specs = format_specs(areas.specs, P.fmt.name)
     is_lev = lambda path: os.path.basename(path).upper().startswith('LEV')
     if 'names' in areas.themes:
         # every file's own labels first, so that a new name near a parcel line keeps clear of the
