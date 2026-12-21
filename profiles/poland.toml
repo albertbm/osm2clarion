@@ -20,6 +20,8 @@ signposts = true        # direction signs at exits and lanes at junctions, from 
 inter = true
 point = true
 plain_letters = true    # GENERAŁA is GENERALA on this Latin-1 card, not GENERA?A
+map_letters = "pl"      # Polish capitals on map labels: the bytes of Latin-1 symbols, whose places in the card font the font step fills
+list_letters = true     # the same letters in the city, street, crossing and POI lists; search keys stay plain (LODZ finds ŁÓDŹ)
 poi_genres = "eu2011"   # petrol stations, shops, banks and the like under this card's own codes
 map_year = 26           # Information > Navigation Version reads "Map Version: 26-27YEAR" (the factory card: 11-12YEAR)
 background = "green,water,built,rail,sites,borders,names"   # these parts of the background redrawn from OSM inside Poland (levels 1 to 5); see tools/bg_osm.py
@@ -29,6 +31,7 @@ background_admin = "4,6,7"   # admin_level of voivodeship, powiat and gmina bord
 ev = true               # charging stations (Destination > Charging Station); the 2011 card has none in Poland
 cameras = true          # speed and red-light cameras from OSM (Settings > Navigation > Safety Guide); the 2011 card has none in Poland
 frway = true            # Destination > M-way Entrance/Exit lists today's A and S roads (the 2011 card: 23 routes)
+map_icons = true        # restaurant, hotel, hospital and rest-area icons on the map from OSM (Settings > Navigation > Landmark Icons); the 2011 card has none in Poland
 
 [source]
 osm = "build/poland.osm.pbf"
@@ -53,9 +56,9 @@ l2_classes = "wide"
 l2_simplify_metres = 5
 l2_graph = true
 speed_unit = "km/h"
-# Level 5 at the default 40% of the level-4 km puts 12,963 road shapes in one level-5 parcel,
-# past its 16-bit layer offsets (a unit holds 0xffff dwords). 20% keeps it inside.
-level5_share = 0.25
+# Level 5 at the factory share (fa_encode.LEVEL5_SHARE, 44% of the level-4 km): with level-5
+# shapes from the coarse graph (one per graph link) the fullest parcel (row 5, column 4) needs
+# offset word 27,694 of 65,535 (69 routes, 3,988 shapes in 4 records).
 
 [addr]
 # The card's kunta rows are gminas: OSM admin_level 7 (8 is every town and village). An address
