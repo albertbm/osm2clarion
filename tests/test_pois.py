@@ -437,11 +437,17 @@ class TestOrphanLadder(unittest.TestCase):
     """A POI moved to the nearest town moves in the category search too."""
 
     def test_the_category_records_take_the_new_ladder(self):
+        self.check(0)
+
+    def test_a_longer_base_structure_moves_the_search_frames_with_it(self):
+        self.check(256)
+
+    def check(self, grow):
         import contextlib, io
         import shapely
         from shapely.geometry import box
         import build_poicap
-        for name, mod in (('point_io', point_io), ('cb', clarion_bg)):
+        for name, mod in (('point_io', point_io), ('cb', clarion_bg), ('poi_point', poi_point)):
             self.addCleanup(setattr, build_poicap, name, getattr(build_poicap, name, None))
             setattr(build_poicap, name, mod)
         munis = {'Reykjavíkurborg': box(-22.1, 64.0, -21.6, 64.3), 'Akureyrarbær': box(-18.3, 65.6, -18.0, 65.75),
@@ -453,7 +459,10 @@ class TestOrphanLadder(unittest.TestCase):
             merged, _ = poi_point.merge(TestPoiPoint.base_file(TestPoiPoint()), pois, TestPoiPoint.FOLD,
                                         municipalities=list(munis.items()), allow_placeholder_refs=True,
                                         allow_missing_ladder=True)
-            final = build_poicap.fix_orphan_ladders(merged, munis, pois)
+            real = point_io.assemble
+            point_io.assemble = lambda *a, **k: (lambda r: (r[0] + b'\0' * grow,) + tuple(r[1:]))(real(*a, **k))
+            self.addCleanup(setattr, point_io, 'assemble', real)
+            final = build_poicap.fix_orphan_ladders(merged, munis, pois, TestPoiPoint.FOLD)
         p = point_io.Point(final)
         hotel = len(p.names) - 1
         akureyri = (0, 3, 0)
@@ -575,6 +584,37 @@ class TestFacilityRefs(unittest.TestCase):
         refs, _foot = poi_point.nearest_link_refs(plain, None, 850, 241, 64.0)
         pts = {(w[g + v] & 0x7ff, w[g + v + 1] & 0x7ff) for _tag, _fl, v in refs}
         self.assertEqual(pts, {self.NODES[0], self.NODES[1]}, "850's own link, not node1's other link (1600)")
+
+    def test_nearest_link_is_the_one_a_plain_loop_finds(self):
+        """The segments of a record are kept as arrays; every point of a grid gets the link
+        and foot point the segment-by-segment loop gives, on the first call and from the
+        kept arrays."""
+        plain = self.record()
+        w = struct.unpack('>%dH' % (len(plain) // 2), plain)
+        _code, _g, shapes = shape_index.shapes_of(plain, None)
+        mx, my = poi_point.parcel_metres(64.0)
+
+        def loop(x, y):
+            best = None
+            for shape, lid, qs in poi_point.shape_links(shapes):
+                for a, b in zip(qs, qs[1:]):
+                    d, fx, fy = poi_point.seg_dist(x * mx, y * my, (w[a] & 0x7ff) * mx, (w[a + 1] & 0x7ff) * my,
+                                                   (w[b] & 0x7ff) * mx, (w[b + 1] & 0x7ff) * my)
+                    if best is None or d < best[0]:
+                        best = (d, lid, fx / mx, fy / my)
+            assert best is not None
+            return best[1:]
+
+        poi_point._SEGMENTS.clear()
+        for _again in range(2):
+            for x in range(0, 2048, 97):
+                for y in range(0, 2048, 89):
+                    got = poi_point.nearest_link_refs(plain, None, x, y, 64.0)
+                    assert got is not None
+                    _lid, fx, fy = loop(x, y)
+                    self.assertAlmostEqual(got[1][0], fx, places=6)
+                    self.assertAlmostEqual(got[1][1], fy, places=6)
+        self.assertEqual(len(poi_point._SEGMENTS), 1)
 
     def test_facility_refs_reports_a_parcel_with_no_road(self):
         problems = []

@@ -119,6 +119,52 @@ class Place(unittest.TestCase):
         self.assertEqual([(r['lo'], r['hi'], r['link']) for r in placed[0]['ranges']], [(3, 7, 1), (31, 35, 2)])
         self.assertEqual([(s['street'], s['addresses']) for s in skipped], [('POLKU', 1)])
 
+    def test_ranges_without_their_houses(self):
+        """A whole country's ranges go without the houses only the one-area writer reads."""
+        def ranges(**how):
+            found = self.rows('Katu', (31, 33, 35, 3, 5, 7))
+            ents, _ = build_addr_country.entries(found, {'JYVÄSKYLÄ': 11}, 'JYVÄSKYLÄ', lambda s: s)
+            placed, _ = build_addr_country.place(self.links(), ents, **how)
+            return placed[0]['ranges']
+        full, bare = ranges(), ranges(points=False)
+        self.assertEqual([len(r['points']) for r in full], [3, 3])
+        self.assertTrue(all('points' not in r for r in bare))
+        self.assertEqual([{k: v for k, v in r.items() if k != 'points'} for r in full], bare)
+
+
+class MapLetters(unittest.TestCase):
+    """With [build] map_letters the tiles spell a label with font slots (\xa3 for Ł); the
+    address matcher still finds the street by its text() name."""
+
+    def setUp(self):
+        import clarion_format
+        self.cf = clarion_format
+        clarion_format.map_letters('pl')
+        self.addCleanup(clarion_format.map_letters, '')
+
+    def test_a_street_with_slot_letters_takes_its_numbers(self):
+        qy7 = self.cf.get('x08-02')
+        label = '1=' + qy7.label('ŁĄKOWA ŻYTNIA').decode(qy7.codec)
+        self.assertIn('\xa3', label, 'the tile spells Ł with its slot')
+        lat, lon = 62.2401, 25.7401
+        pts = [dict(word=55 + 5 * i, link=1, role=r, lon=lon + 0.002 * i, lat=lat) for i, r in enumerate(('start', 'end'))]
+        rec = dict(code=list(addre_io.parcel_words(lat, lon + 0.001)), unit=22,
+                   shapes=[dict(label=label, at=48, links=[dict(id=1, way=7)], points=pts)])
+        rows = [dict(street='Łąkowa Żytnia', num=str(n), letter='', post=1, town='', lat=lat + 0.0001, lon=lon + 0.0004 * n)
+                for n in (1, 3, 5)]
+        text = lambda s: qy7.text(s).decode(qy7.codec)
+        ents, _ = build_addr_country.entries(rows, {'X': 0}, 'X', text)
+        placed, skipped = build_addr_country.place(addr_links.Links([rec]), ents)
+        self.assertEqual(skipped, [])
+        self.assertEqual([(r['lo'], r['hi']) for r in placed[0]['ranges']], [(1, 5)])
+
+    def test_labels_read_back_as_text_spells_them(self):
+        import card_check, shape_index
+        qy7 = self.cf.get('x08-02')
+        label = qy7.label('1=ŹRÓDLANA;2=S1').decode(qy7.codec)
+        self.assertEqual(shape_index.label_name(label), qy7.text('ŹRÓDLANA').decode(qy7.codec))
+        self.assertEqual(card_check.road_key(qy7.label('1=Żytnia').decode(qy7.codec)), '1=' + qy7.text('ŻYTNIA').decode(qy7.codec))
+
 
 class Sides(unittest.TestCase):
     """One range per link with both sides of the road, as a factory record holds them."""

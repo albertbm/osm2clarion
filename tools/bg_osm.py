@@ -32,11 +32,7 @@ boundary only, on levels 1 and 2 (the tiles) and 3 to 5 (LEV3456R.DAT):
     names   -      label     -      the names the record lacks (LABELS)   1-5 (4, 5: cities)
     names   25     point     -      the icon that goes with a name        1-2
 
-With --level6, level 6 (one record for the whole card, all of Europe) is drawn again inside the
-boundary: lakes of about 90 km2 and more, rivers of 200 km, the country border. A region's outer
-edge is the country's own outline: the borders theme draws no region line along it, and the
-card's country border near OSM's outline follows OSM (country_border).
-Everything else stays the card's: other classes of those layers, the country border elsewhere.
+Everything else stays the card's: other classes of those layers, the country border, level 6.
 A level-5 record also carries the roads of its parcel (w7/w8); they are kept as they are. Names are only added: lakes, waterways, national parks, parks, places and suburbs,
 airports, golf courses, shopping centres, stadiums, castles, theme parks, universities, town
 halls, museums, cemeteries. A tile whose roads step ran without --keep-names holds none of
@@ -50,7 +46,7 @@ the boundary, cut at it, and gets OSM's inside. A record that does not rebuild b
 is left as it is.
 
     bg_osm.py extract PBF OUT.pickle --relation ID[,ID] [--admin 4,6,8]
-    bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,borders,names] [--levels 5] [--level6] [--jobs N] FILE_IN FILE_OUT ...
+    bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,borders,names] [--levels 5] [--jobs N] FILE_IN FILE_OUT ...
 
 FILE is a map tile or LEV3456R.DAT. Meadows and grass are left out: the card draws none and
 in farmland they would paint whole parcels green. Needs osmium and shapely.
@@ -66,6 +62,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 POLY, LINE = 0x80, 0x40
 
 
+import clarion_format  # noqa: E402
 from clarion_bg import Group, Record, Shape, Sub  # noqa: E402
 
 
@@ -88,9 +85,9 @@ SPECS = [
     ('green', 3, POLY, 0x1a, ('forest',), (1, 2, 3, 4)),
     ('green', 3, POLY, 0x1d, ('park',), (1, 2, 3)),
     ('green', 3, POLY, 0x1b, ('heath',), (1, 2, 3, 4)),
-    ('water', 7, POLY, 0x15, ('lake',), (1, 2, 3, 4, 5, 6)),
+    ('water', 7, POLY, 0x15, ('lake',), (1, 2, 3, 4, 5)),
     ('water', 8, POLY, 0x10, ('riverarea',), (1, 2, 3, 4)),
-    ('water', 8, LINE, 0x10, ('river', 'stream'), (1, 2, 3, 4, 5, 6)),
+    ('water', 8, LINE, 0x10, ('river', 'stream'), (1, 2, 3, 4, 5)),
     ('water', 9, POLY, 0x11, ('canalarea',), (1, 2, 3)),
     ('water', 9, LINE, 0x11, ('canal',), (1, 2, 3)),
     ('rail', 10, LINE, 0x01, ('rail',), (1, 2)),
@@ -113,20 +110,24 @@ ADMIN_KINDS = ('adm4', 'adm6', 'adm8')
 RUNWAY_M = 45                                       # a runway's width where OSM gives none
 LINE_LEVELS = {'stream': (1, 2)}
 # A river is drawn on level 4 or 5 only when the whole of it (whole_lengths: its pieces of one
-# name joined end to end) is at least this long: the 2011 card's level 5 has the Vistula, the
-# Oder and their large tributaries, not every brook a level-3 parcel shows.
-RIVER_KM = {4: 40, 5: 120, 6: 200}
-PREFIX = {1: 0xc100, 2: 0x5000, 3: 0xa000, 4: 0x8000, 5: 0x8000, 6: 0x8000}   # a shape type's high byte, read off the 2011 card
-PARCEL = {1: (1 / 32, 1 / 48), 2: (1 / 8, 1 / 12), 3: (1 / 2, 1 / 3), 4: (2, 4 / 3), 5: (8, 16 / 3),
-          6: (88, 176 / 3)}   # degrees of lon, lat; level 6 is one record for the whole card (EU 2011 box)
+# name joined end to end) is at least this long. Measured on the 2011 card inside Poland: its
+# levels 4 and 5 draw about 8,800 km of the OSM rivers (lines and river areas of layer 8 class
+# 0x10 within 1.5 km; 8,809 km on level 4, 8,718 on level 5), and the OSM rivers of 80 km or
+# more come to 8,743 km (60 km: 11,352; 100 km: 7,124).
+RIVER_KM = {4: 80, 5: 80}
+PREFIX = {1: 0xc100, 2: 0x5000, 3: 0xa000, 4: 0x8000, 5: 0x8000}   # a shape type's high byte, read off the 2011 card
+PARCEL = {1: (1 / 32, 1 / 48), 2: (1 / 8, 1 / 12), 3: (1 / 2, 1 / 3), 4: (2, 4 / 3), 5: (8, 16 / 3)}   # degrees of lon, lat
 UNITS = 2048
 # Smallest patch drawn, in square parcel units. The 2011 card's 5th percentile is 400-560
 # (level 1), 70-200 (level 2), about 300 (levels 3, 4) for wood and built-up land, and a
 # quarter of that for lakes; OSM is cut into far more pieces, so the floors sit above it.
-MIN_AREA = {1: 1500, 2: 600, 3: 500, 4: 400, 5: 1000, 6: 40}   # level 6: a lake of about 90 km2
+# Level 5: built-up land 5th percentile 792 (22 shapes), so 1000 sits above it as 400 does
+# over level 4's 300.
+MIN_AREA = {1: 1500, 2: 600, 3: 500, 4: 400, 5: 1000}
 # A coarse level drops a piece smaller than its floor over this before the pieces are joined:
-# a level-5 unit is 16 times a level-4 one, and a town's blocks are each far below its floor.
-SPECK = {3: 50, 4: 50, 5: 800, 6: 50}
+# a town's blocks are each far below its floor. A level-5 parcel unit is 4 level-4 units each
+# way, so 800 = 50 * 16 drops pieces of the same ground size as levels 3 and 4 do.
+SPECK = {3: 50, 4: 50, 5: 800}
 AREA_FACTOR = {'runway': 0.05, 'built': 0.7, 'lake': 0.25, 'riverarea': 0.25, 'canalarea': 0.25, 'airport': 0.5, 'cemetery': 0.5,
                'golf': 0.5, 'retail': 0.5, 'sports': 0.5, 'industrial': 0.7, 'university': 0.5, 'hospital': 0.5}
 # OSM maps a town block by block and a wood stand by stand; the card draws one shape. Before
@@ -201,7 +202,7 @@ ROAD_LABEL = 0x00ff
 LAKE_LABEL = 0x88
 # A waterway's name is written at a level only when the whole waterway (its ways of one name
 # joined end to end) is this long, in km: a mill stream is not named at 5 miles to the inch.
-WATER_KM = {1: 0, 2: 15, 3: 100, 4: 200, 5: 400}
+WATER_KM = {1: 0, 2: 15, 3: 100}
 
 AREA_RULES = [
     ('landuse', {'forest'}, 'forest'), ('natural', {'wood'}, 'forest'), ('natural', {'heath'}, 'heath'),
@@ -241,9 +242,8 @@ def poi_kind(tags):
     return None
 
 
-def ring_segments(polys, shared=False):
-    """The segments of the polygons' rings, each once and from its lesser end: an (n, 4) array.
-    shared: only those of two rings or more (a border between neighbours, not an outer edge)."""
+def ring_segments(polys):
+    """The segments of the polygons' rings, each once and from its lesser end: an (n, 4) array."""
     import numpy as np
     parts = []
     for g in polys:
@@ -256,8 +256,7 @@ def ring_segments(polys, shared=False):
                 parts.append(seg)
     if not parts:
         return np.zeros((0, 4))
-    seg, n = np.unique(np.vstack(parts), axis=0, return_counts=True)
-    return seg[n > 1] if shared else seg
+    return np.unique(np.vstack(parts), axis=0)
 
 
 def border_lines(polys, edge, levels=ADMIN):
@@ -274,9 +273,7 @@ def border_lines(polys, edge, levels=ADMIN):
     shapely.prepare(rim)
     row = np.dtype((np.void, 32))
     for level, kind in zip(levels, ADMIN_KINDS):
-        # shared only: a unit's edge that no neighbour has is the country's own outline or,
-        # Polish regions ending at the shore, the coast (the card draws both itself)
-        seg = ring_segments(polys.get(level) or [], shared=True)
+        seg = ring_segments(polys.get(level) or [])
         if not len(seg):
             continue
         new = seg[~np.isin(np.ascontiguousarray(seg).view(row).ravel(), np.ascontiguousarray(above).view(row).ravel())]
@@ -441,7 +438,6 @@ class Areas:
         from shapely.prepared import prep
         from shapely.geometry import box
         self.levels: set[int] | None = None  # only these levels are redrawn (apply --levels); None: all
-        self.level6 = False                  # apply --level6: the one level-6 record of the card too
         self.placed = {}                # (level, parcel column, row) -> boxes of the labels given there, in degrees
         self.had = {}                   # the same of the labels the card's records carry (note_labels)
         from shapely.strtree import STRtree
@@ -452,7 +448,6 @@ class Areas:
         wanted = {k for s in self.specs for k in s[4]}
         self.edge = wkb.loads(d['inside'])
         self.inside = prep(self.edge)
-        self.outline = self.edge.boundary       # the area's own outline: the country border where it runs on land
         # the boundary in pieces, so cutting a parcel at it does not walk the whole outline
         a, b, c, e = self.edge.bounds
         cells, x = [], a
@@ -637,10 +632,14 @@ def join_extra(plain, extra):
 
 def fold(text):
     """A name as the 2011 card writes its Polish names: upper case, letters without their
-    marks (JOZEFA PILSUDSKIEGO), anything else outside ASCII dropped."""
+    marks (JOZEFA PILSUDSKIEGO), anything else outside ASCII dropped. With [build] map_letters
+    it keeps its letters: those of the set in their slots, those of Latin-1 as they are."""
     import unicodedata
-    t = unicodedata.normalize('NFKD', text.upper().replace('\u0141', 'L').replace('\u00df', 'SS'))
-    return ''.join(c for c in t if ' ' <= c < '\x7f').strip().encode('ascii')
+    slots = set(clarion_format.MAP_LETTERS.values())
+    own = lambda c: c in slots or bool(slots) and '\xc0' <= c <= '\xff' and c != '\xd7'
+    t = clarion_format.slot_letters(text.upper().replace('\u00df', 'SS'))
+    t = ''.join(c if own(c) else unicodedata.normalize('NFKD', c.replace('\u0141', 'L')) for c in t)
+    return ''.join(c for c in t if ' ' <= c < '\x7f' or own(c)).strip().encode('latin-1')
 
 
 def read_names(sec):
@@ -826,54 +825,6 @@ def note_labels(areas, plain, level, lon0, lat0, w, h):
         areas.had[(level, round(lon0 / w), round(lat0 / h))] = boxes
 
 
-COUNTRY = 0x07                          # layer 11 line class of a country border
-BORDER_TOL = {1: 0.005, 2: 0.005, 3: 0.01, 4: 0.03, 5: 0.08, 6: 0.3}   # degrees: how far the card's border may lie from OSM's
-
-
-def country_border(layer, outline, rect, lon0, lat0, w, h):
-    """Layer 11 with the card's country border replaced by the area's OSM outline, where the
-    card draws one: OSM's outline is taken only near the card's border lines (so a maritime
-    boundary at sea is not drawn) and the card's lines near OSM's go. (layer, shapes in, out),
-    or None where the parcel has no country border or the layer is not in a form this reads."""
-    import shapely
-    from shapely.geometry import LineString
-    from shapely.ops import unary_union
-    groups = subs_of(layer)
-    if not groups or any('raw' in g for g in groups):
-        return None
-    card = [sh for g in groups if g['kind'] == LINE for sh in g['shapes'] if sh['type'] & 0xff == COUNTRY]
-    if not card:
-        return None
-    level = next((lv for lv, (pw, ph) in PARCEL.items() if abs(pw - w) < 1e-9 and abs(ph - h) < 1e-9), 6)
-    tol = BORDER_TOL[level]
-    ours = shapely.clip_by_rect(outline, *rect.bounds)
-    if ours.is_empty:
-        return None
-    near_ours = ours.buffer(tol, 2)
-    card = [sh for sh in card if len(sh['pts']) > 1]
-    geo = [LineString(unit_coords(sh['pts'], lon0, lat0, w, h)) for sh in card]
-    if not geo:
-        return None
-    near_card = unary_union(geo).buffer(tol, 2)
-    new = []
-    for sh, g in zip(card, geo):
-        if not g.intersects(near_ours):
-            new.append(sh); continue        # away from OSM's outline: the card's line as it is
-        new += line_shapes(overlay('difference', g, near_ours), sh['type'], lon0, lat0, w, h, 2)
-    drawn = line_shapes(overlay('intersection', ours, near_card), card[0]['type'], lon0, lat0, w, h, 2)
-    if not drawn:
-        return None
-    new += drawn
-    kinds = {}
-    for g in groups:
-        kinds.setdefault(g['kind'], []).extend(sh for sh in g['shapes'] if not (g['kind'] == LINE and sh['type'] & 0xff == COUNTRY))
-    kinds.setdefault(LINE, []).extend(new)
-    subs = [Sub(kind=k, shapes=kinds[k]) for k in sorted(kinds) if kinds[k]]
-    if len(subs) > 1:
-        subs[0]['more'] = subs[1:]
-    return subs[0], len(card), len(drawn)
-
-
 def tombstone_labels(sec, gone):
     """The names section with the card's place, water and POI labels for which gone(x, y)
     holds turned into road labels nobody points at, entry for entry and byte for byte the
@@ -953,7 +904,6 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
     nothing an earlier record left, and can be given back as `drawn` (apply_file works it out
     for many records at once)."""
     import clarion_bg
-    import shapely
     from shapely.geometry import box, Polygon, LineString
     from shapely.ops import unary_union
     if areas.levels and level not in areas.levels:
@@ -1011,8 +961,6 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                         continue
                     # the boundary crosses this parcel: the card's shape stays outside it
                     co = unit_coords(sh['pts'], lon0, lat0, w, h)
-                    if len(co) > 1 and not land.intersects(valid(Polygon(co)) if kind == POLY and len(co) >= 4 else LineString(co)):
-                        kept.append(sh); continue       # clear of the boundary: the card's shape as it is
                     if kind == POLY:
                         if len(co) < 4:
                             continue
@@ -1040,15 +988,11 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                     floor = MIN_AREA[level] * AREA_FACTOR.get(kinds[0], 1) * scale
                     new = poly_shapes(g, typ, lon0, lat0, w, h, floor, 2 * floor)
                 else:
-                    near = [p for k in kinds if level in LINE_LEVELS.get(k, (1, 2, 3, 4, 5, 6))
+                    near = [p for k in kinds if level in LINE_LEVELS.get(k, (1, 2, 3, 4, 5))
                             for p in areas.near(k, level, rect)]
                     if not near:
                         continue
                     g = overlay('intersection', unary_union(near), land)
-                    if kinds[0] in ADMIN_KINDS:
-                        # a region's outer edge is the country's own outline, at sea too (territorial
-                        # waters): the card draws that as its country border, or not at all
-                        g = overlay('difference', g, shapely.clip_by_rect(areas.outline, *rect.bounds).buffer(2 * w / UNITS, 2))
                     if level >= 4:
                         # OSM cuts a river or a border into many ways; joined, a piece is long
                         # enough to stay where it is drawn at all on a coarse parcel
@@ -1095,13 +1039,6 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
             layers, nin, nout = draw(scale)
         new_rec = rec.copy()
         new_rec['layers'] = layers
-        if 'borders' in areas.themes and 11 in layers:
-            got11 = country_border(layers[11], areas.outline, rect, lon0, lat0, w, h)
-            if got11 is not None:
-                layers = dict(layers)
-                layers[11] = got11[0]
-                new_rec['layers'] = layers
-                nin += got11[1]; nout += got11[2]; st['border'] += 1
         if 'names' in areas.themes and fix is None and scale == 1.0:
             sec = rec['sections'].get('names')
             got = read_names(sec) if sec is not None else ([], 0, None)
@@ -1165,7 +1102,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
 
 def new_stats():
     return dict(records=0, redrawn=0, mixed=0, outside=0, kept_odd=0, kept_big=0, thinned=0, shapes_in=0, shapes_out=0,
-                names_added=0, names_odd=0, icons_added=0, icons_odd=0, names_dropped=0, border=0)
+                names_added=0, names_odd=0, icons_added=0, icons_odd=0, names_dropped=0)
 
 
 def tile_parcels(t, fmt):
@@ -1293,46 +1230,8 @@ def apply_tile(areas, d, fmt):
     return apply_file(areas, d, fmt)
 
 
-def apply_lev(areas, d, fmt, jobs=1):
-    d, st = apply_file(areas, d, fmt, True, jobs)
-    if areas.level6 and (areas.levels is None or 6 in areas.levels):
-        d = apply_l6(areas, d, fmt, st)
-    return d, st
-
-
-L6_DIR = 0x1300                         # the level-6 directory of LEV3456R.DAT (lev_l6.py)
-
-
-def apply_l6(areas, d, fmt, st):
-    """LEV3456R.DAT with its one level-6 record redrawn (lakes, large rivers, the country
-    border), the new record written at the end of the file; the same bytes where nothing changes."""
-    import clarion_bg
-    from clarion_tile import addr_of, enc_addr, pad256
-    nw = struct.unpack_from('>H', d, 0x1000)[0]
-    w = struct.unpack_from('>%dH' % nw, d, 0x1000)
-    o = w[1]
-    y1, y0, x0, x1, z, t = w[o + 2:o + 8]
-    a = addr_of((z << 16) | t)
-    if a != L6_DIR or d[a + 10:a + 12] != b'\x00\x80':
-        return d
-    tag, ln = struct.unpack_from('>II', d, a + 12)
-    plain = bytes(d[addr_of(tag):addr_of(tag) + 2 * ln])
-    lon0 = clarion_bg.mesh_to_lon((x0 + fmt.x_base) & 0xffff)
-    w6, h6 = float((x1 - x0) & 0xffff), (y1 - y0) / 1.5
-    if abs(w6 - PARCEL[6][0]) > 1e-9 or abs(h6 - PARCEL[6][1]) > 1e-9:
-        return d                        # another card's box: the level's floors were set for this one
-    st['records'] += 1
-    new = redraw(areas, plain, 6, lon0, clarion_bg.mesh_to_lat(y0), w6, h6, st)
-    if new is None:
-        return d
-    if len(new) % 2:
-        new += b'\0'
-    out = bytearray(d)
-    pos = pad256(len(out))
-    out += b'\0' * (pos - len(out)) + new
-    out += b'\0' * (pad256(len(out)) - len(out))
-    struct.pack_into('>II', out, a + 12, enc_addr(pos), len(new) // 2)
-    return bytes(out)
+def apply_lev(areas, d, fmt):
+    return apply_file(areas, d, fmt, True)
 
 
 def main(argv):
@@ -1352,15 +1251,12 @@ def main(argv):
         i = argv.index('--themes'); themes = tuple(argv[i + 1].split(',')); del argv[i:i + 2]
     if '--levels' in argv:
         i = argv.index('--levels'); levels = {int(v) for v in argv[i + 1].split(',')}; del argv[i:i + 2]
-    level6 = '--level6' in argv
-    if level6: argv.remove('--level6')
     if set(themes) - set(THEMES):
         raise SystemExit('themes are %s' % ', '.join(THEMES))
     if len(argv) < 3 or len(argv) % 2 != 1:
         sys.exit(__doc__)
     areas = Areas(argv[0], themes)
     areas.levels = levels
-    areas.level6 = level6
     is_lev = lambda path: os.path.basename(path).upper().startswith('LEV')
     if 'names' in areas.themes:
         # every file's own labels first, so that a new name near a parcel line keeps clear of the
@@ -1372,7 +1268,7 @@ def main(argv):
         Failures.count = 0
         with open(src, 'rb') as f:
             d = f.read()
-        b, st = apply_lev(areas, d, P.fmt, jobs) if is_lev(src) else apply_file(areas, d, P.fmt, False, jobs)
+        b, st = apply_file(areas, d, P.fmt, is_lev(src), jobs)
         with open(dest + '.tmp', 'wb') as f:
             f.write(b)
         os.replace(dest + '.tmp', dest)

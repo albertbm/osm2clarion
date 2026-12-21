@@ -44,6 +44,8 @@ import os
 import struct
 import sys
 
+import numpy as np
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import addre_io, clarion_bg, frames, point_io, shape_index  # noqa: E402
 
@@ -145,6 +147,33 @@ def seg_dist(px, py, ax, ay, bx, by):
     return math.hypot(px - fx, py - fy), fx, fy
 
 
+_SEGMENTS = {}
+
+
+def _parcel_segments(plain, bg):
+    """(g, (ax, ay, bx, by, owner)) of one 0x00fa record: every segment of every link's own
+    polyline in parcel units, in shape_links order, and its (shape, lid); segments None
+    where the record has no link. Kept per record: a settlement looks at nine parcels and
+    the POINT build asks a million times."""
+    got = _SEGMENTS.get(plain)
+    if got is not None and got[0] is bg:
+        return got[1]
+    _code, g, shapes = shape_index.shapes_of(plain, bg)
+    w = struct.unpack('>%dH' % (len(plain) // 2), plain)
+    rows, owner = [], []
+    for shape, lid, qs in shape_links(shapes):
+        for a, b in zip(qs, qs[1:]):
+            rows.append(((w[a] & 0x7ff), (w[a + 1] & 0x7ff), (w[b] & 0x7ff), (w[b + 1] & 0x7ff)))
+            owner.append((shape, lid))
+    if rows:
+        arr = np.array(rows, dtype=float)
+        segs = (arr[:, 0], arr[:, 1], arr[:, 2], arr[:, 3], owner)
+    else:
+        segs = None
+    _SEGMENTS[plain] = (bg, (g, segs))
+    return g, segs
+
+
 def nearest_link_refs(plain, bg, x, y, lat):
     """Refs and foot point of the street link nearest (x, y) in one level-1 0x00fa
     record: the link minimising point-to-segment distance (metres, isotropic at this
@@ -154,21 +183,21 @@ def nearest_link_refs(plain, bg, x, y, lat):
     link's own start and end node (a node it shares with the previous link, rather than
     one it owns, stands in for a start node of its own) - the K and I words,
     tagged 2/3 ascending or 4/5 descending."""
-    _code, g, shapes = shape_index.shapes_of(plain, bg)
-    w = struct.unpack('>%dH' % (len(plain) // 2), plain)
+    g, segs = _parcel_segments(plain, bg)
+    if segs is None:
+        return None
+    ax, ay, bx, by, owner = segs
     mx, my = parcel_metres(lat)
     px, py = x * mx, y * my
-    best = None
-    for shape, lid, qs in shape_links(shapes):
-        for a, b in zip(qs, qs[1:]):
-            ax, ay = (w[a] & 0x7ff) * mx, (w[a + 1] & 0x7ff) * my
-            bx, by = (w[b] & 0x7ff) * mx, (w[b + 1] & 0x7ff) * my
-            dist, fx, fy = seg_dist(px, py, ax, ay, bx, by)
-            if best is None or dist < best[0]:
-                best = (dist, shape, lid, fx / mx, fy / my)
-    if best is None:
-        return None
-    _dist, shape, lid, fx, fy = best
+    ax, ay, bx, by = ax * mx, ay * my, bx * mx, by * my
+    dx, dy = bx - ax, by - ay
+    L = dx * dx + dy * dy
+    with np.errstate(invalid='ignore', divide='ignore'):
+        t = np.where(L == 0, 0.0, np.clip(((px - ax) * dx + (py - ay) * dy) / L, 0, 1))
+    fxs, fys = ax + t * dx, ay + t * dy
+    k = int(np.argmin(np.hypot(px - fxs, py - fys)))      # the first of equals, as a loop finds it
+    shape, lid = owner[k]
+    fx, fy = float(fxs[k] / mx), float(fys[k] / my)
     pts = sorted(shape['points'].items())
     idxs = [i for i, (pq, (prole, plid)) in enumerate(pts) if plid == lid]
     i0, i1 = idxs[0], idxs[-1]
@@ -268,6 +297,40 @@ def adm_frame(at, p, fold, adm_lang):
         for u, later in word_keys(nm, frames.ADM_KW, fold):
             keys.setdefault(u, []).append((i, later))
     return frames.adm(at, p.area, p.nlevel, names, keys)
+
+
+def add_frames(out, names, keys, recs, fold, adm_lang):
+    """The search frames (ADM, category, sub-category) after the base structure `out`, with their
+    slot pointers. Their addresses are absolute, so they are built where they land."""
+    at = frames.up(len(out))
+    q = point_io.Point(out)
+    frame, h, dfo = adm_frame(at, q, fold, adm_lang)
+    out = bytearray(out) + b'\0' * (at - len(out)) + frame
+    struct.pack_into('>IH', out, 0x800 + 6 * 280, addre_io.addr(h), 1)
+    struct.pack_into('>IH', out, 0x800 + 6 * 287, addre_io.addr(dfo), 1)
+    # the category frames: every facility category and (category, sub-category) pair present,
+    # trie keys in key order, records in the factory's within-key order
+    cs_of = {i: (f['category'], f['subcategory']) for i, f in
+             ((i, point_io.parse_name_record(nr)) for i, nr in enumerate(names))}
+
+    def by(pred):
+        return point_io.select_records(keys, recs, names, lambda r: pred(cs_of[struct.unpack_from('>I', r, 28)[0]]), fold)
+    cats = [(code,) + by(lambda cs: cs[0] == code)
+            for code in sorted({c for c, s in cs_of.values() if c != point_io.SETTLEMENT})]
+    subs = [pair + by(lambda cs: cs == pair)
+            for pair in sorted({cs for cs in cs_of.values() if cs[0] != point_io.SETTLEMENT and cs[1] != 0xffff})]
+    if cats:
+        at = frames.up(len(out))
+        blob, s15, s278 = point_io.category_frames(at, q.area, cats, names, fold)
+        out += b'\0' * (at - len(out)) + blob
+        struct.pack_into('>IH', out, 0x800 + 6 * 15, *s15)
+        struct.pack_into('>IH', out, 0x800 + 6 * 278, *s278)
+    if subs:
+        at = frames.up(len(out))
+        blob, s279 = point_io.subcategory_frames(at, q.area, subs, q.kw)
+        out += b'\0' * (at - len(out)) + blob
+        struct.pack_into('>IH', out, 0x800 + 6 * 279, *s279)
+    return bytes(out), cats
 
 
 def merge(d, pois, fold=None, adm_lang=20, ref_base=0x8000, lang=point_io.LANG_LOCAL,
@@ -377,35 +440,7 @@ def merge(d, pois, fold=None, adm_lang=20, ref_base=0x8000, lang=point_io.LANG_L
         assert (nr[10], nr[11]) == (6, 0), (nr[10], nr[11])
     assert frames.point_d(names) == frames.point_d(p.names), 'a facility record raised the +0x3c hint'
     out, _nb, _tb = point_io.assemble(p.prefix, p.df, keys, recs, names, list(p.tels), p.cr, p.kw, p.area, p.nlevel)
-    at = frames.up(len(out))
-    q = point_io.Point(out)
-    frame, h, dfo = adm_frame(at, q, fold, adm_lang)
-    out = bytearray(out) + b'\0' * (at - len(out)) + frame
-    struct.pack_into('>IH', out, 0x800 + 6 * 280, addre_io.addr(h), 1)
-    struct.pack_into('>IH', out, 0x800 + 6 * 287, addre_io.addr(dfo), 1)
-    # the category frames: every facility category and (category, sub-category) pair present,
-    # trie keys in key order, records in the factory's within-key order
-    cs_of = {i: (f['category'], f['subcategory']) for i, f in
-             ((i, point_io.parse_name_record(nr)) for i, nr in enumerate(names))}
-
-    def by(pred):
-        return point_io.select_records(keys, recs, names, lambda r: pred(cs_of[struct.unpack_from('>I', r, 28)[0]]), fold)
-    cats = [(code,) + by(lambda cs: cs[0] == code)
-            for code in sorted({c for c, s in cs_of.values() if c != point_io.SETTLEMENT})]
-    subs = [pair + by(lambda cs: cs == pair)
-            for pair in sorted({cs for cs in cs_of.values() if cs[0] != point_io.SETTLEMENT and cs[1] != 0xffff})]
-    if cats:
-        at = frames.up(len(out))
-        blob, s15, s278 = point_io.category_frames(at, p.area, cats, names, fold)
-        out += b'\0' * (at - len(out)) + blob
-        struct.pack_into('>IH', out, 0x800 + 6 * 15, *s15)
-        struct.pack_into('>IH', out, 0x800 + 6 * 278, *s278)
-    if subs:
-        at = frames.up(len(out))
-        blob, s279 = point_io.subcategory_frames(at, p.area, subs, p.kw)
-        out += b'\0' * (at - len(out)) + blob
-        struct.pack_into('>IH', out, 0x800 + 6 * 279, *s279)
-    return bytes(out), cats
+    return add_frames(out, names, keys, recs, fold, adm_lang)
 
 
 def main(argv):

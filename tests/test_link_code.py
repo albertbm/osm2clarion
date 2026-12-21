@@ -46,6 +46,16 @@ class LinkCode(unittest.TestCase):
         finally:
             fa_encode.PIECES = None
 
+    def test_road_carried_by_links(self):
+        # S1 at Tychy: one ref, two motorway ways, each stopping at the links that join them
+        def way(i, hw, pts, ref=None): return dict(id=i, hw=hw, dir=1, ref=ref, nodes=[[x, 64.0] for x in pts])
+        ways = [way(1, 'motorway', (0, 1), 'S1'), way(2, 'motorway', (4, 5), 'S1'),
+                way(10, 'motorway_link', (1, 2)), way(11, 'motorway_link', (2, 4)),   # one way
+                way(12, 'motorway_link', (4, 3)), way(13, 'motorway_link', (3, 1))]   # and back
+        self.assertEqual(rd_build.ramp_kinds(ways, frozenset()), {10: 'connector', 11: 'connector', 12: 'connector', 13: 'connector'})
+        ways[1] = way(2, 'motorway', (1, 4, 5), 'S1')         # the road goes on by itself: a loop
+        self.assertEqual(set(rd_build.ramp_kinds(ways, frozenset()).values()), {'loop'})
+
     def test_ramp_classes(self):
         # the factory has code 3 on classes 6 to 9 only, and codes 2 and 6 on class 2
         self.assertEqual(fa_encode.layer_class('slip6:motorway_link', 1), (6, 6))

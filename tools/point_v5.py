@@ -445,6 +445,35 @@ def near_frames(at, near):
     return bytes(table) + bytes(body), (addr(at), len(table) // ALIGN)
 
 
+def adm_parse(r):
+    """(ladder depth, ladder bytes, the 2 bytes after it, name) of an ADM name record:
+    u16 halfwords, depth, 1, name halfwords, ff, ladder, 2 bytes, name (NUL padded)."""
+    depth, nh = r[2], r[4]
+    o = 6 + 2 * depth
+    return depth, r[6:o], r[o:o + 2], r[o + 2:o + 2 + 2 * nh].rstrip(b'\0')
+
+
+def adm_index(names, codec='latin-1'):
+    """(keys, rows) of the ADM frame from its names: every name keyed whole and by each
+    later word (rows flagged LATER), keys cut to the shortest that stay apart. Gives back
+    the factory keys and rows of POINT021 (Poland, EU 2011) byte for byte."""
+    import collections
+    from addr_links import shortest_keys
+    from addre_io import fold_key
+    parsed = [adm_parse(r) for r in names]
+    bykey = collections.defaultdict(list)
+    for i, (_d, _l, _m, name) in enumerate(parsed):
+        for u, later in inter_io.word_keys(search_key(name.decode(codec))):
+            bykey[u].append((i, later))
+    keys, rows = [], []
+    for u in sorted(bykey):
+        hits = sorted(set(bykey[u]), key=lambda t: (fold_key(parsed[t[0]][3].decode(codec)), parsed[t[0]][3], parsed[t[0]][1], t[0]))
+        keys.append((u, len(rows), len(hits)))
+        for i, later in hits:
+            rows.append(parsed[i][1].ljust(10, b'\xff') + struct.pack('>HHI', 0xffff, LATER if later else 0, i))
+    return [(u, s, n) for u, (_, s, n) in zip(shortest_keys([k[0] for k in keys]), keys)], rows
+
+
 def adm_frame(at, head, df, keys, rows, names, deflate):
     """(bytes, header offset, definition-region offset) of the ADM frame at file offset at."""
     node, first, _ = build_trie(keys, CR, KW, ADM_ROW_W)

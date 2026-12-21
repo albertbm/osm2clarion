@@ -57,6 +57,7 @@ import frames  # noqa: E402
 import icode_io  # noqa: E402
 import osm_roads  # noqa: E402
 import shape_index  # noqa: E402
+import icode_remap  # noqa: E402
 import settle  # noqa: E402
 
 MAX_NUMBER = 9999      # a longer house number is a mistagged postcode or phone number
@@ -156,10 +157,11 @@ def group(found, town_of, text, names):
     return sorted(out, key=lambda e: (e['key'], e['ladder'] or (), e['town'] or '')), odd
 
 
-def place(links, ents, reach=None, join_up=False):
+def place(links, ents, reach=None, join_up=False, points=True):
     """Give each entry its ranges or its link. Returns (placed, skipped). With `reach` only a
     road of the name that close to an address counts (a whole country has many of each name).
-    `join_up` makes the ranges run on from link to link (addr_links.join)."""
+    `join_up` makes the ranges run on from link to link (addr_links.join). points=False
+    leaves out each range's houses, which nothing here writes (addr_links.records)."""
     placed, skipped = [], []
     rows, owners = {}, collections.defaultdict(list)       # owners: the entries with a house on a link
     for e in ents:
@@ -174,13 +176,15 @@ def place(links, ents, reach=None, join_up=False):
             for link in [k for k in grouped if k not in owners]:
                 if taken.setdefault(link, e) is not e:
                     del grouped[link]
+        rows[id(e)] = grouped, None, None    # the candidate links are done with
     # a link with houses of two entries, one road in two municipalities, reads the same in both,
     # joined numbers included
     shared = {link: [r for e in es for r in rows[id(e)][0][link]] for link, es in owners.items() if len(es) > 1}
     for e in ents:
-        grouped = rows[id(e)][0]
+        grouped = rows.pop(id(e))[0]        # shared holds what another entry still needs
         grouped.update((link, shared[link]) for link in grouped if link in shared)
-        ranges = addr_links.records(links, e, grouped)
+        ranges = addr_links.records(links, e, grouped, points)
+        del grouped
         if ranges:
             e['ranges'] = sorted(ranges, key=lambda r: (r['lo'], r['hi']))    # the factory's order
     for e in ents:
@@ -282,13 +286,38 @@ def print_municipality_counts(label, keys):
     print('%s by boundary: %d, by fallback: %d' % (label, hits, total - hits))
 
 
-def by_settlement(P, ic, factory, found, fmt, municipalities, osm):
+STREET_LADDERS = 'street_ladders.json'
+
+
+def ladders_by_street(found, at):
+    """[[street, ladder, lat, lon, addresses]]: where each street's addresses lie (mean per
+    0.01 degree cell) and the settlement they went to. The inter, point, ev and frway steps
+    of a tree written anew take a ladder from here: the settlement the addresses around a
+    point belong to, rather than the 2011 card's nearest record (icode_rebuild.py)."""
+    acc = collections.defaultdict(lambda: [0.0, 0.0, 0])
+    for r in found:
+        pl = at.get(id(r))
+        if not pl:
+            continue
+        a = acc[(r['street'], pl[0][1], round(r['lat'], 2), round(r['lon'], 2))]
+        a[0] += r['lat']
+        a[1] += r['lon']
+        a[2] += 1
+    return [[st, list(lad), round(la / n, 5), round(lo / n, 5), n] for (st, lad, _a, _b), (la, lo, n) in acc.items()]
+
+
+def by_settlement(P, ic, factory, found, fmt, municipalities, osm, remap=None):
     """(places, names, report lines) for a whole country, each address placed by settle.py.
     places(rows) gives each row its ((town, ladder), ...): its own settlement, then the
     others that list its links."""
     fold = settle.folder(fmt)
-    tree, _ = settle.area_tree(ic, P.country, fmt.codec)
-    recs = settle.factory_records(factory, fmt, tree)
+    if remap and remap.rebuilt:
+        # the tree's own places, by its local-language frame, not the card's streets
+        tree, _ = settle.area_tree(ic, P.country, fmt.codec, lang=icode_remap.LOCAL)
+        recs = settle.tree_records(remap, tree)
+    else:
+        tree, _ = settle.area_tree(ic, P.country, fmt.codec)
+        recs = settle.factory_records(factory, fmt, tree)
     S = settle.Settler(tree, recs, municipalities.names, fold, town_first=bool(P.raw['addr'].get('town_first')))
     names = {k: {i: n for n, i in s.items()} for k, (_, s) in tree.items()}
 
@@ -343,6 +372,7 @@ def main():
     ap.add_argument('--shapes', nargs='+', required=True)
     ap.add_argument('--pbf', required=True)
     ap.add_argument('--addresses', help='the register CSV; [data] addresses when left out')
+    ap.add_argument('--icode', help="the icode step's folder: its area tree (ICODE001.DAT, moves.json) in place of the card's")
     a = ap.parse_args()
     P = clarion_profile.load(a.profile)
     fmt = P.fmt
@@ -352,7 +382,7 @@ def main():
     municipality = area.get('municipality')
     addresses = a.addresses or P.resolve(P.raw.get('data', {}).get('addresses'))
     with fatread.Fat32(a.card) as fs:
-        ic, _ = card_file(fs, '/REFER001/ICODE001.DAT')
+        ic, remap = icode_remap.area_icode(a.icode, card_file(fs, '/REFER001/ICODE001.DAT')[0])
         ordinal = icode_io.iso_ordinal(ic, P.country)
         labels = icode_io.iso_entry(ic, ordinal)[1]
         name = 'ADDRE%03d.DAT' % (ordinal + 1)
@@ -391,6 +421,7 @@ def main():
     found, outline = rows(P, a.pbf, area, addresses, municipalities)
     trim('addresses')
     settled = None
+    street_ladders = None
     if municipality:
         _, path, settlements, _ = ladder(ic, P.country, municipality, fmt.codec)
         home = municipality if municipality in settlements else None
@@ -405,16 +436,17 @@ def main():
         assert municipalities is not None
         print('%s: ordinal %d, area %s placed by the factory street file, %d levels, DATA VERSION %s'
               % (name, ordinal, a.area, len(labels), version))
-        places, names, lines = by_settlement(P, ic, old, found, fmt, municipalities, osm)
+        places, names, lines = by_settlement(P, ic, old, found, fmt, municipalities, osm, remap)
         trim('settled')
         if osm:
             print_municipality_counts('OSM addresses', (r['svf'] for r in found))
         print('\n'.join(lines))
         at = {id(r): pl for r, pl in zip(found, places.found)}
         settled = (at, places)
+        street_ladders = ladders_by_street(found, at)
         # a street is placed whole in its kunta, then listed under its settlements
         ents, odd = group(found, lambda r: (None, at[id(r)][0][1][:-1]), text, names)
-    ents, skipped = place(links, ents, reach, join_up=True)
+    ents, skipped = place(links, ents, reach, join_up=True, points=False)
     trim('placed')
     if not ents:
         raise SystemExit('no address matched a road of the rebuilt tile')
@@ -453,6 +485,9 @@ def main():
                      **(dict(ranges=[{k: r[k] for k in r if k not in ('points', 'of')} for r in e['ranges']])
                         if 'ranges' in e else dict(link=e['link']))), ensure_ascii=False))
         f.write('\n]\n')
+    if street_ladders is not None:
+        with open(od / STREET_LADDERS, 'w') as f:
+            json.dump(street_ladders, f, ensure_ascii=False, separators=(',', ':'))
     (od / 'addr_skipped.json').write_text(json.dumps(skipped + odd + links.cut, ensure_ascii=False, indent=1))
     (od / 'addr_other_language.json').write_text(json.dumps(other, ensure_ascii=False, indent=1))
     ranged = [e for e in ents if 'ranges' in e]

@@ -544,14 +544,6 @@ class TestBorders(unittest.TestCase):
         self.assertAlmostEqual(sum(l.length for l in got['adm6']), 1.0, delta=0.01)    # the one county line inside a region
         self.assertNotIn('adm8', got)
 
-    def test_no_line_where_the_units_end_inside_the_area(self):
-        # the area reaches out to sea (territorial waters), the regions end at the shore
-        from shapely.geometry import Polygon
-        west = Polygon([(0, 0), (1, 0), (1, 1), (1, 2), (0, 2), (0, 1)])
-        east = Polygon([(1, 0), (2, 0), (2, 2), (1, 2), (1, 1)])
-        got = bg_osm.border_lines({'4': [west, east]}, box(-1, -1, 3, 3))
-        self.assertAlmostEqual(sum(l.length for l in got['adm4']), 2.0, delta=0.01)
-
 
 def _die(i):
     os._exit(9)
@@ -607,8 +599,38 @@ class TestBuildStep(unittest.TestCase):
                 self.assertEqual(seen[7:], ['extract', 'apply'])
 
 
-if __name__ == '__main__':
-    unittest.main()
+class TestLevel5Record(unittest.TestCase):
+    """A level-5 record carries its roads (w7/w8) ahead of the background layers (w9/w10)."""
+
+    def test_roads_block_is_kept_ahead_of_the_layers(self):
+        import clarion_bg
+        hdr = [0] * 22
+        hdr[2] = 0xfa
+        for i in (11, 13, 15, 17):
+            hdr[i] = 0xffff
+        roads = bytes(range(8))
+        rec: clarion_bg.Record = {'hdr': hdr, 'nlayers': 2, 'gi': 9,
+               'layers': {1: {'raw': b'\x00\x00\x00\x00\x11\x22\x33\x44'}},
+               'sections': {'roads': roads}}
+        b = clarion_bg.build_record(rec)
+        w = struct.unpack_from('>22H', b)
+        self.assertEqual((w[7], w[8]), (11, 2))
+        self.assertEqual((w[9], w[10]), (13, 4))
+        self.assertEqual(b[44:52], roads)
+        back = clarion_bg.parse_record(b)
+        self.assertEqual(back['sections']['roads'], roads)
+        self.assertEqual(clarion_bg.build_record(back), b)
+
+    def test_lev_parcels_reads_level_5_one_record_a_parcel(self):
+        lev = {'sections': [{'id': 1, 'levels': [{'level': 5, 'dirs': [
+            {'y': 32, 'x': 65416, 'cols': 2, 'pairs': 2,
+             'rows': [[{'plain': bytes(4) + b'\x00\xfa' + bytes(38)}, {'plain': bytes(4) + b'\x00\xfa' + bytes(38)}]]}]}]}]}
+        import clarion_format
+        got = [(lv, geo[0]) for lv, geo, _, _ in bg_osm.lev_parcels(lev, clarion_format.get('x08-02'))]
+        self.assertEqual([g[0] for g in got], [5, 5])
+        self.assertEqual(got[1][1] - got[0][1], 8.0)
+
+
 
 
 class TestLevel5Record(unittest.TestCase):
@@ -655,55 +677,5 @@ class TestOldNames(unittest.TestCase):
         self.assertEqual(ents[0][5].strip(b'\0'), b'')
 
 
-class TestCountryBorder(unittest.TestCase):
-    def test_country_border_follows_osm_on_land_only(self):
-        from shapely.geometry import LineString, box
-        lon0, lat0, w, h = 17.0, 50.0, 1 / 32, 1 / 48
-        card = bg_encode_line(0xc107, [(0, 1000), (2047, 1010)])
-        layer = bg_osm.Sub(kind=bg_osm.LINE, shapes=card)
-        osm = LineString([(lon0 - 1, lat0 + 1010 / 2048 * h), (lon0 + 1, lat0 + 1030 / 2048 * h)])
-        got = bg_osm.country_border(layer, osm, box(lon0, lat0, lon0 + w, lat0 + h), lon0, lat0, w, h)
-        self.assertIsNotNone(got)
-        ys = [y for sh in got[0]['shapes'] for _x, y in sh['pts']]
-        self.assertTrue(all(abs(y - 1020) < 15 for y in ys), ys)
-        far = LineString([(lon0 - 1, lat0 + 5 * h), (lon0 + 1, lat0 + 5 * h)])
-        self.assertIsNone(bg_osm.country_border(layer, far, box(lon0, lat0, lon0 + w, lat0 + h), lon0, lat0, w, h))
-
-    def test_country_border_keeps_far_card_lines_as_they_are(self):
-        from shapely.geometry import LineString, box
-        lon0, lat0, w, h = 17.0, 50.0, 1 / 32, 1 / 48
-        near = bg_encode_line(0xc107, [(0, 1000), (2047, 1010)])[0]
-        short = bg_encode_line(0xc107, [(100, 100), (101, 100)])[0]     # one unit: line_shapes would drop it
-        layer = bg_osm.Sub(kind=bg_osm.LINE, shapes=[near, short])
-        osm = LineString([(lon0 - 1, lat0 + 1010 / 2048 * h), (lon0 + 1, lat0 + 1030 / 2048 * h)])
-        got = bg_osm.country_border(layer, osm, box(lon0, lat0, lon0 + w, lat0 + h), lon0, lat0, w, h)
-        self.assertIn(short, got[0]['shapes'])
-
-
-class TestLevel6(unittest.TestCase):
-    def test_level_6_box_is_a_parcel_size(self):
-        self.assertEqual(bg_osm.PARCEL[6], (88, 176 / 3))
-        self.assertIn(6, bg_osm.BORDER_TOL)
-        self.assertIn(6, bg_osm.MIN_AREA)
-
-    def test_level_6_only_when_asked(self):
-        class A:
-            levels, level6 = None, False
-        d = b'not a LEV3456R file'
-        called = []
-        real = bg_osm.apply_l6
-        bg_osm.apply_l6 = lambda areas, d, fmt, st: called.append(1) or d
-        real_file = bg_osm.apply_file
-        bg_osm.apply_file = lambda areas, d, fmt, lev=False, jobs=1: (d, bg_osm.new_stats())
-        try:
-            bg_osm.apply_lev(A(), d, None)
-            self.assertEqual(called, [])
-            A.level6 = True
-            bg_osm.apply_lev(A(), d, None)
-            self.assertEqual(called, [1])
-        finally:
-            bg_osm.apply_l6, bg_osm.apply_file = real, real_file
-
-
-def bg_encode_line(typ, pts):
-    return [bg_osm.Shape(type=typ, ref=0xffff, pts=pts)]
+if __name__ == '__main__':
+    unittest.main()

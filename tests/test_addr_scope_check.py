@@ -16,6 +16,19 @@ import clarion_format
 import frames
 
 
+class Remapped(unittest.TestCase):
+    def test_base_ladders_follow_the_new_tree(self):
+        import icode_remap
+        # gmina 20.4.1 became 20.4.2 with three rows where it had two
+        remap = icode_remap.Remap([[(20, 4, 1), (20, 4, 2)], [(20, 4, 1, 0), (20, 4, 2, 1)], [(20, 4, 1, 1), (20, 4, 2, 0)]],
+                                  [[(20, 4, 2, k), 'X', 0, 0] for k in range(3)])
+        old, new = {(20, 4, 1): 2}, scope.tree_counts(remap)
+        self.assertEqual(scope.remap_ladder(remap, (20, 4, 1, 0, 0xffff), old, new), (20, 4, 2, 1, 0xffff))
+        # a street of the municipality as a whole: one past its rows, in the old tree and the new
+        self.assertEqual(scope.remap_ladder(remap, (20, 4, 1, 2), old, new), (20, 4, 2, 3))
+        self.assertEqual(scope.remap_ladder(remap, (20, 4, 1, 2)), (20, 4, 2, 2), 'without the counts: by prefix')
+
+
 class Coverage(unittest.TestCase):
     def test_city_prefix_and_zero_settlement_index(self):
         a, b = (8, 4, 4, 1), (8, 4, 4, 3)
