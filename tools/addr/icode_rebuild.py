@@ -26,6 +26,7 @@ under the country.
 """
 import collections
 import json
+import math
 import os
 import sys
 
@@ -52,11 +53,12 @@ def spec_rows(spec):
 
 
 def spec_points(spec):
-    """{name: [(lat, lon), ...]} of a deepest-level list, in card order within a name."""
+    """{name: [positions, ...]} of a deepest-level list, in card order within a name: each entry's
+    (lat, lon) pairs, its own first and then those of the namesakes merged into it."""
     out = collections.defaultdict(list)
     for e in spec:
         if not isinstance(e, str) and len(e) > 2 and e[1] is not None:
-            out[e[0]].append((e[1], e[2]))
+            out[e[0]].append(tuple((e[i], e[i + 1]) for i in range(1, len(e) - 1, 2)))
     return out
 
 
@@ -76,11 +78,13 @@ def names_under(tree, depth):
     return set().union(*[names_under(s, depth - 1) for _n, s in tree]) if tree else set()
 
 
-def words(name):
-    return name.replace(' (GMINA)', '').replace('-', ' ').split()
+def words(name, twin=''):
+    if twin and name.endswith(twin):
+        name = name[:-len(twin)]
+    return name.replace('-', ' ').split()
 
 
-def match(old, new, prefix_old, prefix_new, pairs, scope=None, near=None, kept=True):
+def match(old, new, prefix_old, prefix_new, pairs, scope=None, near=None, kept=True, twin=''):
     """Pair old rows with new rows under two matched parents; record (old ladder, new ladder,
     found) for every old row at every depth. An old row goes to, in this order: the new row
     of its name; a row of its name elsewhere in the grandparent (scope: [(new ladder prefix,
@@ -112,7 +116,7 @@ def match(old, new, prefix_old, prefix_new, pairs, scope=None, near=None, kept=T
             if mine & names_under(new[best][1], 0):
                 target = (prefix_new + (best,), new[best][1])
             else:
-                first = [k for k in free if words(new[k][0])[:1] == words(name)[:1]]
+                first = [k for k in free if words(new[k][0], twin)[:1] == words(name, twin)[:1]]
                 if first:
                     target = (prefix_new + (first[0],), new[first[0]][1])
         if target is None:
@@ -128,7 +132,7 @@ def match(old, new, prefix_old, prefix_new, pairs, scope=None, near=None, kept=T
         sibs = [(prefix_new + (k,), s) for k, (_n, s) in enumerate(new)]
         if target[0][:-1] != prefix_new:
             sibs = None
-        match(sub, target[1], lad_old, target[0], pairs, sibs, near, found and kept)
+        match(sub, target[1], lad_old, target[0], pairs, sibs, near, found and kept, twin)
 
 
 def build_node(rows, deepest_at, depth, names_for, terminator=lambda lad: True):
@@ -156,7 +160,7 @@ def build_node(rows, deepest_at, depth, names_for, terminator=lambda lad: True):
 
 
 def new_points(spec, ordinal):
-    """{ladder: (lat, lon)} of the deepest rows the spec gives coordinates for."""
+    """{ladder: ((lat, lon), ...)} of the deepest rows the spec gives coordinates for."""
     out = {}
 
     def walk(spec, prefix):
@@ -173,7 +177,7 @@ def new_points(spec, ordinal):
     return out
 
 
-def rebuild(d, ordinal, spec, nlabels, old_points=None):
+def rebuild(d, ordinal, spec, nlabels, old_points=None, twin=''):
     """(new bytes, pairs, new tree): the country's subtree replaced in every area frame; pairs
     [(old ladder, new ladder, by name)] from the local frame. old_points {old ladder:
     (lat, lon)} sends an old row with no counterpart to the nearest new row with coordinates."""
@@ -181,7 +185,8 @@ def rebuild(d, ordinal, spec, nlabels, old_points=None):
     own = spec.pop('_names', None)        # [[names path, {frame language: name}]] from OSM
     own = None if own is None else {tuple(p): {int(k): v for k, v in t.items()} for p, t in own}
     rows = spec_rows(spec)
-    pts = new_points(spec, ordinal)
+    places = new_points(spec, ordinal)
+    pts = {lad: p[0] for lad, p in places.items()}      # a row's own position, for matching old rows
 
     under = collections.defaultdict(list)
     for lad, ll in pts.items():
@@ -194,12 +199,13 @@ def rebuild(d, ordinal, spec, nlabels, old_points=None):
         if not old_points or lad_old not in old_points:
             return None
         la, lo = old_points[lad_old]
+        k = math.cos(math.radians(la))          # a degree of longitude in degrees of latitude, here
         if parent is not None:
-            got = [((la - p) ** 2 + ((lo - q) * 0.63) ** 2, lad) for lad, (p, q) in under.get(parent, ())]
+            got = [((la - p) ** 2 + ((lo - q) * k) ** 2, lad) for lad, (p, q) in under.get(parent, ())]
             return (min(got)[1], None) if got else None
         for r in range(1, 6):
             cells = [(int(la * 10) + a, int(lo * 10) + b) for a in range(-r, r + 1) for b in range(-r, r + 1)]
-            got = [((la - p) ** 2 + ((lo - q) * 0.63) ** 2, lad) for c in cells for p, q, lad in grid.get(c, ())]
+            got = [((la - p) ** 2 + ((lo - q) * k) ** 2, lad) for c in cells for p, q, lad in grid.get(c, ())]
             if got:
                 lad = min(got)[1]
                 return lad, None
@@ -213,7 +219,7 @@ def rebuild(d, ordinal, spec, nlabels, old_points=None):
     top = icode_tree.frame_tree(d, base)
     pn, pi = icode_tree.country(top, ordinal)
     pairs = []
-    match(old_tree(pn.kids[pi][1]), new_tree, (ordinal,), (ordinal,), pairs, near=near)
+    match(old_tree(pn.kids[pi][1]), new_tree, (ordinal,), (ordinal,), pairs, near=near, twin=twin)
     old_local = pn.kids[pi][1]
 
     def local_name(lad):
@@ -261,7 +267,7 @@ def rebuild(d, ordinal, spec, nlabels, old_points=None):
             return node is None or node.deepest()
         pn.kids[pi][1] = build_node(rows, nlabels - 1, 1, names_for, terminator)
         pn.set_sub(pi, pn.kids[pi][1])
-    return icode_tree.edit_frames(d, edit), pairs, (new_tree, pts, own)
+    return icode_tree.edit_frames(d, edit), pairs, (new_tree, places, own)
 
 
 def moves_json(pairs, new, ordinal):
@@ -273,7 +279,7 @@ def moves_json(pairs, new, ordinal):
     def walk(t, prefix, path):
         for k, (n, s) in enumerate(t or []):
             lad = prefix + (k,)
-            rows.append([list(lad), n] + list(pts.get(lad, ())))
+            rows.append([list(lad), n] + [v for ll in pts.get(lad, ()) for v in ll])
             if own and own.get(path + (n,)):
                 names.append([list(lad), own[path + (n,)]])
             walk(s, lad, path + (n,))
@@ -302,10 +308,11 @@ def report(pairs):
         print('depth %d: %d rows %s' % (depth, n, 'matched by name or children' if named else 'with no counterpart'))
 
 
-def from_card(img, outdir, iso, spec):
+def from_card(img, outdir, iso, spec, twin=''):
     """The build's icode step: the card's ICODE001.DAT and ICADMnnn.DAT rebuilt, written to
     outdir as the card stores them, with card.json and moves.json; the old rows with no
-    counterpart are placed by the card's own POINTnnn.DAT settlements."""
+    counterpart are placed by the card's own POINTnnn.DAT settlements. The card's
+    ZCODEnnn.DAT (postcode search) is written with its ladders in the new tree."""
     import card_pack
     import fatread
 
@@ -319,29 +326,57 @@ def from_card(img, outdir, iso, spec):
         ordinal = ic.iso_ordinal(d, iso)
         names = {'ICODE001.DAT': (d, packed), 'ICADM%03d.DAT' % (ordinal + 1): read(fs, 'ICADM%03d.DAT' % (ordinal + 1))}
         point = read(fs, 'POINT%03d.DAT' % (ordinal + 1))[0]
+        try:
+            zcode = read(fs, 'ZCODE%03d.DAT' % (ordinal + 1))
+        except FileNotFoundError:
+            zcode = None
     nlabels = len(ic.iso_entry(d, ordinal)[1])
     old_points = settlement_points(point)
     os.makedirs(outdir, exist_ok=True)
     files, index = {}, {}
-    for name, (blob, packed) in names.items():
-        new, pairs, tree = rebuild(blob, ordinal, spec, nlabels, old_points)
-        if name == 'ICODE001.DAT':
-            report(pairs)
-            with open(os.path.join(outdir, 'moves.json'), 'w') as f:
-                json.dump(moves_json(pairs, tree, ordinal), f)
+
+    def put(name, new, packed):
         with open(os.path.join(outdir, name), 'wb') as f:
             f.write(new)
         index['REFER001:' + name] = len(new)
         if not packed:
             files['REFER001/' + name] = name
-            continue
+            return
         for x, part in zip(('cmp', 'ind'), card_pack.wrap(new)):
             with open(os.path.join(outdir, '%s.%s' % (name, x)), 'wb') as f:
                 f.write(part)
             files['REFER001/%s.%s' % (name, x)] = '%s.%s' % (name, x)
+    for name, (blob, packed) in names.items():
+        new, pairs, tree = rebuild(blob, ordinal, spec, nlabels, old_points, twin)
+        if name == 'ICODE001.DAT':
+            report(pairs)
+            with open(os.path.join(outdir, 'moves.json'), 'w') as f:
+                json.dump(moves_json(pairs, tree, ordinal), f)
+        put(name, new, packed)
+    if zcode is not None:
+        # the postcode search names rows of the tree too: its ladders go the way the
+        # streets' do (a municipality-wide code keeps the nameless entry past the rows)
+        import zcode_io
+        from icode_remap import Remap, child_counts, remap_ladder, tree_counts
+        with open(os.path.join(outdir, 'moves.json')) as f:
+            m = json.load(f)
+        r = Remap(m['remap'], m['tree'])
+        old_counts, new_counts = child_counts(d, ordinal, nlabels), tree_counts(r)
+        name = 'ZCODE%03d.DAT' % (ordinal + 1)
+        put(name, zcode_io.remap(zcode[0], lambda lad: remap_ladder(r, lad, old_counts, new_counts)), zcode[1])
     with open(os.path.join(outdir, 'card.json'), 'w') as f:
         json.dump(dict(files=files, index=index), f, indent=1)
     return 0
+
+
+def is_card(path):
+    """A card image (a partition table: the boot signature and a partition in its first
+    sector, which fatread opens), not an ICODE001.DAT, whatever the file is called."""
+    with open(path, 'rb') as f:
+        b = f.read(512)
+    if len(b) < 512 or b[510:512] != b'\x55\xaa':
+        return False
+    return any(b[446 + 16 * i + 4] and int.from_bytes(b[446 + 16 * i + 12:446 + 16 * i + 16], 'little') for i in range(4))
 
 
 def main(argv):
@@ -353,19 +388,20 @@ def main(argv):
     ap.add_argument('--spec')
     ap.add_argument('--icadm', nargs=2, metavar=('IN', 'OUT'))
     ap.add_argument('--moves-out', help='write moves.json here')
+    ap.add_argument('--twin-suffix', default='', help="[addr.tree] twin.suffix: left out of a name when rows are matched by their first word")
     ap.add_argument('--old-points', help="the card's POINTnnn.DAT: its settlements' coordinates place an old row with no counterpart")
     a = ap.parse_args(argv)
-    if a.icode.endswith('.img'):
-        return from_card(a.icode, a.out, a.iso, json.load(open(a.spec)))
+    if is_card(a.icode):
+        return from_card(a.icode, a.out, a.iso, json.load(open(a.spec)), a.twin_suffix)
     d = open(a.icode, 'rb').read()
     ordinal = ic.iso_ordinal(d, a.iso)
     nlabels = len(ic.iso_entry(d, ordinal)[1])
     spec = json.load(open(a.spec))
     old_points = settlement_points(open(a.old_points, 'rb').read()) if a.old_points else None
-    new, pairs, tree = rebuild(d, ordinal, spec, nlabels, old_points)
+    new, pairs, tree = rebuild(d, ordinal, spec, nlabels, old_points, a.twin_suffix)
     open(a.out, 'wb').write(new)
     if a.icadm:
-        adm, _p, _t = rebuild(open(a.icadm[0], 'rb').read(), ordinal, spec, nlabels, old_points)
+        adm, _p, _t = rebuild(open(a.icadm[0], 'rb').read(), ordinal, spec, nlabels, old_points, a.twin_suffix)
         open(a.icadm[1], 'wb').write(adm)
     report(pairs)
     if a.moves_out:

@@ -12,7 +12,11 @@ With --l2-tile the coarse graph goes in as well: lev_graph.build makes the level
 level-5 graph records from the level-2 graph of the tiles named, as lev_build.py does for a
 clean-room file, and writes the hierarchy flags into those tiles.
 
-    lev_add_roads.py --profile NAME [--l2-tile TILE ...] [--cells A,B] IN.DAT OUT.DAT [roads.json]
+With --drop-names, the card's place, water and POI labels inside the boundary of a
+bg_osm.py extract (a WKB file of it, or the pickle) are left out of the names sections, before the route labels
+are numbered: the background step writes OSM's labels there, and no road offset moves.
+
+    lev_add_roads.py --profile NAME [--l2-tile TILE ...] [--cells A,B] [--drop-names BOUNDARY] IN.DAT OUT.DAT [roads.json]
     --cells   the cells road_strip.py cut from IN.DAT, when not all of the profile's
 """
 import json
@@ -54,6 +58,29 @@ def seal(lev, dirs, cells):
     return lev_graph.seal_seams(graph, ours, cut, lev['fmt'])
 
 
+def drop_inside(path):
+    """lev_roads.DROP_NAMES for the area boundary: a WKB file (build.py writes the bg_osm
+    extract's), or the extract's pickle itself. The card's labels inside it go (the background
+    step writes OSM's there)."""
+    import pickle
+    import shapely
+    from shapely import wkb
+    with open(path, 'rb') as f:
+        raw = f.read()
+    inside = wkb.loads(raw if not raw.startswith(b'\x80') else pickle.loads(raw)['inside'])
+    shapely.prepare(inside)
+    units = 2048
+
+    def gone(level, lon0, lat0, w, h):
+        cell = shapely.box(lon0, lat0, lon0 + w, lat0 + h)
+        if not inside.intersects(cell):
+            return None
+        if inside.contains(cell):
+            return lambda x, y: True
+        return lambda x, y: bool(shapely.contains_xy(inside, lon0 + x / units * w, lat0 + y / units * h))
+    return gone
+
+
 def add(src, out, P, ways, l2_tiles=(), cells=None):
     """cells: the cells cut from src, the profile's when None. A kept parcel inside them is
     taken for cut and is not sealed, so an area build passes the area's."""
@@ -82,6 +109,8 @@ def add(src, out, P, ways, l2_tiles=(), cells=None):
                 (2, [(5, 0, tuple(P.bounds)), (4, 0, lev_build.arcmin(*lev_build.cells_box(P.cells)))])]
             lev['fields'] = fields
         stats.update({'graph %d' % k: gstats.counts[k] for k in (4, 5)})
+    if lev_roads.DROP_NAMES is not None:
+        stats['names dropped'] = lev_roads.drop_names_rest(levels)
     b = lev_file.write(lev)
     with open(out, 'wb') as f:
         f.write(b)
@@ -93,6 +122,8 @@ def main(argv):
     l2_tiles, cells = [], None
     while '--l2-tile' in argv:
         i = argv.index('--l2-tile'); l2_tiles.append(argv[i + 1]); del argv[i:i + 2]
+    if '--drop-names' in argv:
+        i = argv.index('--drop-names'); lev_roads.DROP_NAMES = drop_inside(argv[i + 1]); del argv[i:i + 2]
     if '--cells' in argv:
         i = argv.index('--cells'); cells = [c for c in argv[i + 1].split(',') if c]; del argv[i:i + 2]
     if len(argv) not in (2, 3):
@@ -110,6 +141,11 @@ def main(argv):
     for level in (4, 5):
         if 'graph %d' % level in stats:
             print('level %d graph: %d records, %d nodes, %d links' % ((level,) + tuple(stats['graph %d' % level])))
+    if 'names dropped' in stats:
+        n = stats['names dropped']
+        print('card labels inside the boundary: %d dropped in road records\' names sections; records without roads: '
+              '%d rewritten (%d labels), %d left with theirs (a road label or sub-table there)'
+              % (lev_roads.DROPPED[0], n[0], n[1], n[2]))
     print('wrote %s %d B' % (argv[1], size))
 
 

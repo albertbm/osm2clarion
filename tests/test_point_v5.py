@@ -168,7 +168,7 @@ class TestAdm(unittest.TestCase):
                 [[20, 0, 0, 0, 1], 'ZAGAJE', 50.1, 20.1], [[20, 0, 0, 1], 'BRZEG'], [[20, 0, 0, 1, 0], 'BRZEG', 50.2, 20.2]]
         remap = icode_remap.Remap([], tree)
         remap.own_names = {(20, 0, 0, 1): {5: 'BRIEG'}, (20, 0, 0, 1, 0): {5: 'BRIEG'}}
-        got = [(n, struct.unpack('>%dH' % d, lad), mid) for d, lad, mid, n in map(point_v5.adm_parse, build_point.rebuilt_adm(old, remap))]
+        got = [(n, struct.unpack('>%dH' % d, lad), mid) for d, lad, mid, n in map(point_v5.adm_parse, build_point.rebuilt_adm(old, remap, twin=' (GMINA)'))]
         self.assertEqual(got, [(b'BRIEG', (20, 0, 0, 1), b'\0\x05'), (b'BRZEG', (20, 0, 0, 1), b'\0\x14'),
                                (b'NOWA (GMINA)', (20, 0, 0, 0), b'\0\x14'), (b'ZAGAJE', (20, 0, 0, 0, 1), b'\0\x14')])
 

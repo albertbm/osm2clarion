@@ -132,7 +132,8 @@ another; a stopped pull starts again at its last whole page, and a failed reques
 ## A factory card with one rebuilt area (QY7)
 
 An area-mode card keeps the factory area tree and postcode file, so there is no ICODE or
-ZCODE to write. `tools/addr/build_addr_country.py` rewrites the country's `ADDRE` from the
+ZCODE to write (unless `[addr.tree]` writes the tree anew: see the `icode` step in
+[BUILD-STEPS.md](BUILD-STEPS.md)). `tools/addr/build_addr_country.py` rewrites the country's `ADDRE` from the
 addresses inside the area's relations. With `[build] inter` and `[build] point`,
 `build_inter.py` and `build_point.py` also rewrite its `INTER` and `POINT` files from the
 rebuilt roads. The `ADDRE` file is built like this:

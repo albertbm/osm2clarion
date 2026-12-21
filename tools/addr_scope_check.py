@@ -20,6 +20,7 @@ import point_io
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'addr'))
 import icode_remap  # noqa: E402
+from icode_remap import child_counts, remap_ladder, tree_counts  # noqa: E402,F401
 
 Ladder = tuple[int, ...]
 PROBES = ('FONSEENINTIE', 'EMELEUKSENKUJA', 'AAMITIE', 'MANNERHEIMINTIE')
@@ -140,42 +141,6 @@ def settlement_scopes(ic: bytes, ordinal: int, depth: int) -> set[Ladder]:
                 yield from walk(child, path + (child.idx,))
 
     return set(walk(root, (ordinal,)))
-
-
-def child_counts(ic: bytes, ordinal: int, depth: int) -> dict[Ladder, int]:
-    """{ladder: rows under it} for the country's tree in ICODE."""
-    _, base = icode_io.area_frames(ic)[0]
-    out: dict[Ladder, int] = {}
-
-    def walk(row: icode_io.Row, path: Ladder):
-        kids = icode_io.children(ic, base, row) if len(path) < depth else []
-        out[path] = len(kids)
-        for child in kids:
-            walk(child, path + (child.idx,))
-
-    walk(icode_io.read_list(ic, base)[ordinal], (ordinal,))
-    return out
-
-
-def tree_counts(remap) -> dict[Ladder, int]:
-    """{ladder: rows under it} for the tree the icode step wrote."""
-    out: Counter[Ladder] = Counter()
-    for lad, _name, _at in remap.tree or ():
-        out[lad[:-1]] += 1
-    return out
-
-
-def remap_ladder(remap, ladder: Ladder, old_counts=None, new_counts=None) -> Ladder:
-    """The ladder in the new tree, its 0xffff tail kept as it was. A street of a municipality
-    as a whole has the row count of its parent as its last index (the list's nameless entry,
-    one past its rows: 209,008 of the 1,476,259 Polish street rows of the EU 2011 card); it
-    keeps that meaning in the new tree, past the new parent's rows."""
-    n = ladder.index(0xffff) if 0xffff in ladder else len(ladder)
-    lad, tail = ladder[:n], ladder[n:]
-    if old_counts is not None and new_counts is not None and len(lad) >= 2 and old_counts.get(lad[:-1]) == lad[-1]:
-        parent = tuple(remap(lad[:-1]))
-        return parent + (new_counts.get(parent, 0),) + tail
-    return tuple(remap(lad)) + tail
 
 
 def read_image(path: str, iso: int, remap=None):

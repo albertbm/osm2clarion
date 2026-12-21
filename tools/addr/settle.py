@@ -124,13 +124,15 @@ def factory_records(addre, fmt, tree):
 
 
 def tree_records(remap, tree):
-    """factory_records' shape for a tree written anew (icode_rebuild.py): one record per place
-    with a position, named by no street, so rule d sends an address to the nearest place of
-    its gmina and rules b and c, which follow the 2011 card's streets, do not apply."""
+    """factory_records' shape for a tree written anew (icode_rebuild.py): one record per position
+    of a place (a row of several namesakes has one for each), named by no street, so rule d
+    sends an address to the nearest place of its gmina and rules b and c, which follow the 2011
+    card's streets, do not apply."""
     kunta_of = {path: k for k, (path, _) in tree.items()}
     deepest = max(len(lad) for lad, _n, _ll in remap.tree)
-    return [(kunta_of[lad[:-1]], '', lad[-1], ll[0], ll[1]) for lad, _n, ll in remap.tree
-            if len(lad) == deepest and ll and lad[:-1] in kunta_of]
+    places = getattr(remap, 'places', {})
+    return [(kunta_of[lad[:-1]], '', lad[-1], p[0], p[1]) for lad, _n, ll in remap.tree
+            if len(lad) == deepest and ll and lad[:-1] in kunta_of for p in places.get(lad) or [ll]]
 
 
 class Centres:

@@ -19,6 +19,10 @@ FMT = clarion_format.DEFAULT
 # --keep-names: (level, y, x, row, col) -> (label bytes, count) of the place, water and POI names
 # already in that parcel's background record
 KEEP_BASE = None
+# --drop-names BOUNDARY: (level, lon0, lat0, w, h) -> gone(x, y) or None (lev_add_roads.drop_inside):
+# the card's place, water and POI labels inside the area boundary are left out, as the background
+# step writes OSM's there
+DROP_NAMES = None
 # QY7: (level, y, x, row, col) -> the three area codes the source tile's own names items carry there
 AREA_BASE = None
 
@@ -53,6 +57,7 @@ class BuildState:
     stats: collections.Counter = dataclasses.field(default_factory=collections.Counter)   # upper_links, last call
     against: dict = dataclasses.field(default_factory=dict)
     stale_replaced: int = 0
+    names_dropped: int = 0
     area_grid: dict | None = None
     blank_header: dict = dataclasses.field(default_factory=dict)
     untouched: int = 0
@@ -535,7 +540,12 @@ def ramp_kinds(ways, slips):
     motorway_link whose connector touches motorways only is a loop back onto the one road, or
     a connector between two. Factory Finland has code 6 on 98 of 105 such loops, and code 2 on
     34 of 34 connectors where its map has motorways at both ends too (51 of 78 over all). Any
-    other way in `slips` is a slip, of the class level 4 gives it."""
+    other way in `slips` is a slip, of the class level 4 gives it.
+
+    One road at both ends is still a connector where the road stops and starts again on the
+    links: two motorway ways of the same ref, each ending at the links with no motorway way going
+    on from there (S1 at Tychy, 50.157,19.146: the links named Tyska carry it). As a loop the
+    road would be cut on level 2 and above."""
     links = [w for w in ways if w['hw'].endswith('_link')]
     at = collections.defaultdict(list)
     for w in ways:
@@ -552,11 +562,19 @@ def ramp_kinds(ways, slips):
     for w in links:
         for p in map(tuple, w['nodes']):
             touched[find(w['id'])].update((v['hw'], v.get('ref')) for v in at[p] if not v['hw'].endswith('_link'))
+    ends = collections.Counter()            # link group: motorway way ends with no motorway going on
+    for w in links:
+        for p in map(tuple, w['nodes']):
+            mw = [v for v in at[p] if v['hw'] == 'motorway']
+            if len(mw) == 1 and p in (tuple(mw[0]['nodes'][0]), tuple(mw[0]['nodes'][-1])):
+                ends[find(w['id']), p] = 1
+    stops = collections.Counter(g for g, _ in ends)
     out = {}
     for w in links:
-        roads = touched[find(w['id'])]
+        g = find(w['id'])
+        roads = touched[g]
         if w['hw'] == 'motorway_link' and roads and all(hw == 'motorway' for hw, _ in roads):
-            out[w['id']] = 'loop' if len(roads) == 1 else 'connector'
+            out[w['id']] = 'loop' if len(roads) == 1 and stops[g] < 2 else 'connector'
         elif w['id'] in slips:
             out[w['id']] = 'slip6' if fa_encode.coarse_levels(w['hw'], w.get('ref'), w.get('junction'), w['id']) else 'slip'
     return out
@@ -1629,7 +1647,7 @@ def shape_index_record(level, pc, ix, groups, ids, links, label_of, no_names):
         keys = [links[g[0]][0]] + [key for k in g for key in links[k][8] + [links[k][1]]]
         assert len(keys) == len(S['points'])
         lab = '' if no_names else (label_of[S['chain']] or '')
-        lab = FMT.text(lab).decode(FMT.codec)    # as the tile spells it: QY7 Latin-1 has no en dash
+        lab = FMT.label(lab).decode(FMT.codec)    # as the tile spells it: QY7 Latin-1 has no en dash
         shapes.append(dict(name=links[g[0]][4], label=lab, layer=S['layer'], cls=S['cls'], at=S['at'],
                            links=[dict(id=ids[k], way=links[k][3]) for k in g],
                            points=[dict(word=wd, link=lid, role=role, lon=pt[0], lat=pt[1])
@@ -1665,14 +1683,16 @@ def labels_unpadded(labels):
         q = p + 8 + (2 if flags & 0x4000 else 0); ln = struct.unpack_from('>H', labels, q)[0]; p = q + 2 + ln
     return labels[:p]
 
-def other_labels(b):
+def other_labels(b, gone=None):
     """(bytes, count) of the entries that are not road labels. A road label is tied to a road
-    string by its offset; the other kinds carry their own position and nothing points at them."""
+    string by its offset; the other kinds carry their own position and nothing points at them.
+    gone(x, y): an entry placed where it holds is left out too."""
     p = 0; out = b''; n = 0
     while p + 10 <= len(b):
         typ, flags = struct.unpack_from('>HH', b, p); q = p + 8 + (2 if flags & 0x4000 else 0)
         end = q + 2 + struct.unpack_from('>H', b, q)[0]
-        if typ != fa_encode.ROAD_LABEL: out += b[p:end]; n += 1
+        if typ != fa_encode.ROAD_LABEL and not (gone and gone(*struct.unpack_from('>HH', b, p + 4))):
+            out += b[p:end]; n += 1
         p = end
     return out, n
 
@@ -1738,6 +1758,10 @@ def main():
         i = argv.index('--turn-restrictions'); turns = json.load(open(argv[i + 1])); del argv[i:i + 2]
     keep_names = '--keep-names' in argv
     if keep_names: argv.remove('--keep-names')
+    if '--drop-names' in argv:
+        global DROP_NAMES
+        from lev_add_roads import drop_inside
+        i = argv.index('--drop-names'); DROP_NAMES = drop_inside(argv[i + 1]); del argv[i:i + 2]
     report = []
     signs_path = None
     if '--signposts' in argv:
@@ -1945,7 +1969,7 @@ def main():
         if not lv['dirs'] and not (level == 2 and no_l2_graph):
             lv['dirs'].append(rd_encode.make_dir(level, *tile_cell(cell), {}, FMT))   # a tile declaring none hangs the first draw
         bydir = {(D['y'], (D['x'] + FMT.x_base) & 0xffff): D for L in sec1['levels'] if L['level'] == level for D in L['dirs']}
-        was_stale = STATE.stale_replaced
+        was_stale, was_dropped = STATE.stale_replaced, STATE.names_dropped
         was_untouched = STATE.untouched
         was_blank, was_lost = STATE.blank, STATE.lost
         placed = place_shapes(recs, bydir, level)
@@ -1958,6 +1982,8 @@ def main():
         if STATE.stale_replaced > was_stale:
             report.append(f'level {level}: {STATE.stale_replaced - was_stale} stale road labels '
                           f'from an earlier pass replaced, not kept')
+        if DROP_NAMES is not None:
+            report.append(f'level {level}: {STATE.names_dropped - was_dropped} card labels inside the boundary left out (--drop-names)')
         PW, PH = PSIZE[level]
         if recs and lv['dirs']:
             lats = [parcel_geo(level, *pc)[1] for pc in recs] + [parcel_geo(level, *pc)[1] + PH for pc in recs]
@@ -2038,18 +2064,27 @@ def main():
         if bad: sys.exit(1)
 
 
-def merge_names(plain, section):
+def dropped_at(level, y, x, row, col):
+    """DROP_NAMES for one parcel: gone(x, y) or None."""
+    if DROP_NAMES is None:
+        return None
+    return DROP_NAMES(level, *parcel_geo(level, y, x, row, col))
+
+
+def merge_names(plain, section, gone=None):
     """A background record with its names section replaced by the road pass's. Road labels of
     an earlier pass are dropped, so a second run leaves no dead ones behind. Sea, lake and
-    place labels are kept: they go after the new road labels, whose offsets stay as they are."""
+    place labels are kept: they go after the new road labels, whose offsets stay as they are;
+    gone(x, y) (dropped_at) leaves out those placed where it holds."""
     r = clarion_bg.parse_record(plain)
     old = r['sections'].get('names')
     if old:
         sub_off = struct.unpack_from('>H', old, 8)[0]
         was = labels_unpadded(old[24:4 * sub_off] if sub_off != 0xffff else old[24:])
-        kept, nkept = other_labels(was)
-        n = count_labels(was) - nkept
+        kept, nkept = other_labels(was, gone)
+        n = count_labels(was) - other_labels(was)[1]
         if n: STATE.stale_replaced += n
+        if gone: STATE.names_dropped += other_labels(was)[1] - nkept
         if nkept: section = append_labels(section, kept, nkept)
     r['sections']['names'] = section
     return clarion_bg.build_record(r)
@@ -2070,7 +2105,8 @@ def append_labels(section, labels, n):
 def factory_labels(sec1):
     """{(level, y, x, row, col): (label bytes, count)} from every background record's names section, for
     --keep-names; and how many sections had a form this does not read. The factory's road labels
-    are left out: their roads are gone, and a rebuilt parcel gets its own."""
+    are left out: their roads are gone, and a rebuilt parcel gets its own; so are those
+    DROP_NAMES leaves out."""
     out, odd = {}, 0
     for L in sec1['levels']:
         for D in L['dirs']:
@@ -2085,7 +2121,8 @@ def factory_labels(sec1):
                     n = count_labels(lab)
                     if h[0] == 0xffff and not lab: n = 0
                     elif h[0] != 6 or n != h[1]: odd += 1; continue
-                    out[(L['level'], D['y'], x, row, (r['k'] - 1) // 2)] = other_labels(lab)
+                    col = (r['k'] - 1) // 2
+                    out[(L['level'], D['y'], x, row, col)] = other_labels(lab, dropped_at(L['level'], D['y'], x, row, col))
     return out, odd
 
 
@@ -2256,7 +2293,7 @@ def place_shapes(recs, bydir, level=1):
             s['recs'].insert(bi, dict(k=2 * col, raw=fcomp, words=len(fplain) // 2))
             body2 = bytearray(s['body']); struct.pack_into('>II', body2, 8 * (2 * col), len(fcomp) // 2, len(fplain) // 2); s['body'] = bytes(body2); placed += 1
             continue
-        newpl = replace_names(old, section) if KEEP_BASE is not None else merge_names(old, section)
+        newpl = replace_names(old, section) if KEEP_BASE is not None else merge_names(old, section, dropped_at(level, y, x, row, col))
         newc = FMT.deflate(newpl)
         bgrec['raw'] = newc; bgrec['words'] = len(newpl) // 2
         s['recs'].insert(bi, dict(k=2 * col, raw=fcomp, words=len(fplain) // 2))

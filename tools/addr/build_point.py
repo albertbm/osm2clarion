@@ -149,7 +149,12 @@ def adm_new(ladder, name, lang=20):
     return struct.pack('>H', (2 + len(body)) // 2) + body
 
 
-def rebuilt_adm(names, remap, codec='latin-1'):
+def untwin(name, twin):
+    """A unit's name without the profile's twin suffix ([addr.tree] twin.suffix: STARGARD (GMINA))."""
+    return name[:-len(twin)] if twin and name.endswith(twin) else name
+
+
+def rebuilt_adm(names, remap, codec='latin-1', twin=''):
     """The ADM name records of a tree written anew (icode_rebuild.py): as the card has them,
     a record for every row at the depths the frame lists (Poland: gminas and settlements),
     none for a settlement named like its gmina (the gmina's record stands for it), in search
@@ -164,7 +169,7 @@ def rebuilt_adm(names, remap, codec='latin-1'):
     for lad, name, _ll in remap.tree:
         if len(lad) not in depths:
             continue
-        if len(lad) == deepest and name == named[lad[:-1]].replace(' (GMINA)', ''):
+        if len(lad) == deepest and name == untwin(named[lad[:-1]], twin):
             continue
         out.append(adm_new(lad, name.encode(codec, 'replace')))
     if remap.own_names is not None:
@@ -172,7 +177,7 @@ def rebuilt_adm(names, remap, codec='latin-1'):
         for lad, langs in remap.own_names.items():
             if len(lad) not in depths:
                 continue
-            if len(lad) == deepest and named[lad] == named[lad[:-1]].replace(' (GMINA)', ''):
+            if len(lad) == deepest and named[lad] == untwin(named[lad[:-1]], twin):
                 continue
             for lang, nm in sorted(langs.items()):
                 out.append(adm_new(lad, nm.encode(codec, 'replace'), lang))
@@ -208,14 +213,14 @@ def tree_settlements(remap, tile_recs, fmt, skipped, st):
     return out
 
 
-def build(old, pois, tile_recs, fmt, remap=None, streets=None):
+def build(old, pois, tile_recs, fmt, remap=None, streets=None, twin=''):
     """A point_v5.Point-shaped object with the new content, and the stats. remap
     (icode_remap.Remap): the area tree written anew by the icode step, whose rows become
     the settlements and the ADM frame; streets (StreetLadders) gives a facility its ladder."""
     fields = [point_v5.parse_name_record(r) for r in old.names]
     adm_names, adm_keys, adm_rows = old.adm_names, old.adm_keys, old.adm_rows
     if remap and remap.rebuilt:
-        adm_names = rebuilt_adm(old.adm_names, remap, fmt.codec)
+        adm_names = rebuilt_adm(old.adm_names, remap, fmt.codec, twin)
     if adm_names != old.adm_names:
         adm_keys, adm_rows = point_v5.adm_index(adm_names, fmt.codec)
     lang_of = {point_v5.parse_row(r)['name_idx']: point_v5.parse_row(r)['lang'] for r in old.rows}
@@ -336,7 +341,8 @@ def main():
         raise SystemExit('%s on the card is area %d, not country %d (ordinal %d)' % (name, old.area, P.country, ordinal))
     pois = json.load(open(a.pois))
     tile_recs = poi_point.road_tile_records(a.tiles)
-    new, st, skipped = build(old, pois, tile_recs, fmt, remap, StreetLadders(a.streets) if a.streets else None)
+    twin = P.raw.get('addr', {}).get('tree', {}).get('twin', {}).get('suffix', '')
+    new, st, skipped = build(old, pois, tile_recs, fmt, remap, StreetLadders(a.streets) if a.streets else None, twin)
     out = point_v5.assemble(new, fmt.deflate)
     back = point_v5.Point(out)
     assert (back.keys, back.rows, back.names, back.infos) == (new.keys, new.rows, new.names, new.infos)

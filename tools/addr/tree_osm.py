@@ -6,8 +6,9 @@ places in each lowest unit (icode_rebuild.py writes it into ICODE001.DAT and ICA
 Each tier under the country is the boundary relations of one admin_level that carry the
 code tag ([addr.tree] code, Poland: teryt:terc); a unit sits under the one whose code starts
 with the first `prefix` characters of its own. The places (place=city/town/village nodes)
-go to the lowest unit whose boundary holds them; two places of one name within merge_km of
-each other in a unit are one row, and a unit with none gets one row of its own name at the
+go to the lowest unit whose boundary holds them; the places of one name in a unit are one
+row (as on the 2011 card; with [addr.tree] merge_km, only those within that distance) that
+keeps every namesake's position after its own ([name, lat, lon, lat2, lon2, ...]), and a unit with none gets one row of its own name at the
 middle of its places of any kind. Names are written as the 2011 card spells them: capitals,
 no diacritics (L for Ł), with each tier's patterns ([addr.tree] tiers: strip, a regular
 expression removed, format), and a twin suffix for a unit whose name another unit under the
@@ -59,7 +60,11 @@ def build_spec(units, places, cfg):
     nested spec icode_rebuild.py reads."""
     tiers, prefix = cfg['tiers'], cfg['prefix']
     kinds = cfg.get('places', ['city', 'town', 'village'])
-    merge = cfg.get('merge_km', 3.0)
+    # The EU 2011 card never has two settlements of one name under one gmina (0 of its 25,980
+    # Polish settlement rows), while OSM has 2,441 such groups (5,504 places; nearest namesake
+    # median 3.5 km, a quarter over 6 km). So by default places of one name in a unit are one
+    # row, at the highest-ranked of them; merge_km keeps those farther apart as rows of their own.
+    merge = cfg.get('merge_km', math.inf)
     twin = cfg.get('twin', {})
     names = [{} for _ in tiers]
     for level, code, name in units:
@@ -94,8 +99,10 @@ def build_spec(units, places, cfg):
         if kind not in rank:
             continue
         n = fold(name)
-        if any(m == n and math.hypot((a - lat) * 111.2, (b - lon) * 111.2 * math.cos(math.radians(lat))) < merge
-               for m, a, b in rows[code]):
+        same = next((r for r in rows[code] if r[0] == n and math.hypot((r[1] - lat) * 111.2, (r[2] - lon) * 111.2
+                                                                        * math.cos(math.radians(lat))) < merge), None)
+        if same is not None:
+            same += [round(lat, 6), round(lon, 6)]      # one row, every namesake's position kept on it
             continue
         rows[code].append([n, round(lat, 6), round(lon, 6)])
     spec, own_rows = {}, []

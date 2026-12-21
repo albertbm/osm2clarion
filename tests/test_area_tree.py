@@ -43,9 +43,15 @@ class TestSpec(unittest.TestCase):
         self.assertEqual(self.w['WALBRZYCH'], {'WALBRZYCH': [['WALBRZYCH', 50.77, 16.28]]})
         self.assertEqual(set(self.w['POWIAT WALBRZYSKI']), {'BOGUSZOW-GORCE', 'GLUSZYCA'})
 
-    def test_places_of_one_name_close_by_are_one_row(self):
-        """Two of the three villages are 1.1 km apart; a kind the profile does not list is no row."""
-        self.assertEqual([r[0] for r in self.w['POWIAT WALBRZYSKI']['GLUSZYCA']], ['LOMNICA', 'LOMNICA'])
+    def test_places_of_one_name_in_a_unit_are_one_row(self):
+        """As on the 2011 card; a kind the profile does not list is no row."""
+        self.assertEqual(self.w['POWIAT WALBRZYSKI']['GLUSZYCA'], [['LOMNICA', 50.6, 16.4, 50.61, 16.4, 50.7, 16.5]],
+                         'every namesake keeps its position on the one row')
+
+    def test_merge_km_keeps_namesakes_far_apart(self):
+        """Two of the three villages are 1.1 km apart, the third 13 km."""
+        spec = tree_osm.build_spec(self.UNITS, self.PLACES, dict(PL, merge_km=3.0))
+        self.assertEqual([r[0] for r in spec['WOJ. DOLNOSLASKIE']['POWIAT WALBRZYSKI']['GLUSZYCA']], ['LOMNICA', 'LOMNICA'])
 
     def test_a_twin_takes_the_suffix_and_a_unit_without_a_place_its_own_name(self):
         st = self.w['POWIAT STARGARDZKI']
@@ -90,6 +96,11 @@ class TestMatch(unittest.TestCase):
         """By name, a hyphen read as a space."""
         self.assertLess(icode_rebuild.order('LIPINY GORNE-BOROWINA'), icode_rebuild.order('LIPINY GORNE LEWKI'))
         self.assertLess(icode_rebuild.order('DLUGOPOLE DOLNE'), icode_rebuild.order('DLUGOPOLE-ZDROJ'))
+
+    def test_the_twin_suffix_comes_from_the_profile(self):
+        self.assertEqual(icode_rebuild.words('SITKOWKA-NOWINY (GMINA)', ' (GMINA)'), ['SITKOWKA', 'NOWINY'])
+        self.assertEqual(icode_rebuild.words('LAPUA (KUNTA)', ' (KUNTA)'), ['LAPUA'])
+        self.assertEqual(icode_rebuild.words('LAPUA (KUNTA)'), ['LAPUA', '(KUNTA)'])
 
 
 class TestRebuild(unittest.TestCase):
@@ -139,8 +150,31 @@ class TestRebuild(unittest.TestCase):
         r = icode_remap.Remap(m['remap'], m['tree'])
         self.assertEqual(r((1, 1, 1, 2)), (1, 1, 0, 1))
 
+    def test_a_card_is_told_by_its_partition_table(self):
+        with tempfile.TemporaryDirectory() as d:
+            card, icode = Path(d, 'card.bin'), Path(d, 'ICODE001.img')
+            mbr = bytearray(512)
+            mbr[446 + 4], mbr[446 + 12:446 + 16], mbr[510:512] = 0x0c, (1000).to_bytes(4, 'little'), b'\x55\xaa'
+            card.write_bytes(bytes(mbr) + bytes(512))
+            icode.write_bytes('CLARION'.encode('utf-16-be') + b'\xff' * 600)
+            self.assertTrue(icode_rebuild.is_card(str(card)))
+            self.assertFalse(icode_rebuild.is_card(str(icode)), 'an .img name is not enough')
+
 
 class TestRemap(unittest.TestCase):
+    def test_a_row_of_namesakes_gives_a_settle_record_per_position(self):
+        """An address in the second LOMNICA goes to the nearest position, still on LOMNICA's row."""
+        import settle
+        r = icode_remap.Remap([], [[[20, 0, 0], 'GMINA'], [[20, 0, 0, 0], 'LOMNICA', 50.6, 16.4, 50.7, 16.5], [[20, 0, 0, 1], 'ZAGAJE', 50.65, 16.45]])
+        self.assertEqual(r.places[(20, 0, 0, 0)], [(50.6, 16.4), (50.7, 16.5)])
+        self.assertEqual(r.tree[1][2], (50.6, 16.4))
+        recs = settle.tree_records(r, {7: ((20, 0, 0), None)})
+        self.assertEqual(recs, [(7, '', 0, 50.6, 16.4), (7, '', 0, 50.7, 16.5), (7, '', 1, 50.65, 16.45)])
+
+    def test_moves_json_keeps_every_position(self):
+        spec = {'A': {'G': [['LOMNICA', 50.6, 16.4, 50.7, 16.5]]}}
+        self.assertEqual(icode_rebuild.new_points(spec, 1), {(1, 0, 0, 0): ((50.6, 16.4), (50.7, 16.5))})
+
     def test_a_ladder_follows_its_longest_matched_prefix(self):
         r = icode_remap.Remap([((20, 0, 1), (20, 3, 0)), ((20, 0, 1, 5), (20, 3, 0, 2))], [])
         self.assertEqual(r((20, 0, 1, 5)), (20, 3, 0, 2))
@@ -161,6 +195,24 @@ class TestRemap(unittest.TestCase):
         self.assertEqual(blob, b'new')
         self.assertEqual(r.tree, [((20, 1), 'A', (50.0, 20.0)), ((20, 2), 'B', None)])
         self.assertEqual((r((20, 0, 3)), r.unmatched, r.own_names), ((20, 1, 3), {(20, 4)}, {(20, 1): {5: 'AA'}}))
+
+    def test_postcodes_name_rows_of_the_new_tree(self):
+        """ZCODE records carry ladders too; a code of a municipality as a whole (its last index
+        one past the rows, the list's nameless entry) stays past the new parent's rows."""
+        import struct
+
+        import zcode_io
+        prefix = bytearray(0x1100)
+        prefix[0x1032], prefix[0x1033] = 6, 1
+        old = zcode_io.assemble(bytes(prefix), ['101', '200', '300'], {'101': (20, 0, 1, 5), '200': (20, 0, 1, 9), '300': (20, 4)})
+        r = icode_remap.Remap([((20, 0, 1), (20, 3, 0)), ((20, 0, 1, 5), (20, 3, 0, 2))], [((20, 3, 0, k), 'x') for k in range(4)])
+        old_counts, new_counts = {(20, 0, 1): 9}, icode_remap.tree_counts(r)
+        new = zcode_io.remap(old, lambda lad: icode_remap.remap_ladder(r, lad, old_counts, new_counts))
+        off, n = zcode_io.records_at(new)
+        got = [struct.unpack_from('>7H', new, off + 16 * i) for i in range(n)]
+        self.assertEqual(got, [(20, 3, 0, 2) + (0xffff,) * 3, (20, 3, 0, 4) + (0xffff,) * 3, (20, 4) + (0xffff,) * 5])
+        self.assertEqual(new[:off], old[:off], 'keys and trie stay')
+        self.assertEqual([new[off + 16 * i + 14:off + 16 * i + 16] for i in range(n)], [b'\0\0'] * 3)
 
 
 if __name__ == '__main__':
