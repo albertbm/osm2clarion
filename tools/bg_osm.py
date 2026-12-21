@@ -130,6 +130,12 @@ LINE_LEVELS = {'stream': (1, 2)}
 L6_RIVER, L6_AREA, L6_SPECK = 250, 25, 50
 RIVER_KM = {4: 80, 5: 80, 6: L6_RIVER}
 PREFIX = {1: 0xc100, 2: 0x5000, 3: 0xa000, 4: 0x8000, 5: 0x8000, 6: 0x8000}   # a shape type's high byte, read off the 2011 card
+# What a format changes in the table above. Level 1 on the shipped QY8 tiles (Leeds B50R068R, Koeln
+# B48R060R, Oslo B58R060R, Helsinki B58R050R; 247,000 level-1 polygons) is 0xc0 in every one, never
+# 0xc1; the other levels match. Its floors and the built-up closing match the QY7 ones: the 5th
+# percentile of a park is 474 square parcel units (Leeds) and the built-up land is one fill with no
+# gap of 26 m left in it (closing it by 13 m changes it by under 0.2 %), so they stay as they are.
+FORMAT_PREFIX = {'x08-03': {1: 0xc000}}
 PARCEL = {1: (1 / 32, 1 / 48), 2: (1 / 8, 1 / 12), 3: (1 / 2, 1 / 3), 4: (2, 4 / 3), 5: (8, 16 / 3),
           6: (88, 176 / 3)}   # degrees of lon, lat; level 6 is one record for the whole card (EU 2011 box)
 UNITS = 2048
@@ -476,6 +482,7 @@ class Areas:
         self.levels: set[int] | None = None  # only these levels are redrawn (apply --levels); None: all
         self.level6 = False                  # apply --level6: the one level-6 record of the card too
         self.border = False                  # apply --border: the card's country border along OSM's (country_border)
+        self.prefix = PREFIX                 # a shape type's high byte per level; main sets the format's (FORMAT_PREFIX)
         self.placed = {}                # (level, parcel column, row) -> boxes of the labels given there, in degrees
         self.had = {}                   # the same of the labels the card's records carry (note_labels)
         from shapely.strtree import STRtree
@@ -1084,7 +1091,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                 groups[kind] = kept
             taken = None
             for _, _, kind, cls, kinds, _ in lspecs:
-                typ = PREFIX[level] | cls
+                typ = areas.prefix[level] | cls
                 if kind == POLY:
                     near = [valid(p) for k in kinds for p in areas.near(k, level, rect)]
                     if not near:
@@ -1428,6 +1435,7 @@ def main(argv):
     areas.levels = levels
     areas.level6 = level6
     areas.border = border
+    areas.prefix = {**PREFIX, **FORMAT_PREFIX.get(P.fmt.name, {})}
     is_lev = lambda path: os.path.basename(path).upper().startswith('LEV')
     if 'names' in areas.themes:
         # every file's own labels first, so that a new name near a parcel line keeps clear of the

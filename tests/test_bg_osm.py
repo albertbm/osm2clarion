@@ -281,6 +281,18 @@ class TestRedraw(unittest.TestCase):
         got = self.layers(bg_osm.redraw(self.areas(blocks), plain, 1, LON, LAT, W, H, bg_osm.new_stats()))
         self.assertEqual(got[0], [(0x80, [0xc12b])])
 
+    def test_level_one_type_prefix_follows_the_format(self):
+        import clarion_format
+        self.assertEqual(bg_osm.FORMAT_PREFIX, {'x08-03': {1: 0xc000}})
+        a = self.areas([('forest', geo(100, 100, 900, 900))])
+        self.assertEqual(a.prefix, bg_osm.PREFIX)       # no format named: the QY7 types
+        for name, want in (('x08-02', 0xc11a), ('x08-03', 0xc01a)):
+            a.prefix = {**bg_osm.PREFIX, **bg_osm.FORMAT_PREFIX.get(clarion_format.get(name).name, {})}
+            got = self.layers(bg_osm.redraw(a, self.record({}), 1, LON, LAT, W, H, bg_osm.new_stats()))
+            self.assertEqual(got[3], [(0x80, [want])], name)
+            got2 = self.layers(bg_osm.redraw(a, self.record({}), 2, LON, LAT, W, H, bg_osm.new_stats()))
+            self.assertEqual(got2[3][0][1][0] >> 8, 0x50, name)
+
 
 class TestRecordForms(unittest.TestCase):
     def test_extra_units_in_front_of_the_table(self):
