@@ -95,6 +95,20 @@ def run(*args, env=None):
     subprocess.run(cmd, check=True, env=env)
 
 
+def keep_or_write(path, data):
+    """Write data to path through a .tmp, so a run that dies mid-write leaves no short file
+    to reuse. A file that holds it already is only touched: on an SMB share the replace is
+    refused (EBUSY) while anything still has the old file open."""
+    if os.path.exists(path):
+        with open(path, 'rb') as f:
+            if f.read() == data:
+                os.utime(path)
+                return
+    with open(path + '.tmp', 'wb') as f:
+        f.write(data)
+    os.replace(path + '.tmp', path)
+
+
 def scope_limits(raw):
     """addr_scope_check.py's limits from [addr] scope_row_share and scope_big, where the profile sets them:
     a source that knows fewer streets than the card's leaves more of its scopes empty."""
@@ -491,9 +505,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         if not os.path.exists(out) or os.path.getmtime(out) < os.path.getmtime(src):
             with open(src, 'rb') as f:
                 inside = pickle.load(f)['inside']
-            with open(out + '.tmp', 'wb') as f:     # a run that dies mid-write leaves no short file to reuse
-                f.write(inside)
-            os.replace(out + '.tmp', out)
+            keep_or_write(out, inside)
         return out
 
     def roads_step():
