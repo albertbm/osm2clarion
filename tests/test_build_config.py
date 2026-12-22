@@ -210,6 +210,22 @@ class TestAreaTree(unittest.TestCase):
         self.assertIn('one municipality', build.tree_refusal(on, {'municipality': 'X'}, 'x'))
 
 
+class TestKeepOrWrite(unittest.TestCase):
+    def test_a_file_that_holds_the_data_is_touched_not_replaced(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'x.wkb')
+            build.keep_or_write(path, b'one')
+            os.utime(path, (1, 1))
+            with mock.patch.object(os, 'replace', side_effect=OSError(16, 'Resource busy')):
+                build.keep_or_write(path, b'one')
+            self.assertGreater(os.path.getmtime(path), 1)
+            build.keep_or_write(path, b'two')
+            with open(path, 'rb') as f:
+                self.assertEqual(f.read(), b'two')
+            self.assertEqual(os.listdir(d), ['x.wkb'])
+
+
 class TestScopeLimits(unittest.TestCase):
     def test_a_profile_sets_the_scope_check_limits(self):
         self.assertEqual(build.scope_limits({'addr': {'scope_row_share': 0.03, 'scope_big': 1200}}),
