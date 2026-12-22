@@ -14,7 +14,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tools'))
-import clarion_profile, clarion_rd, fa_encode, osm_roads, rd_build, rd_check, rd_encode, roads_join
+import addr_resolve, clarion_bg, clarion_profile, clarion_rd, fa_encode, inter_resolve, osm_roads, poi_point
+import rd_build, rd_check, rd_encode, roads_join, shape_index
 
 try:
     import osmium, shapely
@@ -225,6 +226,79 @@ class TestJoin(unittest.TestCase):
     def test_a_way_without_a_country_is_refused(self):
         with self.assertRaises(SystemExit):
             roads_join.join([[dict(id=1, hw='primary', nodes=[[0, 0], [1, 1]])]])
+
+
+class TestSearchKeepsToItsCountry(unittest.TestCase):
+    """A country's search files point only at its own roads in a cell it shares."""
+    PC = (98, 948, 24, 4)
+
+    class Card:
+        def __init__(self, recs, country=None):
+            self.recs, self.codec, self.styled, self.country = recs, {'T': 'latin-1'}, {'T': False}, country
+
+        def records(self, row, col):
+            return 'T', self.recs
+
+    def setUp(self):
+        self.was = [(m, k, getattr(m, k)) for m, ks in ((rd_build, ('ORIGIN', 'COUNTRY', 'SPEED_UNIT', 'FMT')), (rd_encode, ('FMT',)),
+                                                        (fa_encode, ('FMT', 'LIFT_SECONDARY', 'LIFT_ROUTES'))) for k in ks]
+        rd_build.use_profile(clarion_profile.load(str(ROOT / 'profiles' / 'finland.toml')))
+        _, _, self.plain, _, section = encode(ways(FI, SE), 1)[self.PC]
+        # a background record with nothing but the names section, as place_shapes leaves it
+        self.bg = struct.pack('>22H', *[0, 0, 0xfa0, 0, 0, 0, 0, 0xffff, 0, 0xffff, 0, 11, len(section) // 4] + [0xffff, 0] * 3 + [0, FI, SE]) + section
+        self.code, self.unit, self.shapes = shape_index.shapes_of(self.plain, self.bg, 'latin-1')
+        self.recs = {self.code: (self.plain, self.bg)}
+
+    def tearDown(self):
+        for m, k, v in self.was: setattr(m, k, v)
+        poi_point.OWN = None; poi_point._SEGMENTS.clear()
+
+    def test_each_shape_reads_its_country_off_the_tile(self):
+        self.assertEqual(sorted(s['country'] for s in self.shapes), [FI, FI, SE])
+        self.assertEqual({s['country'] for s in shape_index.own(self.shapes, FI)}, {FI})
+        self.assertEqual(len(shape_index.own(self.shapes, None)), 3)
+        self.assertEqual([s['country'] for s in shape_index.shapes_of(self.plain, None)[2]], [None] * 3)
+        self.assertEqual(len(shape_index.own(shape_index.shapes_of(self.plain, None)[2], FI)), 3, 'no country named: its own')
+
+    def groups(self, country):
+        s = next(s for s in self.shapes if s['country'] == country)
+        a, b = sorted(s['points'])[:2]
+        return [(2, 0x40, a - self.unit), (3, 0x40 if s['points'][b][0] != 'vertex' else 0, b - self.unit)]
+
+    def test_an_address_on_the_neighbours_road_fails(self):
+        def bad(country, land):
+            rec = dict(lat=self.code[0], lon=self.code[1], refs=self.groups(country))
+            return [b for b in addr_resolve.resolve(self.Card(self.recs, land), rec, 'X')[1] if 'country' in b]
+        self.assertEqual(bad(FI, FI), [])
+        self.assertEqual(len(bad(SE, FI)), 2)
+        self.assertEqual(bad(SE, None), [], 'without --country the check is as it was')
+
+    def test_a_crossing_counts_only_the_countrys_streets(self):
+        every = inter_resolve.Nodes(self.Card(self.recs))(*self.code)
+        own = inter_resolve.Nodes(self.Card(self.recs, FI))(*self.code)
+        self.assertIn('STORGATAN', set().union(*every.values()))
+        self.assertEqual(set().union(*own.values()), {'HALLITUSKATU', 'RANTAKATU'})
+
+    def test_a_place_takes_the_nearest_road_of_its_country(self):
+        se = next(s for s in self.shapes if s['country'] == SE)
+        w = struct.unpack('>%dH' % (len(self.plain) // 2), self.plain)
+        a, b = sorted(se['points'])[:2]
+        x, y = ((w[a] & 0x7ff) + (w[b] & 0x7ff)) / 2, ((w[a + 1] & 0x7ff) + (w[b + 1] & 0x7ff)) / 2     # on the Swedish road
+        def shape_at():
+            poi_point._SEGMENTS.clear()
+            refs, _ = poi_point.nearest_link_refs(self.plain, self.bg, x, y, 65.85)
+            at = self.unit + refs[0][2]
+            return next(s['country'] for s in self.shapes if s['at'] <= at < s['at'] + s['length'])
+        self.assertEqual(shape_at(), SE)
+        poi_point.OWN = FI
+        self.assertEqual(shape_at(), FI)
+
+    def test_a_folder_stands_in_for_a_card(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, 'REFER001'))
+            with open(os.path.join(d, 'REFER001', 'INTER007.DAT'), 'wb') as f: f.write(b'abc')
+            card = addr_resolve.Card(d, FI)
+            self.assertEqual((sorted(card.files), card.read('REFER001/INTER007.DAT'), card.country), (['REFER001/INTER007.DAT'], b'abc', FI))
 
 
 if __name__ == '__main__':

@@ -412,6 +412,7 @@ def main():
                                                              place_cell=addr_sources.PLACE_CELL)
         for p in a.shapes:
             for R in json.load(open(p))['records']:
+                R['shapes'] = shape_index.own(R['shapes'], P.country)
                 links.add(R, named_only=True)
                 del R['shapes']      # the links kept hold their shapes; the rest of a country's is most of its size
     # [addr] admin_level: the OSM level of the boundaries the card's kunta rows stand for (Poland's gmina is 7)
@@ -431,7 +432,8 @@ def main():
         ents, odd = entries(found, settlements, home, text)
         for e in ents:
             e['ladder'] = path + (settlements.get(e['town'], none),)
-        reach, links = None, addr_links.Links([R for p in a.shapes for R in json.load(open(p))['records']])
+        reach, links = None, addr_links.Links([dict(R, shapes=shape_index.own(R['shapes'], P.country))
+                                               for p in a.shapes for R in json.load(open(p))['records']])
     else:
         assert municipalities is not None
         print('%s: ordinal %d, area %s placed by the factory street file, %d levels, DATA VERSION %s'
