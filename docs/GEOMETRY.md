@@ -513,7 +513,13 @@ holds a rule for each unless noted.
   Code 1 is one carriageway of a divided road, one-way on all 2,608 class 1-2 links that have
   it on QY7 B58R050R; classes 1 and 2 never have code 0 there or on QY8 B48R060R (0 of 80,634).
   The writer sets it on every `motorway` way. On classes 3 to 7 it marks the divided roads
-  only (3,231 of 30,635 class-3 links in Finland) and the writer leaves those at 0.
+  only (3,231 of 30,635 class-3 links in Finland). The writer sets it on a one-way `trunk` or
+  `primary` way that has, for half its length or more, a one-way way of the same name or number
+  running the other way within 40 m (`rd_build.carriageways`). Factory one-way class 3-4 links
+  with such a twin in their parcel have code 1 on 27,240 of 29,401 (QY8 B50R068R, B58R060R), and
+  two-way ones on 18 of 102,295. Without code 1 the unit reads a slip joining a carriageway as a
+  junction and says "turn" where the road goes on. Classes 5 to 9 stay at 0 (class 5 with a
+  twin: 4,013 of 5,604).
 - Junction field. Bits 11-9 of shape word 3 and of graph w4 say what a link is inside a
   junction: 0 on 98.3% of links, 1 on a link inside a junction (1.1% on QY8 B48R060R, median
   18 units, 97% under 60), 2 on a turning link (0.6%, three in four one-way), 3 rare. Shape and

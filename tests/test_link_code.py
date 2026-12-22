@@ -79,6 +79,32 @@ class LinkCode(unittest.TestCase):
         self.assertEqual(self.words(clarion_format.X08_02, slip=0x2000)[3], 0x2000)
         self.assertEqual(self.words(clarion_format.X08_03, slip=0x6000)[3], 0x6004)
 
+    def test_carriageways(self):
+        m, lat = 1 / (111320 * 0.4384), 1 / 111320
+        def way(i, hw, d, name, pts, **kw): return dict(id=i, hw=hw, dir=d, name=name, nodes=[[x * m, 64.0 + y * lat] for x, y in pts], **kw)
+        ways = [way(1, 'trunk', 1, 'Miklabraut', [(0, 0), (300, 0)]), way(2, 'trunk', 1, 'Miklabraut', [(300, 20), (0, 20)]),
+                way(3, 'trunk', -1, 'Miklabraut', [(300, 20), (600, 20)], ref='49'),     # stored against its travel
+                way(4, 'trunk', 1, 'Vesturlandsvegur', [(300, 0), (600, 0)], ref='49'),  # another name, the same number
+                way(5, 'trunk', 1, None, [(600, 0), (900, 0)], ref='49'),                    # nothing comes the other way
+                way(6, 'primary', 1, 'Laugavegur', [(0, 500), (300, 500)]),              # a one-way street on its own
+                way(7, 'primary', 1, 'Hverfisgata', [(300, 520), (0, 520)]),             # and another road beside it
+                way(8, 'primary', 1, 'Sæbraut', [(0, 900), (300, 900)]), way(9, 'primary', 1, 'Sæbraut', [(0, 920), (300, 920)]),   # both run east
+                way(10, 'primary', 1, 'Bústaðavegur', [(0, 1500), (300, 1500)]), way(11, 'primary', 1, 'Bústaðavegur', [(300, 1560), (0, 1560)]),   # too far apart
+                way(12, 'secondary', 1, 'Suðurgata', [(0, 2000), (300, 2000)]), way(13, 'secondary', 1, 'Suðurgata', [(300, 2020), (0, 2020)]),
+                way(14, 'trunk_link', 1, 'Miklabraut', [(0, 10), (300, 10)]),
+                way(15, 'primary', 1, 'Hringbraut', [(0, 3000), (1000, 3000)]), way(16, 'primary', 1, 'Hringbraut', [(300, 3020), (0, 3020)]),   # a twin for a third of it
+                way(17, 'primary', 0, 'Hringbraut', [(1000, 3000), (1300, 3000)])]
+        self.assertEqual(rd_build.carriageways(ways), {1, 2, 3, 4, 16})
+        rd_build.CARRIAGEWAYS = frozenset({1})
+        try:
+            self.assertEqual(rd_build.link_code(link('trunk', 1)), 0x1000)
+            self.assertEqual(rd_build.link_code(link('trunk', 1)[:3] + (2,) + link('trunk', 1)[4:]), 0)
+            a = ((10, 10), (20, 10), 200.0, 1, 'A', 'trunk', None, None, [], 0, 1, None)
+            b = ((20, 10), (30, 10), 200.0, 2, 'A', 'trunk', None, None, [], 0, 1, None)
+            self.assertEqual(rd_build.link_groups([a, b]), [[0], [1]], 'a shape ends where the divided road does')
+        finally:
+            rd_build.CARRIAGEWAYS = frozenset()
+
     def test_is_slip(self):
         rd_build.SLIP_WAYS = frozenset({7})
         try:
