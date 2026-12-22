@@ -50,7 +50,7 @@ class TestChain(unittest.TestCase):
             out = os.path.join(t, 'cards', 'builds', 'IS-201-ME0-x.img')
             plan, _ = build.generate_steps(P, P.path, '/b.img', out, os.path.join(t, 'w'), None, None,
                                            genlev.LOCAL, {'map-from': '/src.img'})
-        self.assertEqual([n for n, _ in plan], ['prep', 'map', 'consent', 'cws', 'check'])
+        self.assertEqual([n for n, _ in plan], ['prep', 'map', 'consent', 'cws', 'label', 'check'])
 
     def test_consent_exit_codes(self):
         self.assertTrue(build.consent_ok(0, ''))

@@ -130,6 +130,35 @@ LINE_LEVELS = {'stream': (1, 2)}
 L6_RIVER, L6_AREA, L6_SPECK = 250, 25, 50
 RIVER_KM = {4: 80, 5: 80, 6: L6_RIVER}
 PREFIX = {1: 0xc100, 2: 0x5000, 3: 0xa000, 4: 0x8000, 5: 0x8000, 6: 0x8000}   # a shape type's high byte, read off the 2011 card
+# What a format changes in the tables around here. The shipped QY8 cards are the reference.
+# Level 1 on the EU tiles (Leeds B50R068R, Koeln B48R060R, Oslo B58R060R, Helsinki B58R050R) and the
+# US tiles (Quebec B40R0B0R, Providence B38R0B0R, Orlando B28R0B8R) is 0xc0 in every polygon, never 0xc1.
+FORMAT_PREFIX = {'x08-03': {1: 0xc000}}
+# The US card has no built-up kind (0x2b) on levels 1 and 2: around Quebec, Providence and Orlando
+# layer 0 is empty there (class 0x2d, 37 level-1 shapes in the 124 MB Quebec tile), and on level 5 of
+# LEV3456R; level 3 has class 0x2d (2,515 shapes). The EU tiles do draw 0x2b, one fill over each town.
+FORMAT_NO_BUILT = {'x08-03': (1, 2, 5)}
+# Smallest patch in square parcel units. The US park (0x1d) 5th percentile is 435 on level 1 (Orlando,
+# 254 parks; Providence 950, Quebec 1,160) and 81 on level 2 (Orlando; Providence 58, Quebec 83).
+FORMAT_MIN_AREA = {'x08-03': {1: 450, 2: 70}}
+# The largest level-1 and level-2 background record on the US tiles, in bytes plain: 81,888 (Providence)
+# and 169,624 (Providence; Orlando 62,268, Quebec 88,172; EU Koeln 147,840). A record too large is thinned
+# smallest patches first, and a site kind (mall, school, hospital, sports, cemetery, airport) is not thinned.
+FORMAT_MAX_PLAIN = {'x08-03': {1: 82000, 2: 170000}}
+FORMAT_SITES_STAY = ('x08-03',)
+
+
+def format_specs(specs, name):
+    """specs with a format's level changes applied; a format that changes nothing gets them back as they are."""
+    skip = FORMAT_NO_BUILT.get(name, ())
+    if not skip:
+        return specs
+    out = []
+    for s in specs:
+        levels = tuple(v for v in s[5] if not (s[4][0] == 'built' and v in skip))
+        if levels:
+            out.append(s[:5] + (levels,))
+    return out
 PARCEL = {1: (1 / 32, 1 / 48), 2: (1 / 8, 1 / 12), 3: (1 / 2, 1 / 3), 4: (2, 4 / 3), 5: (8, 16 / 3),
           6: (88, 176 / 3)}   # degrees of lon, lat; level 6 is one record for the whole card (EU 2011 box)
 UNITS = 2048
@@ -476,6 +505,10 @@ class Areas:
         self.levels: set[int] | None = None  # only these levels are redrawn (apply --levels); None: all
         self.level6 = False                  # apply --level6: the one level-6 record of the card too
         self.border = False                  # apply --border: the card's country border along OSM's (country_border)
+        self.prefix = PREFIX                 # a shape type's high byte per level; main sets the format's (FORMAT_PREFIX)
+        self.min_area = MIN_AREA             # the same of the smallest patch (FORMAT_MIN_AREA)
+        self.max_plain: dict[int, int] = {}  # a level's largest record where the format's differs (FORMAT_MAX_PLAIN)
+        self.sites_stay = False              # a record too large is thinned without its site kinds (FORMAT_SITES_STAY)
         self.placed = {}                # (level, parcel column, row) -> boxes of the labels given there, in degrees
         self.had = {}                   # the same of the labels the card's records carry (note_labels)
         from shapely.strtree import STRtree
@@ -1083,8 +1116,8 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                         kept += line_shapes(rest, sh['type'], lon0, lat0, w, h, 2)
                 groups[kind] = kept
             taken = None
-            for _, _, kind, cls, kinds, _ in lspecs:
-                typ = PREFIX[level] | cls
+            for theme, _, kind, cls, kinds, _ in lspecs:
+                typ = areas.prefix[level] | cls
                 if kind == POLY:
                     near = [valid(p) for k in kinds for p in areas.near(k, level, rect)]
                     if not near:
@@ -1097,7 +1130,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                     if taken is not None:
                         g = only_polygons(overlay('difference', g, taken))   # an overlap is drawn once, as the first class
                     taken = g if taken is None else unary_union([taken, g])
-                    floor = MIN_AREA[level] * AREA_FACTOR.get(kinds[0], 1) * scale
+                    floor = areas.min_area[level] * AREA_FACTOR.get(kinds[0], 1) * (1.0 if theme == 'sites' and areas.sites_stay else scale)
                     new = poly_shapes(g, typ, lon0, lat0, w, h, floor, 2 * floor)
                 else:
                     near = [p for k in kinds if level in LINE_LEVELS.get(k, (1, 2, 3, 4, 5, 6))
@@ -1206,12 +1239,12 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
             new_rec['nlayers'] = NLAYERS       # a parcel of bare land: the record had no layer table
         new = build_whole(new_rec, fix)
         # a record the card already has above the limit may stay as large as it was
-        if len(new) <= max(MAX_PLAIN, len(plain)):
+        if len(new) <= max(areas.max_plain.get(level, MAX_PLAIN), len(plain)):
             break
         # A retry starts from the original record, without these names or icons.
         if placed is not None:
             del placed[nplaced:]
-        if thin == 0:
+        if thin == 0 or scale > 1e6:
             # nothing of ours is left to thin and what must stay is still too much (the
             # card's record stays, its country border included)
             st['kept_big'] += 1
@@ -1428,6 +1461,11 @@ def main(argv):
     areas.levels = levels
     areas.level6 = level6
     areas.border = border
+    areas.prefix = {**PREFIX, **FORMAT_PREFIX.get(P.fmt.name, {})}
+    areas.min_area = {**MIN_AREA, **FORMAT_MIN_AREA.get(P.fmt.name, {})}
+    areas.specs = format_specs(areas.specs, P.fmt.name)
+    areas.max_plain = FORMAT_MAX_PLAIN.get(P.fmt.name, {})
+    areas.sites_stay = P.fmt.name in FORMAT_SITES_STAY
     is_lev = lambda path: os.path.basename(path).upper().startswith('LEV')
     if 'names' in areas.themes:
         # every file's own labels first, so that a new name near a parcel line keeps clear of the

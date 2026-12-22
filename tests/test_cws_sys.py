@@ -219,7 +219,7 @@ class TestChain(unittest.TestCase):
     def test_every_chain_writes_cws_after_consent(self):
         for args in ({}, {'restamp-from': '/s.img'}, {'map-from': '/s.img'}):
             names = self.plan(args)
-            self.assertEqual(names[-3:], ['consent', 'cws', 'check'], args)
+            self.assertEqual(names[-4:], ['consent', 'cws', 'label', 'check'], args)
 
     def test_step_is_listed(self):
         self.assertIn('cws', build.GENERATE_STEPS)

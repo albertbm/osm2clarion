@@ -281,6 +281,50 @@ class TestRedraw(unittest.TestCase):
         got = self.layers(bg_osm.redraw(self.areas(blocks), plain, 1, LON, LAT, W, H, bg_osm.new_stats()))
         self.assertEqual(got[0], [(0x80, [0xc12b])])
 
+    def test_format_table_leaves_qy7_alone(self):
+        self.assertEqual(bg_osm.FORMAT_PREFIX, {'x08-03': {1: 0xc000}})
+        self.assertEqual(bg_osm.FORMAT_MIN_AREA, {'x08-03': {1: 450, 2: 70}})
+        a = self.areas([('forest', geo(100, 100, 900, 900))])
+        self.assertEqual((a.prefix, a.min_area), (bg_osm.PREFIX, bg_osm.MIN_AREA))   # no format named: QY7
+        self.assertEqual(bg_osm.format_specs(a.specs, 'x08-02'), a.specs)
+        got = self.layers(bg_osm.redraw(a, self.record({}), 1, LON, LAT, W, H, bg_osm.new_stats()))
+        self.assertEqual(got[3], [(0x80, [0xc11a])])
+
+    def test_qy8_has_no_built_up_land_on_levels_1_2_and_5(self):
+        specs = bg_osm.format_specs(bg_osm.SPECS, 'x08-03')
+        built = [s for s in specs if s[4] == ('built',)]
+        self.assertEqual(built[0][5], (3, 4))
+        self.assertEqual(len(specs), len(bg_osm.SPECS))
+        self.assertEqual([s for s in bg_osm.SPECS if s[4] == ('built',)][0][5], (1, 2, 3, 4, 5))
+        blocks = [('built', box(LON + 200 * W / 2048, LAT + 0.2 * H, LON + 260 * W / 2048, LAT + 0.4 * H))]
+        a = self.areas(blocks)
+        a.specs = specs
+        a.prefix = {**bg_osm.PREFIX, **bg_osm.FORMAT_PREFIX['x08-03']}
+        self.assertEqual(bg_osm.redraw(a, self.record({}), 1, LON, LAT, W, H, bg_osm.new_stats()), None)
+
+    def test_qy8_draws_a_small_park_qy7_drops(self):
+        w = W / 2048
+        park = [('park', box(LON + 200 * w, LAT + 0.2 * H, LON + 230 * w, LAT + 0.2 * H + 30 * H / 2048))]   # 900 square units
+        a = self.areas(park)
+        before = self.layers(bg_osm.redraw(a, self.record({}), 1, LON, LAT, W, H, bg_osm.new_stats()) or self.record({}))
+        a.min_area = {**bg_osm.MIN_AREA, **bg_osm.FORMAT_MIN_AREA['x08-03']}
+        a.prefix = {**bg_osm.PREFIX, **bg_osm.FORMAT_PREFIX['x08-03']}
+        got = self.layers(bg_osm.redraw(a, self.record({}), 1, LON, LAT, W, H, bg_osm.new_stats()))
+        self.assertNotIn(3, before)
+        self.assertEqual(got[3], [(0x80, [0xc01d])])
+
+
+    def test_qy8_thinning_stops_with_the_site_kinds_left(self):
+        self.assertEqual(bg_osm.FORMAT_MAX_PLAIN, {'x08-03': {1: 82000, 2: 170000}})
+        w = W / 2048
+        a = self.areas([('sports', box(LON + 200 * w, LAT + 0.2 * H, LON + 900 * w, LAT + 0.4 * H)),
+                        ('park', box(LON + 200 * w, LAT + 0.5 * H, LON + 260 * w, LAT + 0.5 * H + 40 * H / 2048))])
+        a.sites_stay, a.max_plain = True, {1: 1}
+        st = bg_osm.new_stats()
+        self.assertIsNone(bg_osm.redraw(a, self.record({}), 1, LON, LAT, W, H, st))
+        self.assertEqual(st['kept_big'], 1)
+        self.assertGreater(st['thinned'], 0)
+
 
 class TestRecordForms(unittest.TestCase):
     def test_extra_units_in_front_of_the_table(self):
