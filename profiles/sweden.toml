@@ -55,6 +55,11 @@ admin_level = 7
 town_first = true
 place_streets = true
 joined = 0.65            # OSM does not know every house, so fewer neighbouring ranges join
+# OSM names about a quarter of the card's street rows (354,573 of 1,532,543 on 22 Dec 2026), so
+# small rural settlements end up with no street. Measured then: 2.77% of the card's rows in
+# newly empty scopes, the largest LÅNGSERUD in Säffle with 1,161. Tighten both as OSM fills in.
+scope_row_share = 0.03   # addr_scope_check.py --row-share (default 0.01)
+scope_big = 1200         # addr_scope_check.py --big-scope (default 100)
 box = [55.3, 69.1, 10.9, 24.2]   # lat_min, lat_max, lon_min, lon_max
 
 [targets]
