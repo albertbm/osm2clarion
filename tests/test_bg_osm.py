@@ -145,6 +145,30 @@ class TestWholeFile(unittest.TestCase):
         self.assertEqual(two, one)
         self.assertEqual(st2, st1)
 
+    def test_a_record_drawn_ahead_redraws_like_one_drawn_in_place(self):
+        import clarion_tile
+        lon0, lat0, w, h = self.geo[4]
+        a = areas_of(self, [self.wood(4)], inside=box(lon0 - 1, lat0 - 1, lon0 + 1, lat0 + 1))
+        a.border = True
+        card = [(lv, g, p) for lv, g, p, _s in bg_osm.tile_parcels(clarion_tile.read_tile(self.d), self.fmt)][0]
+        ahead = bg_osm.redraw(a, card[2], card[0], *card[1], bg_osm.new_stats(), draw_only=True)
+        self.assertEqual(len(some(ahead)), 5)
+        got = bg_osm.redraw(a, card[2], card[0], *card[1], bg_osm.new_stats(), ahead)
+        a2 = areas_of(self, [self.wood(4)], inside=box(lon0 - 1, lat0 - 1, lon0 + 1, lat0 + 1))
+        a2.border = True
+        self.assertEqual(got, bg_osm.redraw(a2, card[2], card[0], *card[1], bg_osm.new_stats()))
+
+    def test_the_middle_of_a_named_shape_is_worked_out_once(self):
+        from shapely.geometry import Polygon
+        bow = Polygon([(0, 0), (2, 2), (2, 0), (0, 2)])
+        a = areas_of(self, [])
+        with mock.patch.object(bg_osm, 'valid', wraps=bg_osm.valid) as v:
+            first, second = a.middle(bow), a.middle(bow)
+        self.assertEqual(v.call_count, 1)
+        self.assertEqual((first.x, first.y), (second.x, second.y))
+        want = bg_osm.valid(bow).representative_point()
+        self.assertEqual((first.x, first.y), (want.x, want.y))
+
     def test_a_new_name_keeps_clear_of_the_label_the_next_parcel_has(self):
         from shapely.geometry import Point
         lon0, lat0, w, h = self.geo[5]
