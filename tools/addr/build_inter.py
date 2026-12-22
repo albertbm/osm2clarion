@@ -70,9 +70,9 @@ def colon_names(roads, text):
     return {shape_index.label_text(n): n for n in names}
 
 
-def tile_nodes(path, colon=None):
+def tile_nodes(path, colon=None, country=None):
     """{(la, lo, x, y): {name}} of every graph node of a named shape in one tile. `colon`
-    gives a street its colon back."""
+    gives a street its colon back. country: only that country's roads, in a cell it shares."""
     colon = colon or {}
     d = open(path, 'rb').read()
     codec = clarion_format.of_header(d).codec
@@ -80,7 +80,7 @@ def tile_nodes(path, colon=None):
     for (plain, bg) in shape_index.tile_records(d).values():
         code, _unit, shapes = shape_index.shapes_of(plain, bg, codec)
         w = struct.unpack('>%dH' % (len(plain) // 2), plain)
-        for s in shapes:
+        for s in shape_index.own(shapes, country):
             if not s['label'].startswith('1='):
                 continue        # unnamed, or a road number alone
             name = shape_index.label_name(s['label'])
@@ -220,7 +220,7 @@ def main():
     nodes = collections.defaultdict(set)
     colon = colon_names(a.roads, lambda s: fmt.text(s).decode(fmt.codec)) if a.roads else {}
     for t in a.tiles:
-        for k, v in tile_nodes(t, colon).items():
+        for k, v in tile_nodes(t, colon, P.country).items():
             nodes[k] |= v
     ladders = StreetLadders(a.streets) if a.streets else Ladders(old)
     keys, rows, firsts, seconds, st = build(nodes, ladders, fmt.codec)

@@ -30,7 +30,10 @@ Reads tiles with clarion_tile.read_tile, so it is for our own cards: whole parce
 addresses under ([addr] place_streets): a record of one of those names may lie on a road
 that has no label at all, and nowhere else but on a road of its own name.
 
-    addr_resolve.py CARD.img [--verbose] [--place-streets FILE] [--joined 0.9] [--only ADDRE007.DAT ...]
+    addr_resolve.py CARD.img [--verbose] [--place-streets FILE] [--joined 0.9] [--country N] [--only ADDRE007.DAT ...]
+
+CARD.img may be a folder laid out as the card. --country N adds: every group is on a road of
+that country (the shape's names item), for a cell two countries share.
 """
 import json, os, struct, sys, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -59,15 +62,26 @@ def code_rc(la, lo):
 
 
 class Card:
-    def __init__(self, img):
-        self.fs = fatread.Fat32(img).__enter__()
-        self.files = {p.strip('/'): (sz, c) for p, sz, c, _ in self.fs.walk() if sz is not None}
+    """A card image, or a folder laid out as one (MAPAL001/, REFER001/) for a cell checked
+    before any card is made. country: the ISO number every referenced shape must carry."""
+
+    def __init__(self, img, country=None):
+        self.country = country
+        self.dir = img if os.path.isdir(img) else None
+        if self.dir:
+            self.files = {os.path.relpath(os.path.join(d, n), img): (os.path.getsize(os.path.join(d, n)), None)
+                          for d, _, ns in os.walk(img, followlinks=True) for n in ns}
+        else:
+            self.fs = fatread.Fat32(img).__enter__()
+            self.files = {p.strip('/'): (sz, c) for p, sz, c, _ in self.fs.walk() if sz is not None}
         self.tiles = {}
         self.codec = {}
         self.styled = {}
 
     def read(self, path):
         sz, c = self.files[path]
+        if self.dir:
+            with open(os.path.join(self.dir, path), 'rb') as f: return f.read()
         return self.fs.f.read_clusters(c, sz) if sz else b''
 
     def addre(self, only=()):
@@ -143,6 +157,9 @@ def resolve(card, rec, street, place_streets=frozenset()):
             o['styled'] = bool(struct.unpack_from('>H', recs[code][0], 2 * w + 2)[0] & 0x2000)
         out.append((g, o)); seg.append((g, o))
         if s is None or role is None: bad.append('group %s: word %d is not a point x word' % (g, w)); continue
+        land = getattr(card, 'country', None)
+        if land and s.get('country') not in (None, land):
+            bad.append('group %s: a road of country %d' % (g, s['country']))
         label = s['label']
         parts = {p.strip().upper() for p in shape_index.label_name(label).split(':')}
         name = shape_index.label_text(street.upper())
@@ -232,6 +249,12 @@ class Streets:
         return self.joined >= share * self.pairs
 
 
+def take_country(argv):
+    """--country N off the arguments: the ISO number, or None."""
+    if '--country' not in argv: return None
+    i = argv.index('--country'); n = int(argv[i + 1]); del argv[i:i + 2]
+    return n
+
 def main(argv):
     if not argv: sys.exit(__doc__)
     place_streets = frozenset()
@@ -245,7 +268,7 @@ def main(argv):
         i = argv.index('--joined')
         share = float(argv[i + 1])
         del argv[i:i + 2]
-    card = Card(argv[0]); verbose = '--verbose' in argv
+    card = Card(argv[0], take_country(argv)); verbose = '--verbose' in argv
     only = argv[argv.index('--only') + 1:] if '--only' in argv else ()
     total = ok = 0; whole = True
     for fn, d in card.addre(only).items():

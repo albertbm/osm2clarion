@@ -232,6 +232,7 @@ def main():
     fields = [point_v5.parse_name_record(r) for r in point_v5.Point(poi).names]
     stations = json.load(open(a.stations))
     tile_recs = poi_point.road_tile_records(a.tiles)
+    poi_point.OWN = P.country
     ladders = StreetLadders(a.streets) if a.streets else Ladders(fields)
     new, st, skipped = build(template, ladders, stations, tile_recs, ordinal, own,
                              [clarion_profile.cell_box(Path(t).name.split('.')[0]) for t in a.tiles])

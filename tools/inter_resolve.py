@@ -14,12 +14,15 @@ each record this reads the card's own tile and checks:
 
 Reads tiles with clarion_tile.read_tile, so it is for our own cards: whole parcels only.
 
-    inter_resolve.py CARD.img [--verbose] [--only INTER007.DAT ...]
+    inter_resolve.py CARD.img [--verbose] [--country N] [--only INTER007.DAT ...]
+
+CARD.img may be a folder laid out as the card. With --country N only that country's roads
+count as a street's shapes.
 """
 import os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_bg, inter_io, shape_index
-from addr_resolve import Card, code_rc, unpack_cmp
+from addr_resolve import Card, code_rc, take_country, unpack_cmp
 
 
 def inter_files(card, only=()):
@@ -51,7 +54,7 @@ class Nodes:
                 _, _, shapes = shape_index.shapes_of(plain, bg, self.card.codec[tile])
                 w = struct.unpack('>%dH' % (len(plain) // 2), plain)
                 out = {}
-                for s in shapes:
+                for s in shape_index.own(shapes, getattr(self.card, 'country', None)):
                     if not s['label'].startswith('1='): continue
                     name = shape_index.label_name(s['label']).upper()
                     for word, (role, _) in s['points'].items():
@@ -105,7 +108,7 @@ def check_file(card, nodes, d, verbose, codec='latin-1'):
 
 def main(argv):
     if not argv: sys.exit(__doc__)
-    card = Card(argv[0]); verbose = '--verbose' in argv
+    card = Card(argv[0], take_country(argv)); verbose = '--verbose' in argv
     only = argv[argv.index('--only') + 1:] if '--only' in argv else ()
     nodes = Nodes(card)
     total = ok = 0; fails = 0

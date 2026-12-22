@@ -350,6 +350,7 @@ def main():
         raise SystemExit('%s on the card is area %d, not country %d (ordinal %d)' % (name, old.area, P.country, ordinal))
     pois = json.load(open(a.pois))
     tile_recs = poi_point.road_tile_records(a.tiles)
+    poi_point.OWN = P.country
     twin = P.raw.get('addr', {}).get('tree', {}).get('twin', {}).get('suffix', '')
     new, st, skipped = build(old, pois, tile_recs, fmt, remap, StreetLadders(a.streets) if a.streets else None, twin)
     out = point_v5.assemble(new, fmt.deflate)
