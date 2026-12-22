@@ -509,6 +509,7 @@ class Areas:
         self.min_area = MIN_AREA             # the same of the smallest patch (FORMAT_MIN_AREA)
         self.max_plain: dict[int, int] = {}  # a level's largest record where the format's differs (FORMAT_MAX_PLAIN)
         self.sites_stay = False              # a record too large is thinned without its site kinds (FORMAT_SITES_STAY)
+        self.unicode = False                 # names keep every letter, as a UTF-8 format writes them (QY8)
         self.placed = {}                # (level, parcel column, row) -> boxes of the labels given there, in degrees
         self.had = {}                   # the same of the labels the card's records carry (note_labels)
         from shapely.strtree import STRtree
@@ -702,10 +703,13 @@ def join_extra(plain, extra):
     return struct.pack('>22H', *w) + extra + plain[44:]
 
 
-def fold(text):
+def fold(text, unicode=False):
     """A name as the 2011 card writes its Polish names: upper case, letters without their
     marks (JOZEFA PILSUDSKIEGO), anything else outside ASCII dropped. With [build] map_letters
-    it keeps its letters: those of the set in their slots, those of Latin-1 as they are."""
+    it keeps its letters: those of the set in their slots, those of Latin-1 as they are.
+    unicode: upper case, every letter kept, in UTF-8 as QY8 cards write their names (GLÆSIBÆR)."""
+    if unicode:
+        return text.upper().strip().encode('utf-8')
     import unicodedata
     slots = set(clarion_format.MAP_LETTERS.values())
     own = lambda c: c in slots or bool(slots) and '\xc0' <= c <= '\xff' and c != '\xd7'
@@ -826,7 +830,7 @@ def new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes=(), taken
     out, icons, seen = [], [], set(have)
 
     def put(code, bits, flags, pt, name, icon=None, off=None):
-        text = fold(name)
+        text = fold(name, areas.unicode)
         if not text or text in seen or not rect.contains(pt) or not land.contains(pt):
             return
         if code == LAKE_LABEL and lake_key(text) in lakes:
@@ -1466,6 +1470,7 @@ def main(argv):
     areas.specs = format_specs(areas.specs, P.fmt.name)
     areas.max_plain = FORMAT_MAX_PLAIN.get(P.fmt.name, {})
     areas.sites_stay = P.fmt.name in FORMAT_SITES_STAY
+    areas.unicode = P.fmt.codec == 'utf-8'
     is_lev = lambda path: os.path.basename(path).upper().startswith('LEV')
     if 'names' in areas.themes:
         # every file's own labels first, so that a new name near a parcel line keeps clear of the
