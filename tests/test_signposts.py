@@ -8,6 +8,7 @@ road-shape record, and the offsets that tie the two together.
 The factory cases need a tile with section 4; set OSM2CLARION_FACTORY_TILE to one (B48R060R.DAT
 is the one the spec was measured on) or they skip. Nothing from it is written anywhere.
 """
+import math
 import struct
 import collections
 import json, os, struct, sys, tempfile, unittest, zlib
@@ -368,6 +369,18 @@ class TestGuidanceWords(unittest.TestCase):
         total = line.cum[-1]
         _, lo, hi, _ = line.span((0.001, 64.001), (0.0, 64.0), total - line.cum[2])
         self.assertEqual((lo, hi), (line.cum[2], total), 'the closing node counts as the end, not the start')
+
+    def test_way_line_span_on_a_ring_of_two_like_halves(self):
+        # Storuman, E12: a ring closed at N; the level-2 link from S back to N is as long as the way N to S
+        m, lat = 1 / (111320 * math.cos(math.radians(65.0))), 1 / 111320
+        N, W, S, E = (0.0, 65.0 + 9 * lat), (-9 * m, 65.0), (0.0, 65.0 - 9 * lat), (9 * m, 65.0)
+        line = rd_build.WayLine([N, W, S, E, N])
+        half = line.cum[2]
+        near_e = (8.5 * m, 65.0 + 0.5 * lat)       # a thinned point, a unit off the way
+        self.assertEqual(line.span(S, N, half - 2)[1:3], (0.0, half), 'by length alone the first half wins the tie')
+        self.assertEqual(line.span(S, N, half - 2, [near_e])[1:], (half, line.cum[-1], True))
+        self.assertEqual(line.span(N, S, half - 2, [(-8.5 * m, 65.0)])[1:], (0.0, half, True))
+        self.assertEqual(line.span(W, S, line.cum[2] - line.cum[1], [near_e])[1:3], (line.cum[1], half), 'one stretch fits: nothing to decide')
 
     def test_point_and_key_slots_shift_with_g(self):
         gs = {0: 11, 1: 37, 2: 63}
