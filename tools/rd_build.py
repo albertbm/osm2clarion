@@ -623,12 +623,12 @@ def ring_kinds(ways, l2):
         for w in part: out[w['id']] = kind
     return out
 
-INSIDE = frozenset()
+INSIDE: dict = {}   # end-point pair of a marked link -> the ids of its ways (inside_links)
 INSIDE_METRES = 34    # 30 parcel units; past that the factory's share of marked links falls under 2 in 3
 INSIDE_CLASS = 8      # service roads (class 9) are left out: the factory marks 2 in 3 of those
 
 def inside_links(ways, kind=lambda hw: fa_encode.layer_class(hw, 1)[1]):
-    """End-point pairs of the links that take the junction mark: a link of up to INSIDE_METRES
+    """{end-point pair: way ids} of the links that take the junction mark: a link of up to INSIDE_METRES
     that joins the two carriageways of one road. At each end a one-way road of the same name
     runs through, the two in opposite directions, and the link crosses them. Factory links of
     that shape carry the mark (or the turning-link value the unit reads the same way) on 20,962
@@ -662,15 +662,15 @@ def inside_links(ways, kind=lambda hw: fa_encode.layer_class(hw, 1)[1]):
                 if any(kind(v['hw']) > INSIDE_CLASS for v in pair): continue
                 found.append((h, {(v.get('name'), v.get('ref') or None) for v in pair} - {(None, None)}))
         return found
-    marked = set()
+    marked = collections.defaultdict(set)
     for n, (w, pts) in enumerate(stretches):
         if pts[0] == pts[-1] or w.get('junction') in ('roundabout', 'circular') or kind(w['hw']) > INSIDE_CLASS: continue
         if sum(dist(a, b) for a, b in zip(pts, pts[1:])) >= INSIDE_METRES: continue
         own = head(pts[0], pts[-1])
         if any(apart(ha, hb) > 140 and na & nb and 30 < apart(ha, own) < 150
                for ha, na in through(pts[0], n) for hb, nb in through(pts[-1], n)):
-            marked.add(frozenset((pts[0], pts[-1])))
-    return frozenset(marked)
+            marked[frozenset((pts[0], pts[-1]))].add(w['id'])
+    return {pair: frozenset(ids) for pair, ids in marked.items()}
 
 JOINED = {}       # way id -> the id of the level-2 way it was joined into (join_ways)
 
@@ -820,12 +820,13 @@ def turn_to_level1(l2_parcels, parcels, upper, against):
             was = l[9]; L[k] = l[:9] + (cid,) + l[10:]
     return turned, mixed, turns
 
-_RUNS: tuple[frozenset | None, frozenset, dict] = (None, frozenset(), {})   # INSIDE as last seen, its end points, {id of a way: (the way, its points, marked runs)}
+_RUNS: tuple[dict | None, frozenset, dict] = (None, frozenset(), {})   # INSIDE as last seen, its end points, {id of a way: (the way, its points, marked runs)}
 
 def inside_piece(a, b, wy):
     """Whether the link from a to b on way wy takes the junction mark: it is a stretch of
     INSIDE, or a piece a parcel line cut out of one. A level-1 line can cut a link that
-    level 2 has whole, and a level-2 link has the mark of every level-1 link under it."""
+    level 2 has whole, and a level-2 link has the mark of every level-1 link under it.
+    The marked link is one of wy's own: another way can run round the same two points."""
     global _RUNS
     if _RUNS[0] is not INSIDE: _RUNS = (INSIDE, frozenset(p for pair in INSIDE for p in pair), {})
     _, ends, runs = _RUNS
@@ -835,7 +836,9 @@ def inside_piece(a, b, wy):
         pts = [tuple(p) for p in wy.get('full', wy['nodes'])]
         at = [i for i, p in enumerate(pts) if p in ends]
         # a longer way round between the two points is another road
-        found = [(i, j) for n, i in enumerate(at) for j in at[n + 1:] if frozenset((pts[i], pts[j])) in INSIDE
+        own = JOINED.get(wy.get('id'), wy.get('id'))
+        found = [(i, j) for n, i in enumerate(at) for j in at[n + 1:]
+                 if any(JOINED.get(m, m) == own for m in INSIDE.get(frozenset((pts[i], pts[j])), ()))
                  and sum(dist(u, v) for u, v in zip(pts[i:j], pts[i + 1:j + 1])) < INSIDE_METRES + 3]   # ends may have moved off a parcel line
         if not found: return False
         hit = runs[id(wy)] = (wy, pts, found)
@@ -1841,7 +1844,7 @@ def main():
     moved = off_parcel_lines(ways)
     for r in turns:
         if tuple(r['via']) in moved: r['via'] = moved[tuple(r['via'])]
-    INSIDE = frozenset(frozenset(tuple(moved.get(p, p)) for p in pair) for pair in INSIDE)
+    INSIDE = {frozenset(tuple(moved.get(p, p)) for p in pair): ids for pair, ids in INSIDE.items()}
     ends = frozenset(p for pair in INSIDE for p in pair)     # level-2 nodes: a level-2 link has one mark along its length
     ways2 = [dict(w) for w in ways if w['hw'] in l2]
     pinned = pin_crossings(ways2)

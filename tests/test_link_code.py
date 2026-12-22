@@ -178,7 +178,7 @@ class LinkCode(unittest.TestCase):
         A, B, C, D = (25.0, 60.0), (25.0003, 60.0), (25.0006, 60.0), (25.0012, 60.0)
         way = dict(id=1, nodes=[list(A), list(B), list(C), list(D)])
         cut = (25.0004, 60.0)                       # where a parcel line crosses the link from B to C
-        rd_build.INSIDE = frozenset({frozenset((B, C))})
+        rd_build.INSIDE = {frozenset((B, C)): frozenset({1})}
         try:
             self.assertTrue(rd_build.inside_piece(B, C, way))
             self.assertTrue(rd_build.inside_piece(B, cut, way))
@@ -188,8 +188,13 @@ class LinkCode(unittest.TestCase):
             self.assertFalse(rd_build.inside_piece(B, cut, dict(id=2, nodes=[list(A), list(D)])), 'a way with no marked link')
             loop = dict(id=3, nodes=[list(B), [25.0003, 60.001], [25.0006, 60.001], list(C)])
             self.assertFalse(rd_build.inside_piece(B, (25.0003, 60.001), loop), 'another way that meets both ends')
+            # Mässvägen, Stockholm: an 18 m link of another way round the two ends of a 9 m marked one
+            round_it = dict(id=4, nodes=[list(B), [25.00045, 60.00005], list(C)])
+            self.assertFalse(rd_build.inside_piece(B, C, round_it), 'a short way round the same two points')
+            rd_build.JOINED[1] = 5
+            self.assertTrue(rd_build.inside_piece(B, C, dict(id=5, nodes=[list(A), list(B), list(C)])), 'the way it was joined into')
         finally:
-            rd_build.INSIDE = frozenset()
+            rd_build.INSIDE = {}; rd_build.JOINED.clear()
 
     def test_a_level_2_link_over_another_way_of_its_road_is_named_by_that_way(self):
         # a ferry drawn as two ways over each other: level 2 keeps way 1, level 1 way 2
@@ -208,12 +213,12 @@ class LinkCode(unittest.TestCase):
         # level 2 thins the way to its two ends and cuts it at a point of the full way
         B, mid, C = (25.0003, 60.0), (25.00045, 60.00005), (25.0006, 60.0)
         way = dict(id=1, nodes=[list(B), list(C)], full=[list(B), list(mid), list(C)])
-        rd_build.INSIDE = frozenset({frozenset((B, C))})
+        rd_build.INSIDE = {frozenset((B, C)): frozenset({1})}
         try:
             self.assertTrue(rd_build.inside_piece(B, mid, way))
             self.assertTrue(rd_build.inside_piece(mid, C, way))
         finally:
-            rd_build.INSIDE = frozenset()
+            rd_build.INSIDE = {}
 
     def test_a_link_that_ends_a_carriageway_is_the_motorway(self):
         def way(i, hw, pts, ref=None): return dict(id=i, hw=hw, dir=1, ref=ref, nodes=[[x, 64.0 + y] for x, y in pts])
