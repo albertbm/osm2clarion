@@ -512,6 +512,7 @@ class Areas:
         self.unicode = False                 # names keep every letter, as a UTF-8 format writes them (QY8)
         self.placed = {}                # (level, parcel column, row) -> boxes of the labels given there, in degrees
         self.had = {}                   # the same of the labels the card's records carry (note_labels)
+        self.middles = {}               # id of a named shape -> (the shape, its representative point), see middle()
         from shapely.strtree import STRtree
         with open(path, 'rb') as f:
             d = pickle.load(f)
@@ -551,6 +552,14 @@ class Areas:
         self.named = {k: (v, STRtree([i[0] for i in v])) for k, v in named.items()}
         self.coarse = {}
         self.river_km = whole_lengths(rivers)    # named rivers with the length of the whole river
+
+    def middle(self, g):
+        """valid(g).representative_point(), kept: a lake or a forest named in OSM is one shape
+        every parcel it touches asks for, and checking a big one is slow."""
+        got = self.middles.get(id(g))
+        if got is None:
+            got = self.middles[id(g)] = (g, valid(g).representative_point())     # g kept so its id stays its own
+        return got[1]
 
     def land(self, rect):
         """The part of rect inside the boundary."""
@@ -871,7 +880,7 @@ def new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes=(), taken
                 # the name goes where the shape's own middle is, so one parcel carries it
                 big = max(gs, key=lambda g: g.area)
                 if big.area >= floor * unit2:
-                    put(code, bits, flags, valid(big).representative_point(), name, icon, off)
+                    put(code, bits, flags, areas.middle(big), name, icon, off)
     return out, icons
 
 
@@ -1045,9 +1054,9 @@ def build_whole(rec: Record, fix) -> bytes:
 def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=False):
     """A background record with the themes' classes redrawn, or None to leave it as it is.
     draw_only: return what the record's shapes come to at full detail, (layers, shapes in,
-    shapes out, overlays failed), or None where the record stays; it is the costly part, reads
-    nothing an earlier record left, and can be given back as `drawn` (apply_file works it out
-    for many records at once)."""
+    shapes out, overlays failed, the country border), or None where the record stays; it is the
+    costly part, reads nothing an earlier record left, and can be given back as `drawn`
+    (apply_file works it out for many records at once)."""
     import clarion_bg
     import shapely
     from shapely.geometry import box, Polygon, LineString
@@ -1166,9 +1175,16 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                 layers[li] = subs[0]
         return layers, nin, nout
 
+    def border_of(layers):
+        if areas.border and 'borders' in areas.themes and 11 in layers:
+            return country_border(layers[11], areas.outline, rect, lon0, lat0, w, h)
+        return None
+
     if draw_only:
         before = Failures.count
-        return (*draw(1.0), Failures.count - before)
+        layers, nin, nout = draw(1.0)
+        got11 = border_of(layers)       # no label placed before changes it
+        return layers, nin, nout, Failures.count - before, got11
     stoned = 0
     if 'names' in areas.themes and fix is None and level >= 3 and rec['sections'].get('names'):
         # the card's own names on the coarse levels go inside the boundary; OSM's take their place.
@@ -1186,21 +1202,20 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
         names_added = icons_added = 0
         placed, nplaced = None, 0
         if drawn is not None and scale == 1.0:
-            layers, nin, nout, failed = drawn
+            layers, nin, nout, failed, got11 = drawn
             Failures.count += failed
         else:
             layers, nin, nout = draw(scale)
+            got11 = border_of(layers)
         new_rec = rec.copy()
         new_rec['layers'] = layers
         thin = nout                          # what a larger scale can thin: not the country border
         bordered = False
-        if areas.border and 'borders' in areas.themes and 11 in layers:
-            got11 = country_border(layers[11], areas.outline, rect, lon0, lat0, w, h)
-            if got11 is not None:
-                layers = dict(layers)
-                layers[11] = got11[0]
-                new_rec['layers'] = layers
-                nin += got11[1]; nout += got11[2]; bordered = True
+        if got11 is not None:
+            layers = dict(layers)
+            layers[11] = got11[0]
+            new_rec['layers'] = layers
+            nin += got11[1]; nout += got11[2]; bordered = True
         if 'names' in areas.themes and fix is None and scale == 1.0:
             sec = rec['sections'].get('names')
             got = read_names(sec) if sec is not None else ([], 0, None)
