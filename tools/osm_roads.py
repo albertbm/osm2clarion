@@ -4,6 +4,7 @@
 
     osm_roads.py PBF OUT.json [--public] [--relations ID,ID | --box lon0,lat0,lon1,lat1]
                  [--buffer METRES] [--turns TURNS_ALL.json TURNS_OUT.json] [--ramp-names] [--country N]
+                 [--cut-at-border]
 
 --public keeps drivable public roads, named service roads included, nothing closed to cars or
 tagged as an area. A route=ferry way open to cars (motor_vehicle=yes or motorcar=yes) is kept
@@ -12,7 +13,9 @@ too, as the synthetic highway class 'ferry'. --relations/--box clip ways to a re
 clipping. Only the ends of a way are cut: one that leaves the region and comes back is kept
 whole in between, and so is the pier a ferry lands on. --turns keeps the restrictions of osm_turns.py's output whose ways both survive.
 --ramp-names names unnamed *_link ways after the road they lead to. --country N writes the
-ISO 3166 number on every way, for a cell built from the roads of several countries."""
+ISO 3166 number on every way, for a cell built from the roads of several countries. With
+--cut-at-border every way ends at the region edge, bridges, tunnels and ferries too, and one
+that leaves and comes back is cut both times: the neighbour's road set has the rest."""
 import collections, json, math, sys
 from dataclasses import dataclass, field
 
@@ -228,6 +231,24 @@ def name_ramps(ways):
             if name: w['name'] = name
 
 
+def cut(pts, inside, cross):
+    """Every stretch of a polyline inside the region, each ending on the edge where it leaves.
+    For a region whose neighbour is built too: what lies beyond is the neighbour's."""
+    runs, run = [], None
+    for i, p in enumerate(pts):
+        if inside(p):
+            if run is None:
+                run = [cross(pts[i - 1], p)] if i else []
+                if run and run[0] == p: run = []      # the point is on the edge itself
+            run.append(p)
+        elif run is not None:
+            q = cross(pts[i - 1], p)
+            if q != run[-1]: run.append(q)
+            runs.append(run); run = None
+    if run: runs.append(run)
+    return [r for r in runs if len(r) >= 2]
+
+
 def clip(pts, inside, cross, landing=()):
     """A polyline from its first inside point to its last, as a list of at most one run;
     cross(a, b) gives the crossing point of segment a-b. A stretch outside between two inside
@@ -347,8 +368,13 @@ def landings(ways, inside):
     return found
 
 
-def way_runs(pts, tags, hw, inside, cross, g=None, landing=()):
-    """The pieces of one way that go into the output, and a word for the tally (or None)."""
+def way_runs(pts, tags, hw, inside, cross, g=None, landing=(), at_border=False):
+    """The pieces of one way that go into the output, and a word for the tally (or None).
+    at_border: nothing is kept whole past the edge, as the factory cuts a bridge and a ferry
+    where two countries meet (Øresund, 2014 QY7 card: 2 of 2 carriageways, 2 of 2 ferries)."""
+    if at_border:
+        runs = cut(pts, inside, cross)
+        return runs, None if runs == [pts] else 'cut at the border' if runs else 'outside'
     # a ferry crosses open water no admin polygon covers; keep it whole once either harbour
     # end is close enough to the region or lands on a pier that reaches it
     if hw == 'ferry' and g is not None and (pts[0] in landing or pts[-1] in landing or
@@ -363,7 +389,7 @@ def way_runs(pts, tags, hw, inside, cross, g=None, landing=()):
     return runs, 'clipped at the boundary'
 
 
-def select(pbf, inside, cross, public=True, g=None):
+def select(pbf, inside, cross, public=True, g=None, at_border=False):
     import collections, osmium
     out, why, found = [], collections.Counter(), []
     class H(osmium.SimpleHandler):
@@ -376,10 +402,10 @@ def select(pbf, inside, cross, public=True, g=None):
             found.append((w.id, dict(t), hw, [(n.lon, n.lat) for n in w.nodes if n.location.valid()]))
     H().apply_file(pbf, locations=True)
     # the piers need every way at once, so the cut waits until the file is read
-    landing = landings([(pts, hw) for _, _, hw, pts in found if pts], inside) if g is not None else set()
+    landing = landings([(pts, hw) for _, _, hw, pts in found if pts], inside) if g is not None and not at_border else set()
     if landing: why['pier points kept'] = len(landing)
     for wid, t, hw, pts in found:
-        runs, note = way_runs(pts, t, hw, inside, cross, g, landing)
+        runs, note = way_runs(pts, t, hw, inside, cross, g, landing, at_border)
         if note: why[note] += 1
         if not runs: continue
         ow = oneway(t); d = dest_tags(t); ln = lane_tags(t)
@@ -414,7 +440,7 @@ def main(argv):
         for k, v in sorted(REGION.names.items()): print('  relation %d %s' % (k, v))
     else:
         inside, cross = (lambda p: True), None
-    ways, why = select(pbf, inside, cross, public='--public' in argv, g=g)
+    ways, why = select(pbf, inside, cross, public='--public' in argv, g=g, at_border='--cut-at-border' in argv)
     if '--ramp-names' in argv: name_ramps(ways)
     if country:
         for w in ways: w['country'] = country
