@@ -303,3 +303,173 @@ class TestSearchKeepsToItsCountry(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestPoisKeepToTheCountry(unittest.TestCase):
+    """The point step hands the POI extract its area's relations, on a one-country build too."""
+
+    def test_point_step_passes_the_relations(self):
+        import tempfile
+        from unittest import mock
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+        import build
+        import clarion_profile
+        P = clarion_profile.load('finland')
+        P.build['point'] = True
+        with tempfile.TemporaryDirectory() as d:
+            base, osm = os.path.join(d, 'b.img'), os.path.join(d, 'x.osm.pbf')
+            for f in (base, osm):
+                open(f, 'wb').close()
+            plan = dict(build.area_steps(P, P.path, base, os.path.join(d, 'o.img'), d, 'finland', osm))
+            os.makedirs(os.path.join(d, 'factory'))
+            st = os.stat(base)
+            with open(os.path.join(d, 'factory', '.base'), 'w') as f:
+                f.write('%s %d %d' % (base, st.st_size, st.st_mtime_ns))
+            seen = []
+            with mock.patch.object(build, 'run', lambda *args, **kw: seen.append(args)):
+                plan['point']()
+        runs = [a for a in seen if a[0].endswith('extract_pois.py')]
+        self.assertEqual(len(runs), 1)
+        want = ','.join(map(str, P.areas['finland']['relations']))
+        self.assertEqual(runs[0][runs[0].index('--relations') + 1], want)
+
+
+class TestFerryWater(unittest.TestCase):
+    """A ferry through waters no listed country owns stays whole between two listed pieces."""
+
+    def way(self, wid, nodes, country=None, hw='ferry'):
+        w = dict(id=wid, hw=hw, nodes=[list(p) for p in nodes])
+        w.update(dict(country=country) if country else dict(water=True))
+        return w
+
+    def test_stretches_past_the_edge_are_what_cut_leaves(self):
+        inside = lambda p: p[0] <= 1
+        cross = lambda a, b: (1.0, 0.0)
+        pts = [(0.0, 0.0), (0.5, 0.0), (2.0, 0.0), (3.0, 0.0)]
+        self.assertEqual(osm_roads.cut(pts, inside, cross), [[(0.0, 0.0), (0.5, 0.0), (1.0, 0.0)]])
+        self.assertEqual(osm_roads.water_runs(pts, inside, cross), [[(1.0, 0.0), (2.0, 0.0), (3.0, 0.0)]])
+
+    def test_the_middle_stays_and_the_tail_to_an_unlisted_shore_goes(self):
+        line = [(float(x), 60.0) for x in range(7)]
+        fi = [self.way(1, line[:2], 246), self.way(1, line[1:])]
+        se = [self.way(1, [(3.5, 60.0), (4.0, 60.0), (4.5, 60.0)], 752),
+              self.way(1, line[:4] + [(3.5, 60.0)]), self.way(1, [(4.5, 60.0)] + line[5:])]
+        ways, report = roads_join.join([fi, se])
+        self.assertFalse([w for w in ways if w.get('water')])
+        got = sorted((w['country'], [tuple(p) for p in w['nodes']]) for w in ways)
+        self.assertEqual(got, [(246, line[:2]), (752, line[1:4] + [(3.5, 60.0)]),
+                               (752, [(3.5, 60.0), (4.0, 60.0), (4.5, 60.0)])])
+        self.assertIn('ferry water: 2 stretches in no listed country, 1 kept (1 to country 752), 1 dropped', report)
+
+    def test_the_nearer_shore_names_the_country(self):
+        line = [(20.0, 60.0), (20.1, 60.0), (22.0, 60.0), (23.0, 60.0)]
+        fi = [self.way(1, line[2:], 246), self.way(1, line[:3])]
+        se = [self.way(1, line[:1] + [(19.0, 60.0)], 752, hw='primary')]
+        ways, _ = roads_join.join([se, fi])
+        self.assertEqual([w['country'] for w in ways if w['hw'] == 'ferry' and len(w['nodes']) == 3], [752])
+
+    def test_a_ferry_to_an_unlisted_country_is_dropped(self):
+        fi = [self.way(1, [(24.0, 60.0), (24.0, 59.9)], 246), self.way(1, [(24.0, 59.9), (24.5, 59.5)])]
+        ways, report = roads_join.join([fi])
+        self.assertEqual(len(ways), 1)
+        self.assertIn('ferry water: 1 stretches in no listed country, 0 kept (none), 1 dropped', report)
+
+    def test_a_set_without_water_joins_as_before(self):
+        a = [self.way(1, [(0.0, 0.0), (1.0, 0.0)], 246)]
+        self.assertEqual(roads_join.join([a])[1], ['country 246: 1 pieces',
+                                                   '0 ways lie in more than one country, 0 border points where their pieces meet'])
+
+
+class TestFerryChangesWayAtSea(TestFerryWater):
+    def test_two_ways_meeting_off_a_listed_shore_are_dropped(self):
+        out = [self.way(1, [(24.0, 60.0), (24.0, 59.9)], 246), self.way(1, [(24.0, 59.9), (24.5, 59.5)])]
+        back = [self.way(2, [(24.01, 59.9), (24.01, 60.0)], 246), self.way(2, [(24.5, 59.5), (24.01, 59.9)])]
+        ways, report = roads_join.join([out + back])
+        self.assertEqual(sorted(w['id'] for w in ways), [1, 2])
+        self.assertTrue(all(w['country'] == 246 and len(w['nodes']) == 2 and w['nodes'][0][1] >= 59.9 for w in ways))
+        self.assertIn('ferry water: 2 stretches in no listed country, 0 kept (none), 2 dropped', report)
+
+
+class TestJoinedBuild(unittest.TestCase):
+    """build.py --join: one card from the roads of two countries."""
+
+    def plan(self, d):
+        sys.path.insert(0, str(ROOT))
+        import build
+        fi, se = clarion_profile.load('finland'), clarion_profile.load('sweden')
+        plan = build.area_steps(fi, fi.path, '/b.img', os.path.join(d, 'o.img'), d, 'finland', '/fi.pbf',
+                                partners=[(se, se.path, '/se.pbf', None, {})])
+        return build, fi, se, plan
+
+    def runs(self, build, step):
+        from unittest import mock
+        seen = []
+        with mock.patch.object(build, 'run', lambda *a, **kw: seen.append([str(x) for x in a])), \
+                mock.patch.object(os.path, 'exists', lambda p: True):
+            step()
+        return seen
+
+    def test_each_country_keeps_its_search_steps(self):
+        with tempfile.TemporaryDirectory() as d:
+            names = [n for n, _ in self.plan(d)[3]]
+        at = names.index
+        self.assertLess(at('frway'), at('sweden.addr'))
+        self.assertLess(at('sweden.point'), at('master'))
+        self.assertEqual(names[at('card') + 1], 'neighbours')
+
+    def test_roads_are_cut_named_and_joined(self):
+        with tempfile.TemporaryDirectory() as d:
+            build, fi, se, plan = self.plan(d)
+            seen = self.runs(build, dict(plan)['osm'])
+        roads = [a for a in seen if a[0].endswith('osm_roads.py')]
+        self.assertEqual([(a[1], a[a.index('--country') + 1], a[a.index('--relations') + 1]) for a in roads],
+                         [('/fi.pbf', '246', '54224'), ('/se.pbf', '752', '52822')])
+        self.assertTrue(all('--cut-at-border' in a and '--ferry-water' in a for a in roads))
+        joins = [a for a in seen if a[0].endswith('roads_join.py')]
+        self.assertEqual([os.path.basename(x) for x in joins[0][1:]], ['roads.json', 'roads.finland.json', 'roads.sweden.json'])
+
+    def test_one_profile_alone_reads_its_extract_as_before(self):
+        sys.path.insert(0, str(ROOT))
+        import build
+        from unittest import mock
+        fi = clarion_profile.load('finland')
+        with tempfile.TemporaryDirectory() as d:
+            plan = dict(build.area_steps(fi, fi.path, '/b.img', os.path.join(d, 'o.img'), d, 'finland', '/fi.pbf'))
+            seen = []
+            with mock.patch.object(build, 'run', lambda *a, **kw: seen.append([str(x) for x in a])), \
+                    mock.patch.object(os.path, 'exists', lambda p: True):
+                plan['osm']()
+        self.assertNotIn('neighbours', plan)
+        self.assertEqual([os.path.basename(a[0]) for a in seen], ['osm_turns.py', 'osm_roads.py'])
+        self.assertNotIn('--country', seen[1])
+
+    def test_the_sec4_step_asks_for_each_parcels_country(self):
+        with tempfile.TemporaryDirectory() as d:
+            build, fi, se, plan = self.plan(d)
+            from unittest import mock
+            seen = []
+            with mock.patch.object(build, 'run', lambda *a, **kw: seen.append([str(x) for x in a])), \
+                    mock.patch.object(build.shutil, 'copyfile', lambda *a: None):
+                dict(plan)['sec4']()
+        writes = [a for a in seen if a[0].endswith('sec4_write.py')]
+        cells = list(dict.fromkeys(fi.areas['finland']['cells'] + se.areas['sweden']['cells']))
+        self.assertEqual(len(writes), len(cells))
+        self.assertTrue(all('--parcel-countries' in a for a in writes))
+
+
+class TestStaleSearch(unittest.TestCase):
+    def test_only_the_road_bound_files_of_the_countries_go(self):
+        import stale_search
+        names = ['ADDRE006.DAT.cmp', 'ADDRE006.DAT.ind', 'ADDRE007.DAT.cmp', 'POINT006.DAT.cmp', 'ICADM006.DAT.cmp',
+                 'ZCODE006.DAT.cmp', 'FRWAY006.DAT.cmp', 'INTER006.DAT.ind', 'ICODE001.DAT']
+        self.assertEqual(stale_search.stale_files(names, {5: 233}),
+                         ['ADDRE006.DAT.cmp', 'ADDRE006.DAT.ind', 'FRWAY006.DAT.cmp', 'INTER006.DAT.ind', 'POINT006.DAT.cmp'])
+
+
+class TestSignpostCountry(unittest.TestCase):
+    def test_a_record_takes_its_parcels_first_country(self):
+        import clarion_format, sec4_write
+        fmt = clarion_format.X08_02
+        D = sec4_write.make_dir(0x68, 0xffb8, 246, {(2, 1): None, (2, 3): None}, fmt, lands={(0x68, 0xffb8): {(2, 3): 752}})
+        got = {r['k']: struct.unpack_from('>H', fmt.inflate(r['raw']), 16)[0] for r in D['slots'][2]['recs']}
+        self.assertEqual(got, {1: 246, 3: 752})

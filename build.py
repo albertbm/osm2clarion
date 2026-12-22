@@ -4,7 +4,7 @@
 
     ./build.py --profile NAME --base CARD --out OUT.img [--work DIR] [--osm PBF] [--area NAME,...]
                [--addr-area NAME] [--addresses CSV] [--local FILE] [--what TEXT] [--prev IMG] [--stage DIR]
-               [--write GROUPS] [--map-from CARD | --restamp-from CARD] [--only STEP | --from STEP] [--list] [--no-doctor]
+               [--join PROFILE:PBF[:CSV]] [--write GROUPS] [--map-from CARD | --restamp-from CARD] [--only STEP | --from STEP] [--list] [--no-doctor]
     ./build.py init [--card IMAGE] [--country CODE] [--yes] [--no-doctor] [...]
     ./build.py doctor [--profile NAME] [--base CARD] [--out OUT.img] [--work DIR] [--osm PBF] [--area NAME,...]
               [--local FILE] [--unit NAME[,NAME]] [--max-age DAYS]
@@ -41,6 +41,12 @@ picks the chain:
             writes the CARWINGS server into the card, as in generate mode.
             The factory step clears the work dir's copies of an earlier base; later steps
             refuse to run on them.
+            --join PROFILE:PBF[:CSV] builds a second country onto the same card (more, with
+            commas): each country's roads are cut at its border and joined, the cells of
+            all are rebuilt under the first profile's settings, and each country gets its
+            own search files (steps NAME.addr, NAME.inter, ...). A country that shares the
+            cells and is not built keeps a hole there, and the neighbours step takes its
+            search files off the card.
 
 The card is written as OUT.partial (in generate mode with its manifest as MANIFEST.partial),
 and renamed, with the cards log row, only once the check step passes. A run that starts the card again
@@ -306,24 +312,42 @@ def label_card(part, out):
     return label
 
 
-def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=None, cws=(None, None), local=None):
-    """The steps for a profile in area mode: factory tiles stay, one area's roads are rebuilt."""
+def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=None, cws=(None, None), local=None,
+               partners=(), host=None):
+    """The steps for a profile in area mode: factory tiles stay, one area's roads are rebuilt.
+    partners: (profile, its path, extract, addresses, local) of each country joined onto the
+    card (--join). The map steps then run over every country's cells from their joined roads,
+    under this profile's settings; each country's search files are its own steps.
+    host: the work folder of the build this one is a partner of; it reads that one's tiles."""
     areas = P.areas
     if area is None and len(areas) == 1: area = next(iter(areas))
     if area not in areas:
         raise SystemExit('pass --area NAME, one of: %s' % (', '.join(areas) or 'none, the profile defines no areas'))
     A = areas[area]
-    cells = A['cells']
-    if not cells:
+    own_cells = A.setdefault('cells', list(P.cells))     # an area that lists none has the grid's
+    if not own_cells:
         raise SystemExit('area %s lists no cells' % area)
+    others = []     # (profile, its one area, extract, its search steps)
+    for Q, qprof, qosm, qaddr, qlocal in partners:
+        if len(Q.areas) != 1:
+            raise SystemExit('--join %s: a joined profile has one area' % Q.name)
+        if Q.fmt is not P.fmt:
+            raise SystemExit('--join %s: built for %s cards, %s for %s' % (Q.name, Q.fmt.name, P.name, P.fmt.name))
+        if 'tree' in Q.raw.get('addr', {}) or 'tree' in P.raw.get('addr', {}):
+            raise SystemExit('--join: an [addr.tree] rewrites the one area tree file; not joined yet')
+        sub = dict(area_steps(Q, qprof, base, out, os.path.join(work, Q.name), None, qosm, qaddr, local=qlocal, host=work))
+        others.append((Q, next(iter(Q.areas.values())), qosm, sub))
+    cells = list(dict.fromkeys(own_cells + [c for _, QA, _, _ in others for c in QA['cells']]))
+    relations = A['relations'] + [r for _, QA, _, _ in others for r in QA['relations']]
     B = merge(P.raw, local or {}).get('build', {})    # the local file's [build] wins
-    outmap = os.path.join(work, 'MAPAL001')
-    fac = os.path.join(work, 'factory')
     j = lambda *a: os.path.join(work, *a)
+    js = lambda *a: os.path.join(host or work, *a)     # what a partner reads of its host
+    outmap = js('MAPAL001')
+    fac = js('factory')
     levs = j('LEV3456R.stripped.DAT')
     tile_src = {c: j(c + '.stripped.DAT') for c in cells}
     tile_roads = {c: j(c + '.roads.DAT') for c in cells}
-    roads, turns_all, turns = j('roads.json'), j('turns_all.json'), j('turns.json')
+    roads, turns_all, turns = js('roads.json'), j('turns_all.json'), j('turns.json')
     lev_out = os.path.join(outmap, 'LEV3456R.DAT')
     # what the coarse and sec4 steps wrote, before the background step: it starts from these each time
     lev_roads = j('LEV3456R.roads.DAT')
@@ -335,7 +359,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     cam_tiles = j('cam')
     tile_cam = {c: os.path.join(cam_tiles, c + '.DAT') for c in cells}
     mmain = j('MMAIN001.DAT')
-    shapes = {c: j(c + '.shapes.json') for c in cells}
+    shapes = {c: js(c + '.shapes.json') for c in cells}
     signs = {c: j(c + '.signs.json') for c in cells}
     addr_dir, inter_dir, point_dir, ev_dir, frway_dir = j('addr'), j('inter'), j('point'), j('ev'), j('frway')
     addr_area = addr_area or area
@@ -362,7 +386,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             raise SystemExit('no OSM extract: pass --osm FILE.osm.pbf')
         return path
 
-    base_id = j('factory', '.base')
+    base_id = js('factory', '.base')
 
     def base_key():
         st = os.stat(base)
@@ -388,7 +412,36 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         with open(base_id, 'w') as f:
             f.write(base_key())
 
+    def joined_osm():
+        """One extract with every joined country, for what is read across their borders."""
+        if not others:
+            return need_osm()
+        path, srcs = j('joined.osm.pbf'), [need_osm()] + [q for _, _, q, _ in others]
+        if not os.path.exists(path) or any(os.path.getmtime(q) > os.path.getmtime(path) for q in srcs):
+            # extracts of two dates hold two versions of what changed between them: the newer stays
+            every, tmp = path + '.all.osh.pbf', path + '.tmp.osm.pbf'
+            run('osmium', 'merge', *srcs, '-o', every, '--overwrite')
+            run('osmium', 'time-filter', every, '-o', tmp, '--overwrite')
+            os.remove(every)
+            os.replace(tmp, path)
+        return path
+
+    def osm_join():
+        """Each country's roads cut at its border and named with it, then joined: a cell two
+        of them share is built from both."""
+        sets, tsets = [], []
+        for Q, QA, pbf in [(P, A, need_osm())] + [o[:3] for o in others]:
+            r, ta, t = j('roads.%s.json' % Q.name), j('turns_all.%s.json' % Q.name), j('turns.%s.json' % Q.name)
+            run(tool('osm_turns.py'), pbf, ta)
+            run(tool('osm_roads.py'), pbf, r, '--public', '--relations', ','.join(map(str, QA['relations'])),
+                '--turns', ta, t, '--ramp-names', '--country', str(Q.country), '--cut-at-border', '--ferry-water')
+            sets.append(r); tsets.append(t)
+        run(tool('roads_join.py'), roads, *sets)
+        run(tool('roads_join.py'), '--turns', turns, *tsets)
+
     def osm_step():
+        if others:
+            return osm_join()
         pbf = need_osm()
         run(tool('osm_turns.py'), pbf, turns_all)
         run(tool('osm_roads.py'), pbf, roads, '--public', '--relations', ','.join(map(str, A['relations'])),
@@ -468,7 +521,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         for cell in cells:
             dest = tile_sec4[cell]
             if B.get('sec4'):
-                run(tool('sec4_write.py'), tile_roads[cell], dest, '--country', P.country,
+                run(tool('sec4_write.py'), tile_roads[cell], dest, '--country', P.country, *['--parcel-countries'] * bool(others),
                     *(['--signposts', signs[cell]] if B.get('signposts') else []))
                 if B.get('signposts'): run(tool('sec4_check.py'), dest, '--sidecar', signs[cell])
             else:
@@ -501,7 +554,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         background_apply(prof, areas_file, B, [(src, dest) for src, dest, _step in pairs])
 
     def bg_extract():
-        return background_extract(need_osm(), j('bg.pickle'), A['relations'], B)
+        return background_extract(joined_osm(), j('bg.pickle'), relations, B)
 
     def cameras():
         """The area's tiles after the background step, with speed and red-light cameras
@@ -589,7 +642,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             return
         same_base()
         # the coarse and section-4 steps rewrote the tile; the address words must still land
-        for cell in cells:
+        for cell in own_cells:
             run(tool('shape_index.py'), 'verify', shapes[cell], os.path.join(outmap, cell + '.DAT'))
         run(tool('addr/build_addr_country.py'), addr_dir, '--profile', prof, '--area', addr_area, '--card', base, *icode_arg,
             '--shapes', *[shapes[c] for c in addr_cells], '--pbf', need_osm(),
@@ -603,7 +656,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             return
         same_base()
         run(tool('addr/build_inter.py'), inter_dir, '--profile', prof, '--card', base, '--roads', roads, *streets_arg,
-            '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells])
+            '--tiles', *[os.path.join(outmap, c + '.DAT') for c in own_cells])
 
     def point():
         if os.path.isdir(point_dir):
@@ -617,9 +670,11 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         same_base()
         os.makedirs(point_dir)
         pois = os.path.join(point_dir, 'pois.json')
-        run(tool('extract_pois.py'), need_osm(), pois, *(['--genres', B['poi_genres']] if B.get('poi_genres') else []))
+        # an extract reaches past its country; a neighbour's POI would land on the nearest road of ours
+        run(tool('extract_pois.py'), need_osm(), pois, '--relations', ','.join(map(str, A['relations'])),
+            *(['--genres', B['poi_genres']] if B.get('poi_genres') else []))
         run(tool('addr/build_point.py'), point_dir, '--profile', prof, '--card', base, '--pois', pois, *icode_arg, *streets_arg,
-            '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells])
+            '--tiles', *[os.path.join(outmap, c + '.DAT') for c in own_cells])
 
     def ev():
         """Charging stations (REFER002) of the country, where the profile sets [build] ev."""
@@ -634,7 +689,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         run(tool('extract_ev.py'), need_osm(), stations, '--relations', ','.join(map(str, A['relations'])),
             *(['--plugs', B['ev_plugs']] if B.get('ev_plugs') else []))
         run(tool('addr/build_ev.py'), ev_dir, '--profile', prof, '--card', base, '--stations', stations, *streets_arg,
-            '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells])
+            '--tiles', *[os.path.join(outmap, c + '.DAT') for c in own_cells])
 
     def frway():
         """Motorway entrances and exits (REFER001 FRWAY) of the country, where the profile sets [build] frway."""
@@ -648,7 +703,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         ramps = os.path.join(frway_dir, 'ramps.json')
         run(tool('extract_frway.py'), need_osm(), ramps, *(['--refs', B['frway_refs']] if B.get('frway_refs') else []))
         run(tool('addr/build_frway.py'), frway_dir, '--profile', prof, '--card', base, '--ramps', ramps, *streets_arg,
-            '--tiles', *[os.path.join(outmap, c + '.DAT') for c in cells], '--shapes', *[shapes[c] for c in cells])
+            '--tiles', *[os.path.join(outmap, c + '.DAT') for c in own_cells], '--shapes', *[shapes[c] for c in own_cells])
 
     def icode():
         """The country's area tree (regions down to settlements) written anew from OSM, where the
@@ -670,6 +725,17 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             *(['--twin-suffix', twin] if twin else []))
 
     def addr_card():
+        """own_card() and the same of every joined country."""
+        files, index = own_card()
+        for Q, _, _, sub in others:
+            more, sizes = sub['files']()
+            twice = sorted(set(files) & set(more))
+            if twice:
+                raise SystemExit('%s and an earlier country both write %s' % (Q.name, ', '.join(twice)))
+            files.update(more); index.update(sizes)
+        return files, index
+
+    def own_card():
         """What the addr, inter, point, ev and frway steps left for the card: {card path: file} and {DIR:NAME: plain
         size}. Only of the steps the profile has on: what an earlier run with ev or frway on left in
         the work folder does not go onto a card resumed with it off."""
@@ -728,6 +794,18 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         if B.get('version_label'):
             label_card(part, out)
 
+    def neighbours():
+        """The search files of countries that share the rebuilt cells and are not built point
+        at roads that are gone: they come off the card ([build] keep_stale_search leaves them)."""
+        if B.get('keep_stale_search'):
+            print('[build] keep_stale_search: the neighbours\' search files stay, stale in the rebuilt cells')
+            return
+        if not os.path.exists(part):
+            raise SystemExit('no card in progress (%s); run from the card step' % part)
+        same_base()
+        run(tool('stale_search.py'), part, '--listed', ','.join(str(Q.country) for Q in [P] + [o[0] for o in others]),
+            '--tiles', *[os.path.join(fac, c + '.DAT') for c in cells])
+
     def font_step():
         """The letters of [build] map_letters copied into the card's map font, under the bytes
         the labels spell them with."""
@@ -756,6 +834,31 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         if not os.path.exists(part):
             raise SystemExit('no card in progress (%s); run from the card step' % part)
         cws_sys.report(cws_sys.write_card(part, url, apn))
+
+    def search_checks():
+        """The checks of this country's own search files on the card in progress."""
+        checks = []
+        # in a cell two countries share, a reference must land on a road of its own
+        land = ['--country', str(P.country)] if others or host else []
+        for name in sorted(own_card()[1]):
+            if not name.startswith('REFER001:'):
+                continue
+            fn = name.split(':')[1]
+            if fn.startswith('ADDRE'):
+                # every street record of the rewritten file lands on a point of its own road
+                names = os.path.join(addr_dir, 'place_streets.json')
+                share = P.raw.get('addr', {}).get('joined')     # [addr] joined: the check's share for this source
+                checks.append((4, tool('addr_resolve.py'), part, *(['--place-streets', names] if os.path.exists(names) else []),
+                               *(['--joined', str(share)] if share is not None else []), '--only', fn, *land))
+                if country_addr:
+                    checks.append((1, tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country), *icode_arg))
+            elif fn.startswith('INTER'):
+                # every crossing lands on a node both streets' shapes share
+                checks.append((1, tool('inter_resolve.py'), part, '--only', fn, *land))
+            elif fn.startswith('POINT'):
+                # every place lands on a link of our roads, and the search frames hold every place
+                checks.append((1, tool('point_resolve.py'), part, '--only', fn, *land))
+        return checks
 
     def check():
         """The card is renamed to OUT only when every file reads back as built, the rebuilt
@@ -789,24 +892,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         redrawn = ['--redrawn', '6'] if B.get('background') and B.get('background_level6') else []
         checks.append((3, tool('card_check.py'), '--card', part, '--base', base, '--cells', ','.join(cells), *redrawn))
         checks.append((9, tool('drive_check.py'), '--tiles', *ours, '--lev', lev_cells))
-        for name in sorted(addr_card()[1]):
-            if not name.startswith('REFER001:'):
-                continue
-            fn = name.split(':')[1]
-            if fn.startswith('ADDRE'):
-                # every street record of the rewritten file lands on a point of its own road
-                names = os.path.join(addr_dir, 'place_streets.json')
-                share = P.raw.get('addr', {}).get('joined')     # [addr] joined: the check's share for this source
-                checks.append((4, tool('addr_resolve.py'), part, *(['--place-streets', names] if os.path.exists(names) else []),
-                               *(['--joined', str(share)] if share is not None else []), '--only', fn))
-                if country_addr:
-                    checks.append((1, tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country), *icode_arg))
-            elif fn.startswith('INTER'):
-                # every crossing lands on a node both streets' shapes share
-                checks.append((1, tool('inter_resolve.py'), part, '--only', fn))
-            elif fn.startswith('POINT'):
-                # every place lands on a link of our roads, and the search frames hold every place
-                checks.append((1, tool('point_resolve.py'), part, '--only', fn))
+        checks += search_checks()
+        for _, _, _, sub in others:
+            checks += sub['checks']()
         run_many([c[1:] for c in checks], jobs_for(B, len(checks)), [c[0] for c in checks])
         versions = set()
         for n in os.listdir(fac):
@@ -823,9 +911,30 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         os.replace(part, out)
         print('checked; card renamed to', out)
 
+    search = [('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway)]
+    if host:
+        return search + [('files', own_card), ('checks', search_checks)]
+    joined = [('%s.%s' % (Q.name, n), sub[n]) for Q, _, _, sub in others for n, _ in search]
     return [('factory', factory), ('osm', osm_step), ('strip', strip), ('roads', roads_step),
-            ('coarse', coarse), ('sec4', sec4), ('background', background), ('cameras', cameras), ('icons', icons), ('icode', icode), ('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway),
-            ('master', master), ('card', card_step), ('font', font_step), ('cws', cws_step), ('check', check)]
+            ('coarse', coarse), ('sec4', sec4), ('background', background), ('cameras', cameras), ('icons', icons), ('icode', icode),
+            *search, *joined, ('master', master), ('card', card_step), *[('neighbours', neighbours)] * bool(others),
+            ('font', font_step), ('cws', cws_step), ('check', check)]
+
+
+def join_partners(spec, base, work):
+    """--join PROFILE:PBF[:CSV],... as what area_steps takes: (profile, its path, extract,
+    addresses, its local table) for each."""
+    out = []
+    for one in (spec or '').split(','):
+        if not one: continue
+        name, pbf, *csv = one.split(':')
+        Q = clarion_profile.load(name)
+        if build_mode(Q) != 'area':
+            raise SystemExit('--join %s: not an area-mode profile' % name)
+        Q, qprof = profile_with_cells(Q, Q.path, base, work)
+        out.append((Q, qprof, os.path.abspath(expand(pbf)), os.path.abspath(expand(csv[0])) if csv else None,
+                    load_local(Q, None)))
+    return out
 
 
 def consent_ok(code, output):
@@ -1208,11 +1317,11 @@ def load_local(P, path):
     return {}
 
 
-FLAGS = ('--base', '--out', '--work', '--osm', '--addresses', '--addr-area', '--area', '--local', '--what', '--prev',
+FLAGS = ('--base', '--out', '--work', '--osm', '--addresses', '--addr-area', '--area', '--local', '--join', '--what', '--prev',
          '--stage', '--write', '--map-from', '--restamp-from', '--from', '--only', '--units')
 PER_CARD = ('map-from', 'restamp-from', 'from', 'only', 'stage', 'prev')
 # flags only one mode's chain reads
-MODE_FLAGS = {'area': ('addresses', 'addr-area'),
+MODE_FLAGS = {'area': ('addresses', 'addr-area', 'join'),
               'generate': ('what', 'prev', 'stage', 'write', 'map-from', 'restamp-from')}
 
 
@@ -1349,7 +1458,8 @@ def main():
     if mode == 'area':
         plan = area_steps(P, prof, base, out, work, args.get('area'), args.get('osm'),
                           args.get('addresses') and os.path.abspath(expand(args['addresses'])),
-                          args.get('addr-area'), cws=area_cws(P, args), local=load_local(P, args.get('local')))
+                          args.get('addr-area'), cws=area_cws(P, args), local=load_local(P, args.get('local')),
+                          partners=join_partners(args.get('join'), base, work))
     else:
         local = load_local(P, args.get('local'))
         plan, before = generate_steps(P, prof, base, out, work, args.get('area'), args.get('osm'), local, args)

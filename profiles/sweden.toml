@@ -29,6 +29,9 @@ osm = "build/sweden-latest.osm.pbf"
 [areas.sweden]
 relations = [52822]      # admin_level 2
 bbox = [10.9, 55.3, 24.2, 69.1]   # lon_min, lat_min, lon_max, lat_max
+# The card's tiles with Swedish roads. Two more lie in the box and stay the card's: B60R060R
+# holds only Norway, and B50R050R the Baltic states, Poland and two Swedish ferry ways at sea.
+cells = ["B50R058R", "B50R060R", "B58R050R", "B58R058R", "B58R060R", "B60R050R", "B60R058R"]
 
 [grid]
 # The cells are the card's tiles inside this box; build.py derives them.
