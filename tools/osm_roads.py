@@ -3,7 +3,7 @@
 """Highway ways of an OSM extract as JSON for rd_build.py, lev_roads.py and lev_build.py.
 
     osm_roads.py PBF OUT.json [--public] [--relations ID,ID | --box lon0,lat0,lon1,lat1]
-                 [--buffer METRES] [--turns TURNS_ALL.json TURNS_OUT.json] [--ramp-names]
+                 [--buffer METRES] [--turns TURNS_ALL.json TURNS_OUT.json] [--ramp-names] [--country N]
 
 --public keeps drivable public roads, named service roads included, nothing closed to cars or
 tagged as an area. A route=ferry way open to cars (motor_vehicle=yes or motorcar=yes) is kept
@@ -11,7 +11,8 @@ too, as the synthetic highway class 'ferry'. --relations/--box clip ways to a re
 --buffer, adding a point at each crossing so two ways sharing a point still share it after
 clipping. Only the ends of a way are cut: one that leaves the region and comes back is kept
 whole in between, and so is the pier a ferry lands on. --turns keeps the restrictions of osm_turns.py's output whose ways both survive.
---ramp-names names unnamed *_link ways after the road they lead to."""
+--ramp-names names unnamed *_link ways after the road they lead to. --country N writes the
+ISO 3166 number on every way, for a cell built from the roads of several countries."""
 import collections, json, math, sys
 from dataclasses import dataclass, field
 
@@ -398,6 +399,7 @@ def main(argv):
     if '--relations' in argv: rel = {int(v) for v in argv[argv.index('--relations') + 1].split(',')}
     if '--box' in argv: box = [float(v) for v in argv[argv.index('--box') + 1].split(',')]
     if '--buffer' in argv: buf = float(argv[argv.index('--buffer') + 1])
+    country = int(argv[argv.index('--country') + 1]) if '--country' in argv else None
     if '--turns' in argv: i = argv.index('--turns'); turns = argv[i + 1], argv[i + 2]
     if '--public' not in argv and not (rel or box):
         ways = all_ways(pbf)
@@ -414,6 +416,8 @@ def main(argv):
         inside, cross = (lambda p: True), None
     ways, why = select(pbf, inside, cross, public='--public' in argv, g=g)
     if '--ramp-names' in argv: name_ramps(ways)
+    if country:
+        for w in ways: w['country'] = country
     json.dump(ways, open(dest, 'w'), ensure_ascii=False)
     print('ways %d (%d pieces)' % (len({w['id'] for w in ways}), len(ways)))
     for k, v in why.most_common(): print('  %-26s %d' % (k, v))
