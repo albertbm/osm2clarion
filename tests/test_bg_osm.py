@@ -430,6 +430,13 @@ class TestNames(unittest.TestCase):
         self.assertEqual(bg_osm.fold('Jezioro Śniardwy'), b'JEZIORO SNIARDWY')
         self.assertEqual(bg_osm.fold('Łódź'), b'LODZ')
 
+    def test_fold_keeps_every_letter_on_a_utf8_format(self):
+        self.assertEqual(bg_osm.fold('Glæsibær'), b'GLSIBR')
+        self.assertEqual(bg_osm.fold('Glæsibær', unicode=True), 'GLÆSIBÆR'.encode('utf-8'))
+        self.assertEqual(bg_osm.fold('Grundargerðisgarður', unicode=True), 'GRUNDARGERÐISGARÐUR'.encode('utf-8'))
+        self.assertEqual(bg_osm.fold('Łódź', unicode=True), 'ŁÓDŹ'.encode('utf-8'))
+        self.assertEqual(bg_osm.clarion_format.X08_03.codec, 'utf-8')
+
 
 @unittest.skipUnless(HAVE, 'needs shapely')
 class TestNewLabels(unittest.TestCase):
