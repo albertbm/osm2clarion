@@ -973,6 +973,9 @@ def map_turns(parcels, turns, level=1):
         out.setdefault(pc, []).append((nd, f[0], t[0])); stats['mapped'] += 1
     return out, stats
 
+SPAN_TIE = 5.0          # metres: two stretches of a way fit a link's length this nearly alike
+SPAN_TIE_SHARE = 0.2    # or this share of the length
+
 class WayLine:
     """A way's polyline with the distance along it of any point on it."""
     def __init__(self, nodes):
@@ -996,12 +999,24 @@ class WayLine:
             if d < best[0]: best = (d, s + t * math.sqrt(n))
         return best[0], [best[1]]
 
-    def span(self, ga, gb, length):
+    def span(self, ga, gb, length, inner=()):
         """(metres off the line, from, to, runs the way's direction) of a link; a node
-        visited twice is taken where it fits the link's length."""
+        visited twice is taken where it fits the link's length. Where two stretches fit
+        about as well, the two halves of a ring from its closing node, the link's inner
+        points say which: a level-2 length is measured on thinned points."""
         da, sa = self.along(ga); db, sb = self.along(gb)
-        _, lo, hi, fwd = min((abs(abs(y - x) - length), min(x, y), max(x, y), x <= y) for x in sa for y in sb)
+        fits = sorted((abs(abs(y - x) - length), min(x, y), max(x, y), x <= y) for x in sa for y in sb)
+        close = [f for f in fits if f[0] - fits[0][0] <= max(SPAN_TIE, SPAN_TIE_SHARE * length)]
+        if len(close) > 1 and inner:
+            at = [self.along(p)[1] for p in inner]
+            close.sort(key=lambda f: sum(min(max(f[1] - s, s - f[2], 0.0) for s in ss) for ss in at))
+        _, lo, hi, fwd = close[0]
         return da + db, lo, hi, fwd
+
+def inner_geo(l, pc, level):
+    """Where a link's inner points lie, from their keys in parcel pc."""
+    lon0, lat0, w, h = parcel_geo(level, *pc)
+    return [(lon0 + k[0] / 2048 * w, lat0 + k[1] / 2048 * h) for k in l[8] if isinstance(k, tuple)]
 
 
 def upper_links(ways, l2_parcels, parcels, l2_hw, ways2=None):
@@ -1014,14 +1029,14 @@ def upper_links(ways, l2_parcels, parcels, l2_hw, ways2=None):
     for w in ways: lines[w['id']].append(WayLine(w['nodes']))
     for w in ways2 or ():
         if w.get('joined'): lines[w['id']] = [WayLine(w['full'])]    # one line over every way joined into it
-    def place(wid, ga, gb, length):
+    def place(wid, ga, gb, length, inner=()):
         wid = JOINED.get(wid, wid)
-        return min(((n,) + line.span(ga, gb, length) for n, line in enumerate(lines[wid])), key=lambda v: v[1])
+        return min(((n,) + line.span(ga, gb, length, inner) for n, line in enumerate(lines[wid])), key=lambda v: v[1])
     index = collections.defaultdict(list)
     for (y, x, row, col), P in l2_parcels.items():
         if P.get('ring'): continue
         for l, lid in zip(P['links'], link_ids(P['links'], 2)):
-            n, _, lo, hi, fwd = place(l[3], P['nodes'][l[0]]['geo'], P['nodes'][l[1]]['geo'], l[2])
+            n, _, lo, hi, fwd = place(l[3], P['nodes'][l[0]]['geo'], P['nodes'][l[1]]['geo'], l[2], inner_geo(l, (y, x, row, col), 2))
             index[l[3], n, y * 8 + row, x * 8 + col].append((lo, hi, fa_encode.layer_class(l[5], 2)[1], lid, fwd))
     out = {}; against = {}; stats = collections.Counter()
     for (y, x, row, col), P in parcels.items():
@@ -1030,7 +1045,7 @@ def upper_links(ways, l2_parcels, parcels, l2_hw, ways2=None):
         for l in P['links']:
             turned.append(False)
             if l[5] not in l2_hw: found.append(None); continue
-            n, _, lo, hi, fwd = place(l[3], P['nodes'][l[0]]['geo'], P['nodes'][l[1]]['geo'], l[2])
+            n, _, lo, hi, fwd = place(l[3], P['nodes'][l[0]]['geo'], P['nodes'][l[1]]['geo'], l[2], inner_geo(l, (y, x, row, col), 1))
             mid = (lo + hi) / 2
             near = sorted((max(a - mid, mid - b, 0.0), cls, lid, f2)
                           for a, b, cls, lid, f2 in index.get((JOINED.get(l[3], l[3]), n, (y * 32 + row) // 4, (x * 32 + col) // 4), ()))
