@@ -96,8 +96,10 @@ def unit_head(ncls, degree, end_cls=None):
     return [nn >> 16, nn & 0xffff, nl >> 16, nl & 0xffff] + [w for p in pairs for w in p]
 
 def record_head(level, y0, x0, row, col, units, country):
-    """The 27-word record header: parcel code, two zero dwords, five unit pairs, ISO 3166 country code."""
-    assert country, 'a section-2 record needs its ISO 3166 country code'
+    """The record header: parcel code, two zero dwords, five unit pairs, then the ISO 3166 code
+    of each country in the parcel. `units` holds the offsets of a one-country record (27 words);
+    each further country moves them one word."""
+    codes = fa_encode.country_codes(country)
     if level in (4, 5):
         m = {4: 2, 5: 8}[level]
         code = clarion_bg.parcel_code(level, 2 * (y0 + m * row), 2 * (x0 + m * col))
@@ -106,8 +108,9 @@ def record_head(level, y0, x0, row, col, units, country):
         code = clarion_bg.parcel_code(level, y0 * per_row + row, x0 * per_col + col)
     hdr = list(code) + [0, 0, 0, 0]
     out = struct.pack('>6H', *hdr)
-    for off, ln in units + [(0xffffffff, 0)] * (5 - len(units)): out += struct.pack('>II', off, ln)
-    return out + struct.pack('>H', country), hdr
+    for off, ln in units + [(0xffffffff, 0)] * (5 - len(units)):
+        out += struct.pack('>II', off if off == 0xffffffff else off + len(codes) - 1, ln)
+    return out + struct.pack('>%dH' % len(codes), *codes), hdr
 
 def node_classes(nodes, links, link_cls):
     """A node's class is the lowest class among its links."""
