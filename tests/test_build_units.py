@@ -81,6 +81,29 @@ class TestUnits(unittest.TestCase):
         self.assertEqual([c[c.index('--base') + 1] for c in calls[1:]],
                          [os.path.join(self.d, 'ze0.img'), os.path.join(self.d, 'me0.img')])
 
+    def test_restamp_from_puts_an_earlier_card_on_every_unit(self):
+        calls = []
+        src = os.path.join(self.d, 'IS-138-ZE1-x.img')
+        open(src, 'wb').close()
+        argv = ['build.py', '--profile', 'iceland', '--units', 'ZE0,ME0', '--out', self.out, '--local', self.local,
+                '--restamp-from', src]
+        with unittest.mock.patch.object(sys, 'argv', argv), \
+                unittest.mock.patch.object(subprocess, 'run', lambda c: calls.append(c) or subprocess.CompletedProcess(c, 0)):
+            build.main()
+        self.assertEqual([c[c.index('--restamp-from') + 1] for c in calls], [src, src])
+        self.assertEqual([c[c.index('--base') + 1] for c in calls],
+                         [os.path.join(self.d, 'ze0.img'), os.path.join(self.d, 'me0.img')])
+
+    def test_restamp_from_a_missing_card_is_refused_before_any_card(self):
+        calls = []
+        argv = ['build.py', '--profile', 'iceland', '--units', 'ZE0', '--out', self.out, '--local', self.local,
+                '--restamp-from', os.path.join(self.d, 'none.img')]
+        with unittest.mock.patch.object(sys, 'argv', argv), \
+                unittest.mock.patch.object(subprocess, 'run', lambda c: calls.append(c) or subprocess.CompletedProcess(c, 0)), \
+                self.assertRaises(SystemExit):
+            build.main()
+        self.assertEqual(calls, [])
+
     def test_stops_at_a_failed_unit(self):
         calls = []
         argv = ['build.py', '--profile', 'iceland', '--units', 'ZE1,ZE0', '--out', self.out, '--local', self.local,

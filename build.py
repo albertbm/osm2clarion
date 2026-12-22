@@ -52,7 +52,9 @@ removes a .partial left by an earlier run and says so; a finished OUT is never o
 (IS-139-ZE1-x.img) is replaced, so each card keeps the number and the slug. --work is then the parent
 of one work dir per card (default build/<name of each OUT>). Each card runs as its own build.py, checks
 included, and the run stops at the first one that fails; rerun with the finished units dropped from the list.
---map-from, --restamp-from, --from, --only, --stage, --prev and --list belong to one card and are refused.
+With --restamp-from CARD, every unit of the list is restamped from that finished card, so an earlier
+build goes onto more units without being built again (--units ZE0,ME0 --restamp-from IS-152-ZE1-x.img).
+--map-from, --from, --only, --stage, --prev and --list belong to one card and are refused.
 
 --addresses and --addr-area are read in area mode only; --what, --prev, --stage, --write, --map-from
 and --restamp-from in generate mode only. A flag the profile's mode does not read stops the build.
@@ -1250,9 +1252,10 @@ def unit_plan(P, args, units):
 
 
 def build_units(profile, argv, args, skip_doctor=False):
-    """One build.py per unit: the first in full, the rest restamped from it."""
+    """One build.py per unit: the first in full, the rest restamped from it. With --restamp-from,
+    every unit is restamped from that card and none is built in full."""
     P = clarion_profile.load(profile) if profile else clarion_profile.default()
-    clash = [k for k in PER_CARD if k in args]
+    clash = [k for k in PER_CARD if k in args and k != 'restamp-from']
     if clash or '--list' in argv or argv or 'out' not in args:
         raise SystemExit(('--units cannot take --%s\n\n' % ', --'.join(clash) if clash else '') + (__doc__ or ''))
     mode = build_mode(P)
@@ -1262,6 +1265,10 @@ def build_units(profile, argv, args, skip_doctor=False):
     keep = [(f, args[f[2:]]) for f in ('--osm', '--addresses', '--addr-area', '--area', '--local', '--what', '--write')
             if f[2:] in args]
     first = plan[0][2]
+    if 'restamp-from' in args:
+        first = os.path.abspath(expand(args['restamp-from']))
+        if not os.path.isfile(first):
+            raise SystemExit('--restamp-from is not a file: %s' % first)
     for u, base, card, work in plan:
         cmd = [sys.executable, os.path.join(HERE, 'build.py'), *(['--profile', profile] if profile else []),
                '--base', base, '--out', card, '--work', work]
