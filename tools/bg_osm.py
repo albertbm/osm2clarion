@@ -53,7 +53,7 @@ the boundary, cut at it, and gets OSM's inside. A record that does not rebuild b
 is left as it is.
 
     bg_osm.py extract PBF OUT.pickle --relation ID[,ID] [--admin 4,6,8] [--border]
-    bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,borders,names] [--levels 5] [--border] [--level6] [--jobs N] FILE_IN FILE_OUT ...
+    bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,borders,names] [--levels 5] [--border] [--level6] [--jobs N (default: the cores; 1 draws in this process)] FILE_IN FILE_OUT ...
 
 FILE is a map tile or LEV3456R.DAT. Meadows and grass are left out: the card draws none and
 in farmland they would paint whole parcels green. Needs osmium and shapely.
@@ -1445,7 +1445,7 @@ def main(argv):
     argv = argv[1:]
     P = clarion_profile.take_arg(argv)
     themes = THEMES
-    jobs = 1
+    jobs = os.cpu_count() or 1
     if '--jobs' in argv:
         i = argv.index('--jobs'); jobs = int(argv[i + 1]); del argv[i:i + 2]
     levels = None

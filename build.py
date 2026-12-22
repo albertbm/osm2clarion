@@ -135,7 +135,17 @@ def free_gb():
         with open('/proc/meminfo') as f:
             return next(int(l.split()[1]) for l in f if l.startswith('MemAvailable:')) / 1e6
     except (OSError, StopIteration):
-        return None
+        pass
+    if sys.platform == 'darwin':
+        try:
+            out = subprocess.run(['vm_stat'], capture_output=True, text=True, check=True).stdout
+            size = int(re.search(r'page size of (\d+)', out).group(1))      # type: ignore[union-attr]
+            pages = sum(int(m.group(1)) for k in ('free', 'inactive', 'speculative', 'purgeable')
+                        if (m := re.search(r'Pages %s:\s+(\d+)' % k, out)))
+            return pages * size / 1e9
+        except (OSError, subprocess.CalledProcessError, AttributeError):
+            return None
+    return None
 
 
 def jobs_for(B, n, gb=None):
@@ -282,7 +292,7 @@ def background_apply(prof, areas_file, B, pairs):
     run(tool('bg_osm.py'), 'apply', '--profile', prof, areas_file, '--themes', B['background'],
         *(['--level6'] if B.get('background_level6') else []),
         *(['--border'] if B.get('background_border') else []),       # the card's country border along OSM's
-        '--jobs', jobs_for(B, os.cpu_count() or 1, 4),      # each process holds the shapes: 3 GB for Poland
+        '--jobs', jobs_for(B, os.cpu_count() or 1, 1.5),    # forked, so the shapes are shared: about 0.2 GB each on Finland
         *[f for pair in pairs for f in pair])
 
 
