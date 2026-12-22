@@ -220,7 +220,14 @@ Record: words 0-1 parcel code (same as the background record), two zero dwords, 
 `(u32 offset, u32 length)` unit pairs in 16-bit words from the record start, then from word
 26 the ISO 3166 numeric country code of every country in the parcel, one word each (578
 Norway; `0242 02f0` where the Norway-Sweden border crosses), up to where unit 0 starts:
-word 27 for one country, 28 for two. Unit 0 is the graph: `u32 nodes, u32 link ends`, then
+word 27 for one country, 28 for two. The codes rise (12,390 of 12,390 border records on the 45
+tiles of the 2014 QY7 card, 99 of them with three), and they are the parcel's countries, not
+only those with a road in it. The road-shape record of the parcel has the first two at words
+20 and 21 (956,198 of 956,198); a third and fourth follow at words 22 and 23 and its unit
+then starts at dword 12. Each shape's names item carries its own road's country.
+`rd_build.py` takes a way's `country` where `roads.json` has one (`osm_roads.py --country`)
+and the profile's otherwise; it lists the countries with a road in the parcel and does not
+write a third yet. Unit 0 is the graph: `u32 nodes, u32 link ends`, then
 eleven `(u16 nodes, u16 link ends)` pairs at u4..u25, then the nodes from u26. A node counts
 in the pair of its own class: classes 0-2 at u6, 3-7 at u8, 8 at u10, 9 at u12, 10 and up
 (ferries) at u24; u4 and u14..u23 stay zero. Its link ends are its entries less any

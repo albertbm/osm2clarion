@@ -455,6 +455,13 @@ def identical_node_keys(chains, styles, at, order, gs=None, heads=None):
                 out[occ[k][0]] = occ[ks[p - 1]][1]   # previous occurrence's x word; p=0 wraps to the last
     return out
 
+def country_codes(country):
+    """A record's ISO 3166 codes from one number or several, rising as the factory lists them
+    (12,390 of 12,390 border records on the 45 tiles of the 2014 QY7 card)."""
+    codes = [country] if isinstance(country, int) or country is None else sorted(set(country))
+    assert codes and all(codes), 'a record needs its ISO 3166 country code'
+    return codes
+
 def item_words(shape, level=1, name_off=0xffff, country=None, area=None):
     """Names sub-table item for a shape; word 5 is the ISO 3166 country code. area is the
     three area codes a QY7 item ends in at both levels, or None for the QY8 forms."""
@@ -501,15 +508,20 @@ class LastRecord:
 LAST = LastRecord()   # what the latest build_record call laid out
 
 def build_record(level, y0, x0, row, col, nodes, chains, layer=None, name_off=0xffff, name_offs=None, hws=None,
-                 styles=None, country=None, dirs=None, gs=None, rings=None, area=None, uppers=None, slips=None, insides=None):
+                 styles=None, country=None, dirs=None, gs=None, rings=None, area=None, uppers=None, slips=None, insides=None,
+                 countries=None, areas=None):
     """A level-1 or level-2 road-shape record and its compressed form, shapes grouped by layer.
     uppers: each chain's upper-link words (shape_words).
+    country: the record's, or the two of a border parcel. countries, areas: each chain's own
+    country and area codes for its names item, where they differ from the record's.
 
     gs, level 1 only: {chain index: {node occurrence: G}} as shape_words takes it. G is the
     link-word index of the occurrence's section-4 sub-record, which depends on this record's
     layout; the layout does not depend on G's value, so build twice: once with placeholder
     values to read the node word offsets off LAST.index, then with the real ones."""
-    assert country, 'build_record needs the country code'
+    codes = country_codes(country)
+    # a third country goes after w21 and moves the unit a dword (B50R058R: 208 616 752, unit at 12)
+    assert len(codes) <= 2, 'a road-shape record of %d countries is not written yet' % len(codes)
     if hws is None: hws = [None] * len(chains)
     lc = [layer_class(hw, level, layer) for hw in hws]
     if styles is None: styles = [None] * len(chains)
@@ -544,15 +556,16 @@ def build_record(level, y0, x0, row, col, nodes, chains, layer=None, name_off=0x
     if not FMT.tail_runs: tail = []   # nothing here is restricted, and QY7 then has no tail
     if level == 1:
         w = [code[0], code[1], 0x00fa, 0x347a, 0x2aef, 0, 0, 11, len(unit) // 2, 0xffff, 0, 0xffff, 0, 0xffff, 0, 0xffff, 0,
-             11 + len(unit) // 2 if tail else 0xffff, len(tail) // 2, FMT.shape_w19, country, 0]
+             11 + len(unit) // 2 if tail else 0xffff, len(tail) // 2, FMT.shape_w19, codes[0], codes[1] if len(codes) > 1 else 0]
         plain = struct.pack('>22H', *w) + struct.pack('>%dH' % len(unit), *unit) + struct.pack('>%dH' % len(tail), *tail)
     else:
         w = [code[0], code[1], 0x00fa, 0xffff, 0xffff, 0, 0, 11, len(unit) // 2, 0xffff, 0, 0xffff, 0, 0xffff, 0, 0xffff, 0,
-             0xffff, 0, 0, country, 0]
+             0xffff, 0, 0, codes[0], codes[1] if len(codes) > 1 else 0]
         plain = struct.pack('>22H', *w) + struct.pack('>%dH' % len(unit), *unit)
     comp = FMT.deflate(plain)
-    LAST.items = [item_words(shapes[i], level, (name_offs[i] if name_offs else name_off), country, area)
-                               for i in order]
+    LAST.items = [item_words(shapes[i], level, (name_offs[i] if name_offs else name_off),
+                             countries[i] if countries else codes[0], areas[i] if areas else area)
+                  for i in order]
     # where each chain landed, in record words: the address files point at these
     LAST.index = dict(code=code, unit=2 * w[7], shapes=[
         dict(chain=i, at=2 * w[7] + at[i], layer=lc[i][0], cls=lc[i][1], length=len(shapes[i]),

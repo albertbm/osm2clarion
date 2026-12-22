@@ -25,6 +25,7 @@ KEEP_BASE = None
 DROP_NAMES = None
 # QY7: (level, y, x, row, col) -> the three area codes the source tile's own names items carry there
 AREA_BASE = None
+AREA_OTHER = {}    # country -> the same for a neighbour's roads in this cell
 
 
 @dataclasses.dataclass
@@ -59,6 +60,7 @@ class BuildState:
     stale_replaced: int = 0
     names_dropped: int = 0
     area_grid: dict | None = None
+    area_grids: dict = dataclasses.field(default_factory=dict)
     blank_header: dict = dataclasses.field(default_factory=dict)
     untouched: int = 0
     blank: int = 0
@@ -400,7 +402,7 @@ def build_graphs(ways, cell, level=1, chain=True, force: collections.abc.Set = f
                 P['links'].append((piece[0][0], piece[-1][0], max(1.0, length(piece)), wy['id'], wy.get('name'),
                                    wy['hw'], wy.get('ref'), wy.get('maxspeed'), [k for k, _ in piece[1:-1]], rid,
                                    wy.get('dir', 0), wy.get('junction'),
-                                   inside_piece(tuple(piece[0][1]), tuple(piece[-1][1]), wy)))
+                                   inside_piece(tuple(piece[0][1]), tuple(piece[-1][1]), wy), wy.get('country')))
         if chain: P['links'] = chain_links(P['links'])
         P['links'] = layer_order(P['links'], level)
     for pc, P in parcels.items():
@@ -687,6 +689,7 @@ def join_ways(ways):
     def same(wa, wb):
         return (wa['hw'] == wb['hw'] and (wa.get('name') or None) == (wb.get('name') or None)
                 and (wa.get('ref') or None) == (wb.get('ref') or None) and wa.get('junction') == wb.get('junction')
+                and wa.get('country') == wb.get('country')
                 and (wa['id'] in SLIP_WAYS) == (wb['id'] in SLIP_WAYS)
                 and fa_encode.coarse_levels(wa['hw'], wa.get('ref'), wa.get('junction'), wa['id'])
                 == fa_encode.coarse_levels(wb['hw'], wb.get('ref'), wb.get('junction'), wb['id'])
@@ -844,6 +847,10 @@ def is_slip(l):
     """The link's way is one of SLIP_WAYS: the factory's link code 3."""
     return l[3] in SLIP_WAYS
 
+def link_country(l):
+    """The country a link's road lies in: its way's, else the profile's."""
+    return (l[13] if len(l) > 13 else None) or COUNTRY
+
 def is_inside(l):
     """The link is one of INSIDE: the factory's mark on a link inside a junction."""
     return len(l) > 12 and l[12]
@@ -868,7 +875,7 @@ def chain_links(links):
     chains = {}
     for l in links: chains.setdefault(l[9], []).append(l)
     # a shape carries one set of coarse words, so a roundabout the coarse levels keep stays apart
-    def key(c): return (c[0][5], c[0][4], c[0][6], fa_encode.coarse_levels(c[0][5], c[0][6], c[0][11], c[0][3]))
+    def key(c): return (c[0][5], c[0][4], c[0][6], fa_encode.coarse_levels(c[0][5], c[0][6], c[0][11], c[0][3]), link_country(c[0]))
     ends = collections.defaultdict(list)
     for cid, c in chains.items(): ends[c[0][0]].append((cid, 'a')); ends[c[-1][1]].append((cid, 'b'))
     for node in sorted(ends):
@@ -1481,6 +1488,7 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
         nodes = list(keys)
         links = [(idx[a], idx[b], ln) for a, b, ln, *_ in P['links']]
         ids = link_ids(P['links'], level)
+        here = sorted({c for c in map(link_country, P['links']) if c}) or COUNTRY   # every country with a road in the parcel
         edges = {}
         for key, nd in P['nodes'].items():
             if not nd['edge']: continue
@@ -1554,7 +1562,7 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
                                                integrated=integrated, tops=tops,
                                                classes=[l[5] for l in P['links']],
                                                speeds=[rd_encode.speed_of(l[5], l[7], SPEED_UNIT) for l in P['links']],
-                                               regs=(regs or {}).get(pc), country=COUNTRY,
+                                               regs=(regs or {}).get(pc), country=here,
                                                dirs=[l[10] for l in P['links']], ids=ids, link_w4=link_w4,
                                                oneway_regs=oneway_regs, l2_twin=l2_flags, l1_pair=l1_pair,
                                                l1_next=l1_next)
@@ -1585,7 +1593,12 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
         rings = [all(L[k][11] in ('roundabout', 'circular') for k in g) for g in groups]
         slips = [ramp_code(L[g[0]]) if len({ramp_code(L[k]) for k in g}) == 1 else 0 for g in groups]
         insides = [all(is_inside(L[k]) for k in g) for g in groups]
+        lands = [link_country(L[g[0]]) for g in groups]
         area = area_of(level, pc) if AREA_BASE is not None else None
+        areas = None
+        if area is not None and set(lands) != {COUNTRY}:
+            by = {c: area if c == COUNTRY else area_of(level, pc, country=c) for c in set(lands)}
+            areas = [by[c] for c in lands]
         # a level-1 parcel is 1.875' by 1.25' in 2048 units each way
         kx = 1.5 * math.cos(math.radians((pc[0] * 32 + pc[2] + 0.5) * 1.25 / 60))
         found = find_signposts(L, nodes, idx, groups, signs, UPPER_NAMES, kx) if signs and level == 1 else []
@@ -1599,7 +1612,8 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
             gs = {}
             for i, n in [s['exit'] for s in found] + [s['in_occ'] for s in laned]: gs.setdefault(i, {})[n] = 0
             fa0, _ = fa_encode.build_record(level, pc[0], pc[1], pc[2], pc[3], nodes, chains, name_offs=name_offs, hws=hws,
-                                            styles=styles, country=COUNTRY, dirs=dirs, gs=gs, rings=rings, area=area, uppers=uppers, slips=slips, insides=insides)
+                                            styles=styles, country=here, dirs=dirs, gs=gs, rings=rings, area=area, uppers=uppers, slips=slips, insides=insides,
+                                            countries=lands, areas=areas)
             occ = fa_encode.occurrence_words(fa_encode.LAST.index)
             before = STATE.signpost_dropped.copy(), STATE.lane_dropped.copy()
             hops = ring_hops(fa0)
@@ -1621,7 +1635,8 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
             ENC.signposts[pc] = subs
             break
         fa = fa_encode.build_record(level, pc[0], pc[1], pc[2], pc[3], nodes, chains, name_offs=name_offs, hws=hws,
-                                    styles=styles, country=COUNTRY, dirs=dirs, gs=gs, rings=rings, area=area, uppers=uppers, slips=slips, insides=insides)
+                                    styles=styles, country=here, dirs=dirs, gs=gs, rings=rings, area=area, uppers=uppers, slips=slips, insides=insides,
+                                            countries=lands, areas=areas)
         ENC.index[pc] = shape_index_record(level, pc, fa_encode.LAST.index, groups, ids, L,
                                                       label_of, no_names)
         section, _ = fa_encode.names_section(labels, fa_encode.LAST.items, base)
@@ -1879,6 +1894,9 @@ def main():
         global AREA_BASE
         AREA_BASE = factory_areas(sec1)
         report.append(f'area codes read from {len(AREA_BASE)} parcels of the source tile')
+        for c in sorted({w.get('country') for w in ways} - {None, COUNTRY}):
+            AREA_OTHER[c] = factory_areas(sec1, c)
+            report.append(f'area codes of country {c} read from {len(AREA_OTHER[c])} parcels')
     if keep_names:
         global KEEP_BASE
         KEEP_BASE, odd = factory_labels(sec1)
@@ -2126,9 +2144,10 @@ def factory_labels(sec1):
     return out, odd
 
 
-def factory_areas(sec1):
+def factory_areas(sec1, country=None):
     """{(level, y, x, row, col): (a, b, c)}: the area codes most of a parcel's names items
-    carry for our country. An item is a length-prefixed run of words, nine for one area."""
+    carry for our country, or the one named. An item is a length-prefixed run of words, nine for one area."""
+    country = country or COUNTRY
     out = {}
     for L in sec1['levels']:
         for D in L['dirs']:
@@ -2145,26 +2164,33 @@ def factory_areas(sec1):
                         if o + 18 > len(sub): break
                         it = struct.unpack_from('>9H', sub, o)
                         if it[1] < 9: break
-                        if it[3:6] == (6, 0x0bc0, COUNTRY): seen[it[6:9]] += 1
+                        if it[3:6] == (6, 0x0bc0, country): seen[it[6:9]] += 1
                         o += 2 * it[1]
                     if seen: out[(L['level'], D['y'], x, row, (r['k'] - 1) // 2)] = seen.most_common(1)[0][0]
     return out
 
 
-def area_of(level, pc, reach=8):
+def area_grid(base):
+    return {(lv, y * (32 // DIRM[lv]) + row, x * (32 // DIRM[lv]) + col): a for (lv, y, x, row, col), a in base.items()}
+
+def area_of(level, pc, reach=8, country=None):
     """A parcel's area codes: its own, else those of most parcels on the nearest ring within
-    reach that has any, else zeros, which the factory writes too."""
+    reach that has any, else zeros, which the factory writes too. country: a neighbour's
+    codes, for its roads in this cell."""
     per = 32 // DIRM[level]   # parcels to a mesh
     if STATE.area_grid is None:
         assert AREA_BASE is not None
-        STATE.area_grid = {(lv, y * (32 // DIRM[lv]) + row, x * (32 // DIRM[lv]) + col): a
-                        for (lv, y, x, row, col), a in AREA_BASE.items()}
+        STATE.area_grid = area_grid(AREA_BASE)
+    grid = STATE.area_grid
+    if country not in (None, COUNTRY):
+        if country not in STATE.area_grids: STATE.area_grids[country] = area_grid(AREA_OTHER.get(country, {}))
+        grid = STATE.area_grids[country]
     y, x, row, col = pc
     R, C = y * per + row, x * per + col
     for d in range(reach + 1):
-        ring = collections.Counter(STATE.area_grid[(level, R + dr, C + dc)]
+        ring = collections.Counter(grid[(level, R + dr, C + dc)]
                                    for dr in range(-d, d + 1) for dc in range(-d, d + 1)
-                                   if max(abs(dr), abs(dc)) == d and (level, R + dr, C + dc) in STATE.area_grid)
+                                   if max(abs(dr), abs(dc)) == d and (level, R + dr, C + dc) in grid)
         if ring: return ring.most_common(1)[0][0]
     return (0, 0, 0)
 
