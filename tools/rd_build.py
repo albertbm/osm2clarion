@@ -512,6 +512,48 @@ def slip_ways(ways):
     return frozenset(w['id'] for w in links if w['hw'] == 'motorway_link'
                      or w['dir'] != 0 and length[find(w['id'])] >= SLIP_METRES)
 
+CARRIAGEWAY_METRES = 40      # across the median, to the carriageway the other way
+CARRIAGEWAY_CLASSES = (3, 4)
+CARRIAGEWAYS = frozenset()
+
+def carriageways(ways, kind=lambda hw: fa_encode.layer_class(hw, 1)[1]):
+    """Ids of the one-way trunk and primary ways that are one carriageway of a divided road:
+    for half their length or more, a one-way way of the same name or number runs the other way
+    within CARRIAGEWAY_METRES. Factory one-way links of class 3 and 4 with such a twin in their
+    parcel have link code 1 on 27,240 of 29,401 (QY8 B50R068R and B58R060R), two-way ones on 18
+    of 102,295. Class 5 is left at 0: 4,013 of 5,604."""
+    def xy(p): return p[0] * 111320 * math.cos(math.radians(p[1])), p[1] * 111320
+    cell = 4 * CARRIAGEWAY_METRES
+    grid = collections.defaultdict(list)
+    own = {}
+    for n, w in enumerate(ways):      # by place in the list: an id can be shared by the pieces of a cut way
+        if (not w.get('dir') or w['hw'].endswith('_link') or w.get('junction') in ('roundabout', 'circular')
+                or kind(w['hw']) not in CARRIAGEWAY_CLASSES): continue
+        keys = [k for k in (('name', w.get('name')), ('ref', w.get('ref'))) if k[1]]
+        pts = [xy(p) for p in (w['nodes'] if w['dir'] > 0 else w['nodes'][::-1])]
+        own[n] = segs = [(a, b, keys) for a, b in zip(pts, pts[1:]) if a != b]
+        for a, b, _ in segs:
+            for cx in range(int(min(a[0], b[0]) // cell) - 1, int(max(a[0], b[0]) // cell) + 2):
+                for cy in range(int(min(a[1], b[1]) // cell) - 1, int(max(a[1], b[1]) // cell) + 2):
+                    for k in keys: grid[k, cx, cy].append((n, a, b))
+    def near(p, a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        t = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy)))
+        return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy) < CARRIAGEWAY_METRES
+    def against(a, b, c, d):
+        """The two run more than 140 degrees apart."""
+        return ((b[0] - a[0]) * (d[0] - c[0]) + (b[1] - a[1]) * (d[1] - c[1])) < -0.766 * math.dist(a, b) * math.dist(c, d)
+    out = set()
+    for i, segs in own.items():
+        twinned = 0.0
+        for a, b, keys in segs:
+            mid = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+            if any(j != i and against(a, b, c, d) and near(mid, c, d)
+                   for k in keys for j, c, d in grid.get((k, int(mid[0] // cell), int(mid[1] // cell)), ())):
+                twinned += math.dist(a, b)
+        if segs and 2 * twinned >= sum(math.dist(a, b) for a, b, _ in segs): out.add(ways[i]['id'])
+    return frozenset(out)
+
 CELL_MARGIN = 0.5     # degrees: four level-2 parcels east and west, six north and south
 
 def near_cell(ways, cell):
@@ -715,6 +757,7 @@ def join_ways(ways):
                 and (wa.get('ref') or None) == (wb.get('ref') or None) and wa.get('junction') == wb.get('junction')
                 and wa.get('country') == wb.get('country')
                 and (wa['id'] in SLIP_WAYS) == (wb['id'] in SLIP_WAYS)
+                and (wa['id'] in CARRIAGEWAYS) == (wb['id'] in CARRIAGEWAYS)
                 and fa_encode.coarse_levels(wa['hw'], wa.get('ref'), wa.get('junction'), wa['id'])
                 == fa_encode.coarse_levels(wb['hw'], wb.get('ref'), wb.get('junction'), wb['id'])
                 and rd_encode.speed_of(wa['hw'], wa.get('maxspeed'), SPEED_UNIT)
@@ -887,8 +930,8 @@ CARRIAGEWAY = 0x1000    # every factory class-1 link that is no ramp has code 1:
 
 def ramp_code(l):
     """The link code of a ramp: 2 on a connector, 6 on a loop, the format's slip code on any other
-    slip. A motorway carriageway has 1."""
-    if l[5] == 'motorway': return CARRIAGEWAY
+    slip. A motorway carriageway has 1, and so has a carriageway of a divided trunk or primary road."""
+    if l[5] == 'motorway' or l[3] in CARRIAGEWAYS: return CARRIAGEWAY
     return RAMP_CODES.get(l[5].partition(':')[0], FMT.slip_code if is_slip(l) else 0)
 
 def link_code(l):
@@ -1870,6 +1913,9 @@ def main():
     report.append(f'{len(ways)} of {n} ways are in the cell or within {CELL_MARGIN} degrees of it')
     global SLIP_WAYS
     SLIP_WAYS = slip_ways(ways)   # before simplify, on the lengths OSM has
+    global CARRIAGEWAYS
+    CARRIAGEWAYS = carriageways(ways)
+    report.append(f'carriageways: {len(CARRIAGEWAYS)} one-way trunk and primary ways of a divided road')
     global INSIDE
     INSIDE = inside_links(ways)
     report.append(f'junction mark: {len(INSIDE)} links between the carriageways of a divided road')
