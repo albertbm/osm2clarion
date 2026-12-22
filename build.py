@@ -436,7 +436,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             run(tool('osm_roads.py'), pbf, r, '--public', '--relations', ','.join(map(str, QA['relations'])),
                 '--turns', ta, t, '--ramp-names', '--country', str(Q.country), '--cut-at-border', '--ferry-water')
             sets.append(r); tsets.append(t)
-        run(tool('roads_join.py'), roads, *sets)
+        run(tool('roads_join.py'), '--cells', ','.join(cells), roads, *sets)
         run(tool('roads_join.py'), '--turns', turns, *tsets)
 
     def osm_step():

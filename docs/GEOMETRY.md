@@ -232,7 +232,9 @@ country and area codes (Øresund bridge, both carriageways; the Helsingør and D
 set a parcel's list is the source tile's own, from its background record, and any country
 with a road there; the shape index then names each shape's country. A ferry's stretch
 through waters of no built country (`osm_roads.py --ferry-water`) stays when both its ends
-meet a built country's road, under the country of the nearer end. A section 4 record names
+meet a built country's road, under the country of the nearer end. It goes when it runs through
+a cell the card is not built in (`roads_join.py --cells`), with what that leaves of the ferry
+at sea. A section 4 record names
 one country, in a border parcel the first of the road record's list (46 of 46 on B60R050R,
 B50R050R and B50R060R; `sec4_write.py --parcel-countries`). Unit 0 is the graph: `u32 nodes, u32 link ends`, then
 eleven `(u16 nodes, u16 link ends)` pairs at u4..u25, then the nodes from u26. A node counts

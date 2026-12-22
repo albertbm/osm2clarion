@@ -374,6 +374,22 @@ class TestFerryWater(unittest.TestCase):
         self.assertEqual(len(ways), 1)
         self.assertIn('ferry water: 1 stretches in no listed country, 0 kept (none), 1 dropped', report)
 
+    def test_a_stretch_through_a_cell_that_is_not_built_goes_with_what_it_strands(self):
+        # Travemünde to Helsinki: Finnish waters, open sea across B50R050R, Swedish waters, open sea, Swedish waters
+        line = [(23.0, 59.6), (21.0, 58.7), (19.4, 57.5), (18.1, 56.7), (16.8, 56.1), (15.7, 55.7)]
+        quay = self.way(9, [(25.0, 60.2), (25.1, 60.2)], 246, hw='primary')
+        fi = [quay, self.way(1, [(25.0, 60.2), line[0]], 246), self.way(1, line)]
+        se = [self.way(1, line[2:4], 752), self.way(1, line[4:], 752),
+              self.way(1, [(25.0, 60.2)] + line[:3]), self.way(1, line[3:5])]
+        ways, report = roads_join.join([fi, se])
+        self.assertEqual(len([w for w in ways if w['id'] == 1]), 5, 'with no cells named the crossing is whole')
+        ways, report = roads_join.join([fi, se], ['B58R050R', 'B50R058R'])
+        self.assertEqual([[tuple(p) for p in w['nodes']] for w in ways if w['id'] == 1], [[(25.0, 60.2), line[0]]])
+        self.assertIn('ferry water: 1 ferries with a stretch through a cell that is not built, left out', report)
+        self.assertIn('ferry water: 3 pieces of those ferries meet no road now and are left out', report)
+        ways, _ = roads_join.join([fi, se], ['B58R050R', 'B50R058R', 'B50R050R'])
+        self.assertEqual(len([w for w in ways if w['id'] == 1]), 5, 'every cell on its way is built')
+
     def test_a_set_without_water_joins_as_before(self):
         a = [self.way(1, [(0.0, 0.0), (1.0, 0.0)], 246)]
         self.assertEqual(roads_join.join([a])[1], ['country 246: 1 pieces',
@@ -426,7 +442,8 @@ class TestJoinedBuild(unittest.TestCase):
                          [('/fi.pbf', '246', '54224'), ('/se.pbf', '752', '52822')])
         self.assertTrue(all('--cut-at-border' in a and '--ferry-water' in a for a in roads))
         joins = [a for a in seen if a[0].endswith('roads_join.py')]
-        self.assertEqual([os.path.basename(x) for x in joins[0][1:]], ['roads.json', 'roads.finland.json', 'roads.sweden.json'])
+        self.assertEqual(joins[0][1], '--cells')
+        self.assertEqual([os.path.basename(x) for x in joins[0][3:]], ['roads.json', 'roads.finland.json', 'roads.sweden.json'])
 
     def test_one_profile_alone_reads_its_extract_as_before(self):
         sys.path.insert(0, str(ROOT))
