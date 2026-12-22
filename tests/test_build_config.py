@@ -210,5 +210,17 @@ class TestAreaTree(unittest.TestCase):
         self.assertIn('one municipality', build.tree_refusal(on, {'municipality': 'X'}, 'x'))
 
 
+class TestScopeLimits(unittest.TestCase):
+    def test_a_profile_sets_the_scope_check_limits(self):
+        self.assertEqual(build.scope_limits({'addr': {'scope_row_share': 0.03, 'scope_big': 1200}}),
+                         ['--row-share', '0.03', '--big-scope', '1200'])
+        self.assertEqual(build.scope_limits({'addr': {'scope_big': 300}}), ['--big-scope', '300'])
+
+    def test_the_defaults_stand_where_a_profile_sets_none(self):
+        self.assertEqual(build.scope_limits({}), [])
+        self.assertEqual(build.scope_limits(clarion_profile.load('finland').raw), [])
+        self.assertEqual(build.scope_limits(clarion_profile.load('sweden').raw), ['--row-share', '0.03', '--big-scope', '1200'])
+
+
 if __name__ == '__main__':
     unittest.main()

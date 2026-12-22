@@ -95,6 +95,14 @@ def run(*args, env=None):
     subprocess.run(cmd, check=True, env=env)
 
 
+def scope_limits(raw):
+    """addr_scope_check.py's limits from [addr] scope_row_share and scope_big, where the profile sets them:
+    a source that knows fewer streets than the card's leaves more of its scopes empty."""
+    addr = raw.get('addr', {})
+    return [v for key, flag in (('scope_row_share', '--row-share'), ('scope_big', '--big-scope'))
+            if addr.get(key) is not None for v in (flag, str(addr[key]))]
+
+
 def run_many(cmds, jobs, gb=None):
     """Run commands side by side, each one's output printed whole and in the order given; one
     that fails stops the build once all have ended. At most `jobs` at once; with gb, the GB
@@ -851,7 +859,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
                 checks.append((4, tool('addr_resolve.py'), part, *(['--place-streets', names] if os.path.exists(names) else []),
                                *(['--joined', str(share)] if share is not None else []), '--only', fn, *land))
                 if country_addr:
-                    checks.append((1, tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country), *icode_arg))
+                    checks.append((1, tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country), *icode_arg, *scope_limits(P.raw)))
             elif fn.startswith('INTER'):
                 # every crossing lands on a node both streets' shapes share
                 checks.append((1, tool('inter_resolve.py'), part, '--only', fn, *land))
