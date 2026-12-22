@@ -76,6 +76,17 @@ class TestRunMany(unittest.TestCase):
             self.assertIn('ok', self.run_many([py('print("ok")')], 4, [50]))
 
 
+class TestFreeGb(unittest.TestCase):
+    VM = ('Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:    1000.\nPages active:    9999.\n'
+          'Pages inactive:    3000.\nPages speculative:    500.\nPages purgeable:    500.\n')
+
+    def test_macos_counts_free_inactive_speculative_and_purgeable_pages(self):
+        done = mock.Mock(stdout=self.VM)
+        with mock.patch.object(build.sys, 'platform', 'darwin'), mock.patch.object(build.subprocess, 'run', return_value=done), \
+                mock.patch('builtins.open', side_effect=OSError):
+            self.assertAlmostEqual(build.free_gb() or 0, 5000 * 16384 / 1e9)
+
+
 class TestJobsFor(unittest.TestCase):
     def test_the_profile_says(self):
         self.assertEqual(build.jobs_for({'jobs': 3}, 8, 6), 3)
