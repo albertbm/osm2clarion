@@ -251,8 +251,8 @@ class TestAreaChain(unittest.TestCase):
         return dict(build.area_steps(P, P.path, '/b.img', out, str(self.d), 'demo', None, cws=cws)), out + '.partial'
 
     def test_the_step_runs_between_card_and_check(self):
-        self.assertEqual(build.AREA_STEPS[-4:], ['card', 'font', 'cws', 'check'])
-        self.assertEqual(list(self.plan((None, None))[0])[-4:], ['card', 'font', 'cws', 'check'])
+        self.assertEqual(build.AREA_STEPS[-5:], ['card', 'neighbours', 'font', 'cws', 'check'])
+        self.assertEqual(list(self.plan((None, None))[0])[-5:], ['card', 'neighbours', 'font', 'cws', 'check'])
 
     def test_the_url_comes_from_the_local_file_the_profile_names(self):
         P = self.profile(local='cws_url = "http://example.org/gw/"\ncws_apn = "net"\n')

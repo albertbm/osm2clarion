@@ -4,7 +4,7 @@
 
     osm_roads.py PBF OUT.json [--public] [--relations ID,ID | --box lon0,lat0,lon1,lat1]
                  [--buffer METRES] [--turns TURNS_ALL.json TURNS_OUT.json] [--ramp-names] [--country N]
-                 [--cut-at-border]
+                 [--cut-at-border [--ferry-water]]
 
 --public keeps drivable public roads, named service roads included, nothing closed to cars or
 tagged as an area. A route=ferry way open to cars (motor_vehicle=yes or motorcar=yes) is kept
@@ -15,7 +15,9 @@ whole in between, and so is the pier a ferry lands on. --turns keeps the restric
 --ramp-names names unnamed *_link ways after the road they lead to. --country N writes the
 ISO 3166 number on every way, for a cell built from the roads of several countries. With
 --cut-at-border every way ends at the region edge, bridges, tunnels and ferries too, and one
-that leaves and comes back is cut both times: the neighbour's road set has the rest."""
+that leaves and comes back is cut both times: the neighbour's road set has the rest.
+--ferry-water adds a ferry's stretches past the edge, marked "water" and with no country:
+roads_join.py keeps those that cross waters no listed country owns between two that are."""
 import collections, json, math, sys
 from dataclasses import dataclass, field
 
@@ -389,7 +391,12 @@ def way_runs(pts, tags, hw, inside, cross, g=None, landing=(), at_border=False):
     return runs, 'clipped at the boundary'
 
 
-def select(pbf, inside, cross, public=True, g=None, at_border=False):
+def water_runs(pts, inside, cross):
+    """The stretches of a polyline outside the region, each ending on the edge: what cut leaves."""
+    return cut(pts, lambda p: not inside(p), cross)
+
+
+def select(pbf, inside, cross, public=True, g=None, at_border=False, water=False):
     import collections, osmium
     out, why, found = [], collections.Counter(), []
     class H(osmium.SimpleHandler):
@@ -407,12 +414,16 @@ def select(pbf, inside, cross, public=True, g=None, at_border=False):
     for wid, t, hw, pts in found:
         runs, note = way_runs(pts, t, hw, inside, cross, g, landing, at_border)
         if note: why[note] += 1
-        if not runs: continue
+        # a ferry's stretches past the edge go along marked, for roads_join.py to keep or drop
+        wet = water_runs(pts, inside, cross) if water and at_border and hw == 'ferry' and len(pts) >= 2 else []
+        if wet: why['ferry stretches past the border'] += len(wet)
+        if not runs and not wet: continue
         ow = oneway(t); d = dest_tags(t); ln = lane_tags(t)
-        for r in runs:
+        for r in runs + wet:
             out.append(dict(id=wid, hw=hw, name=t.get('name'), ref=t.get('ref'),
                             oneway=t.get('oneway'), junction=t.get('junction'),
                             dir=ow, maxspeed=t.get('maxspeed'), nodes=[list(p) for p in r]))
+            if any(r is x for x in wet): out[-1]['water'] = True
             if d: out[-1]['dest'] = d
             if ln: out[-1]['lane'] = ln
     why['destination inherited by a feeder link'] = inherit_dest(out)
@@ -440,10 +451,12 @@ def main(argv):
         for k, v in sorted(REGION.names.items()): print('  relation %d %s' % (k, v))
     else:
         inside, cross = (lambda p: True), None
-    ways, why = select(pbf, inside, cross, public='--public' in argv, g=g, at_border='--cut-at-border' in argv)
+    ways, why = select(pbf, inside, cross, public='--public' in argv, g=g, at_border='--cut-at-border' in argv,
+                       water='--ferry-water' in argv)
     if '--ramp-names' in argv: name_ramps(ways)
     if country:
-        for w in ways: w['country'] = country
+        for w in ways:
+            if not w.get('water'): w['country'] = country
     json.dump(ways, open(dest, 'w'), ensure_ascii=False)
     print('ways %d (%d pieces)' % (len({w['id'] for w in ways}), len(ways)))
     for k, v in why.most_common(): print('  %-26s %d' % (k, v))
