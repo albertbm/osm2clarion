@@ -150,6 +150,9 @@ def seg_dist(px, py, ax, ay, bx, by):
 _SEGMENTS = {}
 
 
+OWN = None      # a country's ISO number: only its roads take a place, in a cell it shares
+
+
 def _parcel_segments(plain, bg):
     """(g, (ax, ay, bx, by, owner)) of one 0x00fa record: every segment of every link's own
     polyline in parcel units, in shape_links order, and its (shape, lid); segments None
@@ -161,7 +164,7 @@ def _parcel_segments(plain, bg):
     _code, g, shapes = shape_index.shapes_of(plain, bg)
     w = struct.unpack('>%dH' % (len(plain) // 2), plain)
     rows, owner = [], []
-    for shape, lid, qs in shape_links(shapes):
+    for shape, lid, qs in shape_links(shape_index.own(shapes, OWN)):
         for a, b in zip(qs, qs[1:]):
             rows.append(((w[a] & 0x7ff), (w[a + 1] & 0x7ff), (w[b] & 0x7ff), (w[b + 1] & 0x7ff)))
             owner.append((shape, lid))

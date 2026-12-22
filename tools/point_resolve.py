@@ -18,12 +18,15 @@ tile and checks:
 
 Reads tiles with clarion_tile.read_tile, so it is for our own cards: whole parcels only.
 
-    point_resolve.py CARD.img [--verbose] [--only POINT007.DAT ...]
+    point_resolve.py CARD.img [--verbose] [--country N] [--only POINT007.DAT ...]
+
+CARD.img may be a folder laid out as the card. With --country N a record must be on a road of
+that country.
 """
 import os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_bg, point_v5, poi_point, shape_index
-from addr_resolve import Card, code_rc, unpack_cmp
+from addr_resolve import Card, code_rc, take_country, unpack_cmp
 
 ON_LINK_M = 3.0
 
@@ -62,6 +65,8 @@ def resolve(card, f):
     if bad or len(hit) != 2: return bad
     (ga, sa, ra, wa), (gb, sb, rb, wb) = hit
     if sa is not sb: return ['the two groups are on two shapes']
+    land = getattr(card, 'country', None)
+    if land and sa.get('country') not in (None, land): bad.append('a road of country %d' % sa['country'])
     up = ga[0] in (2, 3) and gb[0] in (2, 3) and wb > wa
     down = ga[0] in (4, 5) and gb[0] in (4, 5) and wb < wa
     if not (up or down): bad.append('order does not match the tags')
@@ -123,7 +128,7 @@ def search_problems(P, fields):
 
 def main(argv):
     if not argv: sys.exit(__doc__)
-    card = Card(argv[0]); verbose = '--verbose' in argv
+    card = Card(argv[0], take_country(argv)); verbose = '--verbose' in argv
     only = argv[argv.index('--only') + 1:] if '--only' in argv else ()
     total = ok = fails = 0
     for fn, d in point_files(card, only).items():

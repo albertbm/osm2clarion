@@ -65,11 +65,38 @@ def tile_records(d) -> dict[tuple[int, int], tuple[bytes, bytes | None]]:
     return out
 
 
+def bg_countries(bg):
+    """The country of each names item of a background record, in shape order (word 5 of an item)."""
+    w = struct.unpack_from('>22H', bg)
+    if w[11] == 0xffff or not w[12]: return []
+    s = bg[4 * w[11]:4 * w[11] + 4 * w[12]]
+    at = struct.unpack_from('>H', s, 8)[0]
+    if at == 0xffff: return []
+    sub = s[4 * at:]; out = []; o = 16
+    for _ in range(struct.unpack_from('>H', sub, 2)[0]):
+        if o + 12 > len(sub): break
+        ln, c = struct.unpack_from('>H', sub, o + 2)[0], struct.unpack_from('>H', sub, o + 10)[0]
+        if ln < 6: break
+        out.append(c); o += 2 * ln
+    return out
+
+
 def shapes_of(plain, bg, codec='utf-8'):
+    """Each shape also gets its label and, on a tile of ours, its road's country (None where
+    the record's names items do not go one to a shape)."""
     code, unit, shapes = fa_encode.parse_record(plain)
     names = bg_labels(bg, codec) if bg else {}
-    for s in shapes: s['label'] = names.get(s['name'], '')
+    lands = bg_countries(bg) if bg else []
+    for i, s in enumerate(shapes):
+        s['label'] = names.get(s['name'], '')
+        s['country'] = lands[i] if len(lands) == len(shapes) else None
     return code, unit, shapes
+
+
+def own(shapes, country):
+    """The shapes a country's search file may point at: its own roads, in a cell it shares.
+    A shape that names no country counts as its own."""
+    return shapes if not country else [s for s in shapes if s.get('country') in (None, country)]
 
 
 def verify(side, d):

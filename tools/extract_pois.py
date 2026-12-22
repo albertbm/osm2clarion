@@ -7,7 +7,8 @@ Four genres of the unit's search list, with the ICODE codes the factory card use
 sub-code, hospital 11 and rest area 30 without one. A way or relation takes its centroid.
 Needs osmium and shapely.
 
-    extract_pois.py iceland-latest.osm.pbf pois.json [--rest-area-name ÁNINGARSTAÐUR] [--genres eu2011] [-v]
+    extract_pois.py iceland-latest.osm.pbf pois.json [--rest-area-name ÁNINGARSTAÐUR] [--genres eu2011]
+                    [--relations ID,ID] [-v]
 
 --genres eu2011 adds petrol stations (with the brand sub-list), supermarkets, shopping centres,
 pharmacies, banks, cash machines, post offices, police, cinemas, theatres, museums, pubs, and
@@ -16,7 +17,8 @@ railway and bus stations, under the codes of the 2011 European QY7 card.
 A facility without a name is dropped, since a POINT record needs one; --rest-area-name
 gives unnamed rest areas that word (plus the road ref when tagged) instead. A node and an
 area of one category within 50 m whose names match are one facility (dedupe); -v lists
-every pair dropped.
+every pair dropped. With --relations only facilities inside those boundary relations are kept:
+a country's extract reaches past its border, and a place over it belongs to the neighbour's file.
 """
 import json
 import math
@@ -198,13 +200,26 @@ def main(argv):
             raise SystemExit('--genres %s: one of %s' % (argv[i + 1], ', '.join(GENRES)))
         _more = GENRES[argv[i + 1]]
         del argv[i:i + 2]
+    import shapely
+    region = None
+    if '--relations' in argv:
+        import osm_roads
+        i = argv.index('--relations')
+        region = osm_roads.region(argv[0], {int(v) for v in argv[i + 1].split(',')})
+        shapely.prepare(region)
+        del argv[i:i + 2]
     src, dest = argv
     fab = osmium.geom.WKBFactory()
     out, dropped = [], {}
+    outside = 0
 
     def take(kind, oid, tags, lon, lat):
+        nonlocal outside
         cs = classify(tags)
         if cs is None:
+            return
+        if region is not None and not shapely.intersects_xy(region, lon, lat):
+            outside += 1
             return
         name = tags.get('name')
         if not name and _more and cs[0] in EU2011_NAMED_BY_BRAND:
@@ -250,6 +265,8 @@ def main(argv):
     print('pois %d: %s; unnamed dropped %s; same-site twins dropped %d'
           % (len(out), ' '.join('cat %d: %d' % kv for kv in sorted(per.items())),
              ' '.join('cat %d: %d' % kv for kv in sorted(dropped.items())) or 'none', len(twins)))
+    if region is not None:
+        print('outside the relations: %d' % outside)
     for p, q in twins if verbose else twins[:20]:
         print('  %s %r -> %s %r' % (p['id'], p['name'], q['id'], q['name']))
 
