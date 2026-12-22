@@ -9,12 +9,17 @@ parcel in rising order (12,390 of 12,390 border records), the road-shape record 
 first two at words 20 and 21 (956,198 of 956,198 records with both), and each shape's names
 item has the country of its own road.
 """
-import hashlib, struct, sys, unittest, zlib
+import contextlib, hashlib, io, json, os, struct, sys, tempfile, unittest, warnings
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tools'))
-import clarion_profile, clarion_rd, fa_encode, rd_build, rd_check, rd_encode
+import clarion_profile, clarion_rd, fa_encode, osm_roads, rd_build, rd_check, rd_encode, roads_join
+
+try:
+    import osmium, shapely
+except ImportError:
+    osmium = shapely = None
 
 CELL = 'B60R050R'      # Tornio and Haparanda
 FI, SE = 246, 752
@@ -126,6 +131,100 @@ class TestRoadCountry(unittest.TestCase):
             rd_build.AREA_BASE = old[0]
             rd_build.AREA_OTHER.clear(); rd_build.AREA_OTHER.update(old[1])
             rd_build.STATE.area_grid = None; rd_build.STATE.area_grids.clear()
+
+
+    def test_the_source_tiles_countries_join_the_list(self):
+        """The factory lists a parcel's countries, with a road there or not (B68R050R: 42 of 134)."""
+        pc = (98, 948, 24, 5)      # Finnish roads only
+        try:
+            rd_build.PARCEL_COUNTRIES = {(1,) + pc: [FI, SE], (1, 98, 948, 24, 4): [FI, 578, SE]}
+            recs = encode(ways(FI, SE), 1)
+        finally:
+            rd_build.PARCEL_COUNTRIES = None
+        self.assertEqual(clarion_rd.parse_record(recs[pc][0])['countries'], [FI, SE])
+        self.assertEqual(struct.unpack_from('>22H', recs[pc][2])[20:22], (FI, SE))
+        self.assertEqual(set(item_countries(recs[pc][4])), {FI})
+        graph, _, shapes, _, _ = recs[(98, 948, 24, 4)]
+        self.assertEqual(clarion_rd.parse_record(graph)['countries'], [FI, 578, SE])
+        self.assertEqual(clarion_rd.parse_record(graph)['pairs'][0][0], 29)
+
+    def test_a_third_country_follows_word_21_and_moves_the_unit(self):
+        """B50R058R: 208 616 752 then a zero, unit at dword 12; 208 440 616 752 the same."""
+        nodes, chains = [(100, 100), (300, 300)], [[(1, 0, 1, [])]]
+        one, _ = fa_encode.build_record(1, 98, 948, 24, 4, nodes, chains, country=FI)
+        for codes, extra in (([208, 616, 752], (752, 0)), ([208, 440, 616, 752], (616, 752))):
+            plain, _ = fa_encode.build_record(1, 98, 948, 24, 4, nodes, chains, country=codes)
+            w = struct.unpack_from('>24H', plain)
+            self.assertEqual((w[7], w[20], w[21], w[22:24]), (12, codes[0], codes[1], extra))
+            self.assertEqual(plain[48:], one[44:], 'the unit is the same, four bytes on')
+            self.assertEqual(fa_encode.LAST.index['unit'], 24)
+            self.assertEqual(len(fa_encode.parse_record(plain, 1)[2]), 1)
+
+
+@unittest.skipUnless(shapely, 'needs shapely')
+class TestCutAtBorder(unittest.TestCase):
+    def setUp(self):
+        self.inside, self.cross = osm_roads.predicates(shapely.box(0, 0, 1, 1))
+
+    def runs(self, pts, tags=None, hw='primary', at_border=True):
+        return osm_roads.way_runs(pts, tags or {}, hw, self.inside, self.cross, shapely.box(0, 0, 1, 1), at_border=at_border)
+
+    def test_a_bridge_and_a_ferry_end_at_the_border(self):
+        pts = [(0.5, 0.5), (0.9, 0.5), (1.3, 0.5)]
+        for tags, hw in (({'bridge': 'yes'}, 'motorway'), ({'tunnel': 'yes'}, 'primary'), ({}, 'ferry')):
+            self.assertEqual(self.runs(pts, tags, hw, at_border=False), ([pts], hw == 'ferry' and 'ferry kept whole' or 'tunnel or bridge kept whole'))
+            self.assertEqual(self.runs(pts, tags, hw), ([[(0.5, 0.5), (0.9, 0.5), (1.0, 0.5)]], 'cut at the border'))
+
+    def test_a_way_that_leaves_and_comes_back_is_cut_both_times(self):
+        pts = [(0.5, 0.2), (1.2, 0.2), (1.2, 0.8), (0.5, 0.8)]
+        self.assertEqual(self.runs(pts, at_border=False)[0], [pts])
+        self.assertEqual(self.runs(pts)[0], [[(0.5, 0.2), (1.0, 0.2)], [(1.0, 0.8), (0.5, 0.8)]])
+
+    def test_a_point_on_the_border_is_not_doubled(self):
+        self.assertEqual(self.runs([(0.5, 0.5), (1.0, 0.5), (1.5, 0.5)])[0], [[(0.5, 0.5), (1.0, 0.5)]])
+        self.assertEqual(self.runs([(1.5, 0.5), (1.0, 0.5), (0.5, 0.5)])[0], [[(1.0, 0.5), (0.5, 0.5)]])
+
+    def test_a_way_inside_is_whole(self):
+        pts = [(0.1, 0.1), (0.9, 0.9)]
+        self.assertEqual(self.runs(pts), ([pts], None))
+        self.assertEqual(self.runs([(1.5, 0.5), (1.8, 0.5)]), ([], 'outside'))
+
+    @unittest.skipUnless(osmium, 'needs pyosmium')
+    def test_the_tool_stamps_the_country_and_cuts(self):
+        with tempfile.TemporaryDirectory() as d:
+            pbf, out = os.path.join(d, 'x.osm.pbf'), os.path.join(d, 'roads.json')
+            with osmium.SimpleWriter(pbf) as w:
+                for i, lon in enumerate((24.10, 24.14, 24.18), 1):
+                    w.add_node(osmium.osm.mutable.Node(id=i, location=(lon, 65.85)))
+                w.add_way(osmium.osm.mutable.Way(id=7, nodes=[1, 2, 3], tags={'highway': 'primary', 'bridge': 'yes', 'name': 'Silta'}))
+            args = [pbf, out, '--public', '--box', '24.0,65.0,24.15,66.0']
+            def run(more=()):
+                with contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
+                    warnings.simplefilter('ignore', ResourceWarning)
+                    osm_roads.main(args + list(more))
+                with open(out) as f: return json.load(f)
+            plain = run()
+            self.assertEqual([(len(w['nodes']), 'country' in w) for w in plain], [(3, False)], 'as before: whole, no country')
+            (way,) = run(['--country', str(SE), '--cut-at-border'])
+            self.assertEqual(way['country'], SE)
+            self.assertEqual([round(x, 6) for x, _ in way['nodes']], [24.10, 24.14, 24.15])
+
+
+class TestJoin(unittest.TestCase):
+    def test_two_sets_meet_at_the_border_point(self):
+        fi = [dict(id=7, hw='primary', country=FI, nodes=[[24.15, 65.85], [24.18, 65.85]]),
+              dict(id=8, hw='residential', country=FI, nodes=[[24.18, 65.85], [24.18, 65.86]])]
+        se = [dict(id=7, hw='primary', country=SE, nodes=[[24.10, 65.85], [24.15, 65.85]])]
+        ways, report = roads_join.join([fi, se])
+        self.assertEqual([(w['id'], w['country']) for w in ways], [(7, FI), (8, FI), (7, SE)])
+        self.assertIn('1 ways lie in more than one country, 1 border points where their pieces meet', report)
+        again, report = roads_join.join([fi, se, fi])
+        self.assertEqual(len(again), 3)
+        self.assertIn('2 pieces left out, already in an earlier set', report)
+
+    def test_a_way_without_a_country_is_refused(self):
+        with self.assertRaises(SystemExit):
+            roads_join.join([[dict(id=1, hw='primary', nodes=[[0, 0], [1, 1]])]])
 
 
 if __name__ == '__main__':

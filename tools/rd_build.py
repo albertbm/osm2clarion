@@ -26,6 +26,7 @@ DROP_NAMES = None
 # QY7: (level, y, x, row, col) -> the three area codes the source tile's own names items carry there
 AREA_BASE = None
 AREA_OTHER = {}    # country -> the same for a neighbour's roads in this cell
+PARCEL_COUNTRIES = None   # (level, y, x, row, col) -> the countries the source tile names there, for a joined road set
 
 
 @dataclasses.dataclass
@@ -1488,7 +1489,9 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
         nodes = list(keys)
         links = [(idx[a], idx[b], ln) for a, b, ln, *_ in P['links']]
         ids = link_ids(P['links'], level)
-        here = sorted({c for c in map(link_country, P['links']) if c}) or COUNTRY   # every country with a road in the parcel
+        # every country of the parcel: the source tile's own list and whoever has a road in it
+        here = sorted({c for c in map(link_country, P['links']) if c}
+                      | set((PARCEL_COUNTRIES or {}).get((level,) + pc, ()))) or COUNTRY
         edges = {}
         for key, nd in P['nodes'].items():
             if not nd['edge']: continue
@@ -1667,6 +1670,8 @@ def shape_index_record(level, pc, ix, groups, ids, links, label_of, no_names):
                            links=[dict(id=ids[k], way=links[k][3]) for k in g],
                            points=[dict(word=wd, link=lid, role=role, lon=pt[0], lat=pt[1])
                                    for (wd, lid, role), pt in zip(S['points'], map(geo, keys))]))
+        # a joined road set: the search files of a country take only its own roads
+        if PARCEL_COUNTRIES is not None: shapes[-1]['country'] = link_country(links[g[0]])
     y, x, row, col = pc
     return dict(code=list(ix['code']), unit=ix['unit'], mesh=[y, x], row=row, col=col,
                 box=[lon0, lat0, w, h], shapes=shapes)
@@ -1894,6 +1899,12 @@ def main():
         global AREA_BASE
         AREA_BASE = factory_areas(sec1)
         report.append(f'area codes read from {len(AREA_BASE)} parcels of the source tile')
+    if any(w.get('country') for w in ways):
+        global PARCEL_COUNTRIES
+        PARCEL_COUNTRIES = factory_countries(sec1)
+        report.append(f'country lists read from {len(PARCEL_COUNTRIES)} parcels of the source tile, '
+                      f'{sum(len(v) > 1 for v in PARCEL_COUNTRIES.values())} of them on a border')
+    if FMT.area_items:
         for c in sorted({w.get('country') for w in ways} - {None, COUNTRY}):
             AREA_OTHER[c] = factory_areas(sec1, c)
             report.append(f'area codes of country {c} read from {len(AREA_OTHER[c])} parcels')
@@ -2142,6 +2153,25 @@ def factory_labels(sec1):
                     col = (r['k'] - 1) // 2
                     out[(L['level'], D['y'], x, row, col)] = other_labels(lab, dropped_at(L['level'], D['y'], x, row, col))
     return out, odd
+
+
+def factory_countries(sec1):
+    """{(level, y, x, row, col): [ISO codes]}: the countries each background record of the
+    source tile names, words 20 and 21 and any that follow them (sections_start)."""
+    out = {}
+    for L in sec1['levels']:
+        for D in L['dirs']:
+            x = (D['x'] + FMT.x_base) & 0xffff
+            for row, s in D['slots'].items():
+                for r in s['recs']:
+                    if r['k'] % 2 == 0: continue
+                    p = FMT.inflate(r['raw'])
+                    if len(p) < 44: continue
+                    w = struct.unpack_from('>22H', p)
+                    first = sections_start(p)
+                    codes = [c for c in w[20:22] + struct.unpack_from('>%dH' % (2 * ((first or 11) - 11)), p, 44) if c]
+                    if codes: out[(L['level'], D['y'], x, row, (r['k'] - 1) // 2)] = codes
+    return out
 
 
 def factory_areas(sec1, country=None):

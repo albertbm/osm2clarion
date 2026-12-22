@@ -520,8 +520,10 @@ def build_record(level, y0, x0, row, col, nodes, chains, layer=None, name_off=0x
     layout; the layout does not depend on G's value, so build twice: once with placeholder
     values to read the node word offsets off LAST.index, then with the real ones."""
     codes = country_codes(country)
-    # a third country goes after w21 and moves the unit a dword (B50R058R: 208 616 752, unit at 12)
-    assert len(codes) <= 2, 'a road-shape record of %d countries is not written yet' % len(codes)
+    # a third and fourth country go after w21 and move the unit a dword (B50R058R: 208 616 752
+    # and 208 440 616 752, unit at 12)
+    more = codes[2:] + [0] * (len(codes) % 2 if len(codes) > 2 else 0)
+    head = 11 + len(more) // 2
     if hws is None: hws = [None] * len(chains)
     lc = [layer_class(hw, level, layer) for hw in hws]
     if styles is None: styles = [None] * len(chains)
@@ -555,13 +557,13 @@ def build_record(level, y0, x0, row, col, nodes, chains, layer=None, name_off=0x
     if len(tail) % 2: tail.append(0)
     if not FMT.tail_runs: tail = []   # nothing here is restricted, and QY7 then has no tail
     if level == 1:
-        w = [code[0], code[1], 0x00fa, 0x347a, 0x2aef, 0, 0, 11, len(unit) // 2, 0xffff, 0, 0xffff, 0, 0xffff, 0, 0xffff, 0,
-             11 + len(unit) // 2 if tail else 0xffff, len(tail) // 2, FMT.shape_w19, codes[0], codes[1] if len(codes) > 1 else 0]
-        plain = struct.pack('>22H', *w) + struct.pack('>%dH' % len(unit), *unit) + struct.pack('>%dH' % len(tail), *tail)
+        w = [code[0], code[1], 0x00fa, 0x347a, 0x2aef, 0, 0, head, len(unit) // 2, 0xffff, 0, 0xffff, 0, 0xffff, 0, 0xffff, 0,
+             head + len(unit) // 2 if tail else 0xffff, len(tail) // 2, FMT.shape_w19, codes[0], codes[1] if len(codes) > 1 else 0]
+        plain = struct.pack('>%dH' % (22 + len(more)), *w, *more) + struct.pack('>%dH' % len(unit), *unit) + struct.pack('>%dH' % len(tail), *tail)
     else:
-        w = [code[0], code[1], 0x00fa, 0xffff, 0xffff, 0, 0, 11, len(unit) // 2, 0xffff, 0, 0xffff, 0, 0xffff, 0, 0xffff, 0,
+        w = [code[0], code[1], 0x00fa, 0xffff, 0xffff, 0, 0, head, len(unit) // 2, 0xffff, 0, 0xffff, 0, 0xffff, 0, 0xffff, 0,
              0xffff, 0, 0, codes[0], codes[1] if len(codes) > 1 else 0]
-        plain = struct.pack('>22H', *w) + struct.pack('>%dH' % len(unit), *unit)
+        plain = struct.pack('>%dH' % (22 + len(more)), *w, *more) + struct.pack('>%dH' % len(unit), *unit)
     comp = FMT.deflate(plain)
     LAST.items = [item_words(shapes[i], level, (name_offs[i] if name_offs else name_off),
                              countries[i] if countries else codes[0], areas[i] if areas else area)
