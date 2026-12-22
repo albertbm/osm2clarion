@@ -12,10 +12,14 @@ record carries a guidance word (34,457 of 34,457 parcels on six tiles), so a par
 signposts gets none. record() still gives the 56-byte country-only form road_strip.py keeps.
 
     sec4_write.py in.DAT out.DAT --country 352 [--meshes y,x,y,x ...] [--signposts side.json]
+                  [--parcel-countries]
 
 The format comes from the tile's own header. A tile that already has a section 4, as
 road_strip.py leaves one, keeps its records: a parcel with signposts gets its record and the
 directories it needs are added. Without signposts the tile is written back unchanged.
+
+With --parcel-countries a record names the first country its parcel's road record lists, as
+the factory's does on a border; --country is then for a parcel with no road record.
 
 side.json is what `rd_build.py --signposts side.json` writes: per parcel the sub-records,
 whose node keys and link refs are word offsets into that parcel's 0x00fa record, and whose
@@ -370,27 +374,45 @@ def road_parcels(t: clarion_tile.Tile):
     return {m: {s: sorted(set(c)) for s, c in rows.items() if c} for m, rows in out.items()}
 
 
+def parcel_countries(t: clarion_tile.Tile, fmt):
+    """{(mesh y, mesh x): {(slot, column): code}}: the first country each level-1 road record
+    lists. The factory's record names that one in a parcel on a border (46 of 46 on B60R050R,
+    B50R050R and B50R060R of the 2014 QY7 card; a road record lists them rising)."""
+    out = {}
+    sec2 = [s for s in t['sections'] if s['id'] == 2][0]
+    for L in sec2['levels']:
+        if L['level'] != 1: continue
+        for D in L['dirs']:
+            per = out.setdefault((D['y'], D['x']), {})
+            for slot, s in D['slots'].items():
+                for r in s['recs']:
+                    per[(slot, r['k'])] = struct.unpack_from('>H', fmt.inflate(r['raw']), 52)[0]
+    return out
+
+
 def make_dir(y, x, country, signs: Mapping[tuple[int, int], Sequence[SubRecord] | None],
-             fmt=clarion_format.DEFAULT) -> clarion_tile.Dir:
+             fmt=clarion_format.DEFAULT, lands=None) -> clarion_tile.Dir:
     """One level-1 section-4 directory for mesh (y, x), x as a directory stores it;
     signs = {(row, col): subs}."""
     D = clarion_tile.Dir(off=0, kind=DIR_KIND, ab=(SLOTS, PAIRS), y=y, x=x, typ=DIR_TYPE,
              box=(y + 1, y, x, (x + 1) & 0xffff), body=256, slots={}, nslots=SLOTS,
              empty_bodies={i: ABSENT * PAIRS for i in range(SLOTS)})
-    add_records(D, country, signs, fmt)
+    add_records(D, country, signs, fmt, lands)
     return D
 
 
 def add_records(D: clarion_tile.Dir, country, signs: Mapping[tuple[int, int], Sequence[SubRecord] | None],
-                fmt=clarion_format.DEFAULT):
+                fmt=clarion_format.DEFAULT, lands=None):
     """Write a record for each parcel in signs = {(slot, col): subs}, replacing one already
-    there, and return how many were written."""
+    there, and return how many were written. lands: parcel_countries() of the tile, for one
+    with the roads of several countries."""
+    own = (lands or {}).get((D['y'], D['x']), {})
     y, x, n = D['y'], (D['x'] + fmt.x_base) & 0xffff, 0
     for slot in sorted({s for s, _ in signs}):
         s = D['slots'].get(slot) or clarion_tile.Slot(tag=0, body=ABSENT * PAIRS, recs=[])
         body, recs = bytearray(s['body']), {r['k']: r for r in s['recs']}
         for col in sorted(c for r, c in signs if r == slot):
-            plain, comp = record(y * 32 + slot, x * 32 + col, country, signs[(slot, col)], fmt)
+            plain, comp = record(y * 32 + slot, x * 32 + col, own.get((slot, col), country), signs[(slot, col)], fmt)
             struct.pack_into('>II', body, 8 * col, len(comp) // 2, len(plain) // 2)
             recs[col] = clarion_tile.Rec(k=col, raw=comp, words=len(plain) // 2); n += 1
         D['slots'][slot] = clarion_tile.Slot(tag=0, body=bytes(body), recs=[recs[k] for k in sorted(recs)])
@@ -491,6 +513,8 @@ def main(argv):
         v = [int(x) for x in argv[i + 1].split(',')]
         only = {(v[j], v[j + 1]) for j in range(0, len(v), 2)}
         del argv[i:i + 2]
+    by_parcel = '--parcel-countries' in argv
+    if by_parcel: argv.remove('--parcel-countries')
     signs_path = None
     if '--signposts' in argv:
         i = argv.index('--signposts'); signs_path = argv[i + 1]; del argv[i:i + 2]
@@ -515,6 +539,7 @@ def main(argv):
         print('%s -> %s  no signposts, written unchanged' % (src.split('/')[-1], dest.split('/')[-1]))
         return
     rows = road_parcels(t)
+    lands = parcel_countries(t, fmt) if by_parcel else None
     for m, per in signs.items():
         for (slot, col) in per:
             assert m in rows and col in rows[m].get(slot, ()), 'signposts for a parcel without roads: %s %s' % (m, (slot, col))
@@ -529,13 +554,13 @@ def main(argv):
         nrec = 0
         for y, x in sorted(signs):
             if (y, x) in old:
-                nrec += add_records(old[(y, x)], country, signs[(y, x)], fmt)
+                nrec += add_records(old[(y, x)], country, signs[(y, x)], fmt, lands)
             else:
-                dirs.append(make_dir(y, x, country, signs[(y, x)], fmt))
+                dirs.append(make_dir(y, x, country, signs[(y, x)], fmt, lands))
                 nrec += sum(len(s['recs']) for s in dirs[-1]['slots'].values())
         t['header'] = update_header(t['header'], len(dirs), box)
     else:
-        dirs = [make_dir(y, x, country, signs[(y, x)], fmt) for y, x in sorted(signs)]
+        dirs = [make_dir(y, x, country, signs[(y, x)], fmt, lands) for y, x in sorted(signs)]
         nrec = sum(len(s['recs']) for D in dirs for s in D['slots'].values())
         sec = clarion_tile.Section(id=4, count=0, taddr=0,
                                    levels=[clarion_tile.Level(level=1, typ=DIR_TYPE, dirs=dirs)], table_words=0)

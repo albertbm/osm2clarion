@@ -2310,7 +2310,7 @@ def blank_background(level, y, x, row, col, bydir):
                     pl = FMT.inflate(r['raw'])
                     if len(pl) < 44: continue
                     w = list(struct.unpack_from('>22H', pl))
-                    if w[20] == COUNTRY and w[21] == 0:
+                    if (w[20] == COUNTRY or PARCEL_COUNTRIES is not None) and w[21] == 0:      # joined roads: any one country's
                         for i in (7, 9, 11, 13, 15, 17): w[i], w[i + 1] = 0xffff, 0
                         STATE.blank_header[level] = w
     w = STATE.blank_header[level]
@@ -2330,6 +2330,8 @@ def place_shapes(recs, bydir, level=1):
         if not any(r['k'] == 2 * col + 1 for r in s['recs']):
             blank = blank_background(level, y, x, row, col, bydir)
             if blank is None: STATE.lost += 1; continue
+            if PARCEL_COUNTRIES is not None:     # the countries its road record lists, not the copied header's
+                blank = blank[:40] + fplain[40:44]
             raw = FMT.deflate(blank)
             s['recs'] = sorted(s['recs'] + [dict(k=2 * col + 1, raw=raw, words=len(blank) // 2)], key=lambda r: r['k'])
             body2 = bytearray(s['body']); struct.pack_into('>II', body2, 8 * (2 * col + 1), len(raw) // 2, len(blank) // 2); s['body'] = bytes(body2)
