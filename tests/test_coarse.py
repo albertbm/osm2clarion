@@ -631,6 +631,17 @@ class TestLevel5OnePiece(unittest.TestCase):
         self.assertEqual(fa_encode.coarse_levels('motorway', 'S8', None, 4), (4,))
         fa_encode.ON5 = frozenset()
 
+    def test_a_short_trunk_of_another_number_between_two_level_5_roads_goes_up(self):
+        # route 25 ends at a roundabout 0.4 km short of E6; OSM numbers the piece between E 6.05 alone
+        ways = [self.way(1, 'E6', [(0, 60), (0, 60.5), (0, 61)], 'motorway'), self.way(2, '25', [(0.01, 60.5), (1, 60.5)], 'trunk'),
+                self.way(3, 'E 6.05', [(0, 60.5), (0.01, 60.5)], 'trunk'),
+                self.way(4, '120', [(0, 60), (0.005, 60.2), (0, 60.4)], 'primary'),
+                self.way(5, '9', [(1, 60.5), (3, 60.5)], 'primary')]
+        fa_encode.pick_level5(ways, share=0.5)
+        self.assertEqual(fa_encode.coarse_levels('trunk', 'E 6.05', None, 3), (5, 4))
+        self.assertEqual(fa_encode.coarse_levels('primary', '120', None, 4), (4,))
+        fa_encode.ON5 = frozenset()
+
     def test_two_large_parts_both_stay(self):
         ways = [self.way(1, '1', [(0, 60), (2, 60)]), self.way(2, '1', [(5, 60), (6, 60)])]
         fa_encode.pick_level5(ways, share=1.0)
