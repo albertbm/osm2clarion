@@ -688,6 +688,25 @@ class TestLevel5Order(unittest.TestCase):
         fa_encode.pick_level5(ways, share=0.3)
         self.assertEqual(fa_encode.LEVEL5_ROUTES, {'3'})
 
+    def test_an_e_road_by_int_ref_goes_first(self):
+        # Finland: E4 from Keminmaa to Tornio is ref=29, int_ref=E 4; road 2 has the lower number
+        ways = [self.way(1, 'E 4', [(0, 60), (1, 60)], 'trunk'), self.way(2, '29', [(1, 60), (2, 60)], 'trunk'),
+                self.way(3, '2', [(2, 60), (4, 60)], 'trunk'), self.way(4, '29', [(2, 60), (2, 62)], 'trunk')]
+        ways[1]['int_ref'] = 'E 4;E 8'
+        fa_encode.pick_level5(ways, share=0.2)
+        self.assertEqual(fa_encode.way_routes(ways[1]), ['29', 'E4', 'E8'])
+        self.assertEqual(fa_encode.LEVEL5_ROUTES, {'E4'})
+        self.assertEqual(fa_encode.coarse_levels('trunk', '29', None, 2), (5, 4), 'to the border with the E-road')
+        self.assertEqual(fa_encode.coarse_levels('trunk', '29', None, 4), (4,), 'road 29 where it is no E-road')
+        self.assertEqual(fa_encode.coarse_levels('trunk', '2', None, 3), (4,))
+        self.assertEqual(dict(fa_encode.way_levels(ways))[2], [5, 4])
+        fa_encode.ON5 = frozenset()
+
+    def test_int_ref_adds_only_e_numbers_once(self):
+        self.assertEqual(fa_encode.way_routes(dict(ref='E 6', int_ref='E 6; AH1')), ['E6'])
+        self.assertEqual(fa_encode.way_routes(dict(ref=None, int_ref='E 18')), ['E18'])
+        self.assertEqual(fa_encode.way_routes(dict(ref='4;13')), ['4', '13'])
+
     def test_ferries_take_none_of_the_share(self):
         ways = [self.way(1, '1', [(0, 60), (1, 60)], 'trunk'), self.way(2, '2', [(1, 60), (2, 60)], 'trunk'),
                 self.way(3, '3', [(2, 60), (3, 60)], 'trunk'), self.way(4, '4', [(3, 60), (4, 60)], 'trunk'),

@@ -186,6 +186,8 @@ LEVEL5_SHARE = 0.44
 # Level 5 falls with the class: motorway and trunk km are on it at 79% (QY7) and 84% (QY8) of
 # their level-4 km, the next class at 18 and 25%, the one after at 9 and 15%.
 LEVEL5_TOP = 3         # routes of this class or better go first
+# E-roads are on it almost whole: in Finland on the 2014 QY7 card 5,038 of the 5,264 level-4 km
+# labelled with an E number (96%), against 1,559 of 6,824 km (23%) of the other numbered roads.
 LEVEL5_ROUTES = None   # pick_level5 sets it; None puts every level-4 road on level 5
 PIECES = None          # pick_level5 sets it: {way id: levels} of the unnumbered pieces kept
 OFF5 = frozenset()     # pick_level5 sets it: ways of a level-5 route left on level 4
@@ -203,7 +205,7 @@ OFF4 = frozenset()     # pick_level5 sets it: numbered ways left off the coarse 
 # 5 and 11 of 12 there.
 LINK5_KM = 3.0
 LINK5_TOP = 3
-ON5 = frozenset()      # pick_level5 sets it: ways of no level-5 route that join two level-5 roads
+ON5 = frozenset()      # pick_level5 sets it: ways off the level-5 routes by their ref that are on level 5 (a link between two, an E-road by int_ref)
 # {way id: levels} of a road set made of countries picked one by one (way_levels); when set,
 # it is the pick, and LEVEL5_ROUTES, PIECES and the rest are not read
 WAY_LEVELS: dict | None = None
@@ -256,6 +258,12 @@ def level5_state(state=None):
 def routes(ref):
     """The route numbers of one ref tag ('4;13' is on two routes)."""
     return [re.sub(r'^E\s+', 'E', t.strip()) for t in ref.split(';') if t.strip()]
+
+def way_routes(w):
+    """The routes a way is on: those of its ref, then the E-roads of its int_ref. Finland tags
+    the national number alone as ref (E4 from Keminmaa to Tornio is ref=29, int_ref=E 4)."""
+    out = routes(w.get('ref') or '')
+    return out + [r for r in routes(w.get('int_ref') or '') if re.fullmatch(r'E\d+', r) and r not in out]
 
 def route_rank(route):
     """E-roads first, then numbers by tier, fewest digits first."""
@@ -363,7 +371,7 @@ def pick_level5(ways, share=LEVEL5_SHARE):
     km5 = 0.0
     per = collections.defaultdict(list)
     for w in numbered:
-        for r in routes(w['ref']): per[r].append(w)
+        for r in way_routes(w): per[r].append(w)
     tier = {r: max(route_class(per[r]), LEVEL5_TOP) for r in per}
     taken = set()
     for r in sorted(per, key=lambda r: (tier[r], route_rank(r))):
@@ -388,7 +396,9 @@ def pick_level5(ways, share=LEVEL5_SHARE):
     rest = [w for w in numbered if id(w) not in taken and CLASSES.get(w['hw'], DEFAULT)[1] <= LINK5_TOP]
     links = [w for part in parts(rest) for w in bridging(part, roads5 + pieces5)
              if sum(way_km(v['nodes']) for v in part) < LINK5_KM]
-    ON5 = frozenset(w['id'] for w in links)
+    # a way on a level-5 route by its int_ref alone: coarse_levels is given its ref, so its id says it
+    by_e = [w for w in roads5 if w.get('ref') and not LEVEL5_ROUTES & set(routes(w['ref']))]
+    ON5 = frozenset(w['id'] for w in links + by_e)
     roads5 += links
     pieces5 = bridging([w for w in pieces4 if w['id'] not in OFF5], roads5)
     km5 = sum(way_km(w['nodes']) for w in roads5 + pieces5)
