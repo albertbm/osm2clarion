@@ -8,7 +8,10 @@
 
 Each ROADS.json is osm_roads.py's output for one country, made with --country and
 --cut-at-border, so every way names its country and ends at its border. The lists are joined
-in the order given. A piece another list already has, same way and same points, is left out.
+in the order given. A piece another list already has, same way and same points, is left out,
+and so is a ferry piece between the same two points as another ferry way: Judaberg (NO) has
+two crossings drawn four times each, 17 link ends at the quay where a node holds 15, and no
+stock QY7 node has more than 4 ferry link ends (B58R060R).
 The report counts the border points: where a way of one country ends on the end of the same
 way in another, which is where rd_build.py makes the node the two sides share.
 --turns joins osm_turns.py restriction lists the same way.
@@ -153,6 +156,7 @@ def join(sets, cells=None, plan=None, decided=None):
     plan: {'water': [...], 'gone': [piece_key]} of a whole join, used in place of deciding;
     decided, a dict, gets that of this join."""
     out, seen, dropped = [], set(), 0
+    lines, twins = {}, 0     # a ferry between the same two points under another id is one crossing, not two
     if plan is None:
         water, wet, off = ferry_water(sets, cells)
     else:
@@ -165,6 +169,9 @@ def join(sets, cells=None, plan=None, decided=None):
                 raise SystemExit('way %s names no country: make each road set with osm_roads.py --country' % w.get('id'))
             key = (w['id'], tuple(map(tuple, w['nodes'])))
             if key in seen: dropped += 1; continue
+            if w['hw'] == 'ferry':
+                ends = frozenset((key[1][0], key[1][-1]))
+                if lines.setdefault(ends, w['id']) != w['id']: twins += 1; continue
             seen.add(key); out.append(w)
     gone_keys = []
     if off:
@@ -191,6 +198,7 @@ def join(sets, cells=None, plan=None, decided=None):
     report.append('%d ways lie in more than one country, %d border points where their pieces meet' % (crossing, meet))
     report += wet
     if dropped: report.append('%d pieces left out, already in an earlier set' % dropped)
+    if twins: report.append('%d ferry pieces left out, between the same two points as another ferry way' % twins)
     return out, report
 
 
