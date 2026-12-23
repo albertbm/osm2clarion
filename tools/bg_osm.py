@@ -52,8 +52,14 @@ A parcel wholly inside the boundary gets OSM's shapes of a class in place of the
 the boundary, cut at it, and gets OSM's inside. A record that does not rebuild byte for byte
 is left as it is.
 
-    bg_osm.py extract PBF OUT.pickle --relation ID[,ID] [--admin 4,6,8] [--border]
+    bg_osm.py extract PBF OUT.pickle --relation ID[,ID] [--admin 4,6,8] [--border] [--clip]
+    bg_osm.py merge OUT.pickle IN.pickle [IN.pickle ...] [--box LON0,LAT0,LON1,LAT1]
     bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,borders,names] [--levels 5] [--border] [--level6] [--jobs N (default: the cores; 1 draws in this process)] FILE_IN FILE_OUT ...
+
+--clip cuts every shape at the relation's own boundary, so the extracts of two countries
+that share a border hold each piece once (an extract reaches past its country). merge joins
+such extracts: the boundary is the union of theirs and the shapes are all of them; with --box,
+only the shapes that reach into the box, and the boundary within a degree of it.
 
 FILE is a map tile or LEV3456R.DAT. Meadows and grass are left out: the card draws none and
 in farmland they would paint whole parcels green. Needs osmium and shapely.
@@ -395,6 +401,8 @@ def extract(argv):
         i = argv.index('--admin'); levels = tuple(argv[i + 1].split(',')); del argv[i:i + 2]
     shared = '--border' in argv
     if shared: argv.remove('--border')
+    clip = '--clip' in argv
+    if clip: argv.remove('--clip')
     if '--relation' in argv:
         i = argv.index('--relation'); rel = {int(v) for v in argv[i + 1].split(',')}; del argv[i:i + 2]
     src, dest = argv
@@ -470,6 +478,10 @@ def extract(argv):
             | {key for key, _values, _kind in (*AREA_RULES, *ALSO, *POI_RULES)})
     H().apply_file(src, locations=True, idx='flex_mem', filters=[osmium.filter.KeyFilter(*sorted(keys))])
     edge = boundary(rel, inside, src)
+    if clip:
+        n = len(items)
+        items[:] = clip_items(items, edge)
+        print('clipped at the boundary: %d of %d shapes kept' % (len(items), n))
     near = edge.simplify(0.01).buffer(0.06)          # the outline in full detail takes very long to buffer
     for kind, ls in border_lines({k: [p for p in v if p.intersects(near)] for k, v in admin.items()}, edge, levels, shared).items():
         for l in ls:
@@ -477,6 +489,68 @@ def extract(argv):
     with open(dest, 'wb') as f:
         pickle.dump(dict(inside=edge.wkb, items=items), f)
     print('background areas', len(items), dict(sorted(count.items())), 'inside %.2f deg2' % edge.area)
+
+
+def clip_items(items, edge):
+    """The items cut at edge: a shape inside stays whole, one outside goes, one across the
+    boundary keeps its part inside (cut piece by piece, since the outline in full is slow)."""
+    from shapely import wkb
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+    from shapely.prepared import prep
+    from shapely.strtree import STRtree
+    inner = prep(edge)
+    a, b, c, e = edge.bounds
+    pieces = [g for x in range(int(a // 0.5), int(c // 0.5) + 1) for y in range(int(b // 0.5), int(e // 0.5) + 1)
+              if not (g := edge.intersection(box(x * 0.5, y * 0.5, x * 0.5 + 0.5, y * 0.5 + 0.5))).is_empty]
+    tree = STRtree(pieces)
+    out = []
+    for it in items:
+        g = wkb.loads(it[1])
+        if inner.contains(g):
+            out.append(it)
+            continue
+        if g.geom_type == 'Point' or not inner.intersects(g):
+            continue
+        g = valid(g)
+        cut = unary_union([g.intersection(pieces[i]) for i in tree.query(g)])
+        if g.geom_type in ('Polygon', 'MultiPolygon'):
+            cut = unary_union([p for p in getattr(cut, 'geoms', [cut]) if p.geom_type in ('Polygon', 'MultiPolygon')])
+        elif g.geom_type in ('LineString', 'MultiLineString'):
+            cut = unary_union([p for p in getattr(cut, 'geoms', [cut]) if p.geom_type in ('LineString', 'MultiLineString')])
+        if not cut.is_empty:
+            out.append((it[0], cut.wkb, *it[2:]))
+    return out
+
+
+def merge(argv):
+    """bg_osm.py merge: clipped extracts of several countries as one."""
+    from shapely import wkb
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+    area = None
+    if '--box' in argv:
+        i = argv.index('--box'); lon0, lat0, lon1, lat1 = map(float, argv[i + 1].split(',')); del argv[i:i + 2]
+        area = box(lon0, lat0, lon1, lat1)
+    if len(argv) < 2:
+        sys.exit(__doc__)
+    dest, srcs = argv[0], argv[1:]
+    edges, items = [], []
+    for src in srcs:
+        with open(src, 'rb') as f:
+            d = pickle.load(f)
+        edges.append(wkb.loads(d['inside']))
+        if area is None:
+            items += d['items']
+            continue
+        items += [it for it in d['items'] if wkb.loads(it[1]).intersects(area)]
+    edge = unary_union(edges)
+    if area is not None:
+        edge = edge.intersection(area.buffer(1.0, join_style='mitre'))
+    with open(dest + '.tmp', 'wb') as f:
+        pickle.dump(dict(inside=edge.wkb, items=items), f)
+    os.replace(dest + '.tmp', dest)
+    print('background areas', len(items), 'from', len(srcs), 'extracts, inside %.2f deg2' % edge.area)
 
 
 def boundary(rel, found, src='the extract'):
@@ -1454,6 +1528,8 @@ def apply_l6(areas, d, fmt, st):
 def main(argv):
     if argv[:1] == ['extract']:
         return extract(argv[1:])
+    if argv[:1] == ['merge']:
+        return merge(argv[1:])
     if argv[:1] != ['apply']:
         sys.exit(__doc__)
     import clarion_profile
