@@ -234,7 +234,9 @@ with a road there; the shape index then names each shape's country. A ferry's st
 through waters of no built country (`osm_roads.py --ferry-water`) stays when both its ends
 meet a built country's road, under the country of the nearer end. It goes when it runs through
 a cell the card is not built in (`roads_join.py --cells`), with what that leaves of the ferry
-at sea. A section 4 record names
+at sea. A ferry that calls at a quay and leaves within a map unit of its way in is cut at the
+quay (`ferry_calls.py`): whole, its two legs share a node off the quay and the level-1 shapes
+no longer follow its level-2 links. A section 4 record names
 one country, in a border parcel the first of the road record's list (46 of 46 on B60R050R,
 B50R050R and B50R060R; `sec4_write.py --parcel-countries`). Unit 0 is the graph: `u32 nodes, u32 link ends`, then
 eleven `(u16 nodes, u16 link ends)` pairs at u4..u25, then the nodes from u26. A node counts

@@ -1012,11 +1012,18 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             for q in countries:
                 q.need('roads')
             def fn(part):
-                run(tool('roads_join.py'), '--cells', ','.join(cells), '--ferries', os.path.join(part, 'ferries.json'),
-                    os.path.join(part, 'roads.json'), *[q.path('roads.json') for q in countries])
+                plan, joined = os.path.join(part, 'ferries.json'), os.path.join(part, 'roads.json')
+                sets = [q.path('roads.json') for q in countries]
+                run(tool('roads_join.py'), '--cells', ','.join(cells), '--ferries', plan, joined, *sets)
+                size = os.path.getsize(plan)
+                run(tool('ferry_calls.py'), plan, joined)
+                if os.path.getsize(plan) != size:
+                    # the plan changed: the card's roads are joined by it, as each cell's are
+                    run(tool('roads_join.py'), '--plan', plan, joined, *sets)
                 run(tool('roads_join.py'), '--turns', os.path.join(part, 'turns.json'), *[q.path('turns.json') for q in countries])
             store.step(work, 'join', store.key(['join', cells, [q.keys['roads'] for q in countries],
-                                                 store_build.code('roads_join.py')]), ['roads.json', 'turns.json', 'ferries.json'], fn)
+                                                 store_build.code('roads_join.py', 'ferry_calls.py')]),
+                       ['roads.json', 'turns.json', 'ferries.json'], fn)
 
         def strip_lev():
             same_base()
