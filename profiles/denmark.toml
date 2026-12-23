@@ -1,7 +1,7 @@
-# Denmark, built on a QY7 (X08-02-00) European card, everything from OSM.
+# Denmark, built on a QY7 (X08-02-00) European card.
 #
-# Denmark lies inside the shipped database box, so no shift. Roads, background, names and
-# street search all come from the OSM extract; no register file is read.
+# Denmark lies inside the shipped database box, so no shift. Roads, background and names come
+# from the OSM extract, street search from DAR, the Danish address register.
 
 name = "denmark"
 description = "Denmark on the 2014 QY7 European database"
@@ -50,15 +50,19 @@ lift_routes = []
 speed_unit = "km/h"
 
 [addr]
-# addr:* tags of the extract. A kommune is OSM admin_level 7; an address goes to the kommune
-# whose boundary holds it, and to the settlement the card's street file points to. DAR, the
-# open Danish address register (Danmarks Adresseregister), is not read yet.
-source = "osm"
+# DAR (Danmarks Adresseregister), CC BY 4.0, credit "Klimadatastyrelsen", turned into [data]
+# addresses by tools/addr/register_csv.py dar. Datafordeler's own file download needs a login,
+# so the file read today is OpenAddresses' copy of it (dk_addresses.csv, March 2026). Its rows
+# carry no kommune: an address goes to the kommune whose OSM admin_level 7 boundary holds it,
+# and to the settlement the card's street file points to.
+source = "register"
+register = "dar"
 admin_level = 7
 town_first = true
-place_streets = true
-joined = 0.65            # as Sweden: OSM does not know every house
 box = [54.5, 57.9, 7.9, 15.3]   # lat_min, lat_max, lon_min, lon_max
+
+[data]
+addresses = "build/dar-denmark.csv"
 
 [targets]
 default = "v2014"

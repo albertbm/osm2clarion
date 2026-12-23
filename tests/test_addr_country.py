@@ -497,6 +497,15 @@ class Bare(unittest.TestCase):
         self.assertEqual(bare, [])
 
 
+class FillMunicipalities(unittest.TestCase):
+    def test_blank_keys_take_the_boundary(self):
+        import shapely
+        m = addr_sources.MunicipalityLookup([('0461', shapely.box(10, 55, 11, 56))])
+        rows = [dict(svf='', lat=55.36, lon=10.43), dict(svf='0101', lat=55.36, lon=10.43), dict(svf='', lat=57.0, lon=9.0)]
+        build_addr_country.fill_municipalities(rows, m)
+        self.assertEqual([r['svf'] for r in rows], ['0461', '0101', ''])
+
+
 class ParcelLine(unittest.TestCase):
     """A link the tile cuts at a parcel line is one record, with a hop group at the line."""
     BOX_W, BOX_E = [25.71875, 2987 / 48, 0.03125, 1 / 48], [25.75, 2987 / 48, 0.03125, 1 / 48]
