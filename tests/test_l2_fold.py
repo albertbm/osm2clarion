@@ -191,5 +191,32 @@ class TestLevel1Stays(unittest.TestCase):
         self.assertEqual(rd_build.turning_points({0: P}), {(1.0, 0.0), (2.0, 0.0)})
 
 
+class TestSplitKeys(unittest.TestCase):
+    """Two ways that pass within a unit of each other share no node."""
+
+    def run_of(self, *pts):
+        return ([(key, p) for key, p in pts], {})
+
+    def test_a_plain_point_on_another_ways_key_moves(self):
+        # two carriageways two level-1 units apart: at level 2 a point of each rounds to (10, 10)
+        a = self.run_of(((5, 10), (1.0, 1.0)), ((10, 10), (1.1, 1.0)), ((15, 10), (1.2, 1.0)))
+        b = self.run_of(((5, 11), (1.0, 1.01)), ((10, 10), (1.1, 1.001)), ((10, 10), (1.101, 1.001)), ((15, 11), (1.2, 1.01)))
+        moved = rd_build.split_keys([a, b])
+        self.assertEqual(set(moved), {((10, 10), (1.1, 1.001)), ((10, 10), (1.101, 1.001))})
+        self.assertEqual(len(set(moved.values())), 1, 'the points of one way stay one point')
+        self.assertNotIn(next(iter(moved.values())), {(5, 10), (10, 10), (15, 10), (5, 11), (15, 11)})
+
+    def test_the_way_with_a_junction_there_keeps_the_key(self):
+        j = (1.1, 1.001)
+        a = self.run_of(((5, 10), (1.0, 1.0)), ((10, 10), (1.1, 1.0)), ((15, 10), (1.2, 1.0)))
+        b = self.run_of(((5, 11), (1.0, 1.01)), ((10, 10), j))
+        c = self.run_of(((10, 10), j), ((15, 11), (1.2, 1.01)))
+        self.assertEqual(set(rd_build.split_keys([a, b, c])), {((10, 10), (1.1, 1.0))})
+
+    def test_points_of_one_way_on_one_key_stay(self):
+        a = self.run_of(((5, 10), (1.0, 1.0)), ((10, 10), (1.1, 1.0)), ((10, 10), (1.101, 1.0)), ((15, 10), (1.2, 1.0)))
+        self.assertEqual(rd_build.split_keys([a]), {})
+
+
 if __name__ == '__main__':
     unittest.main()

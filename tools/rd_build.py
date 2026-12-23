@@ -209,10 +209,11 @@ def off_parcel_lines(ways):
     return moved
 
 def split_keys(runs, force: collections.abc.Set = frozenset()):
-    """{(key, point): free key next to it} for the junctions of one parcel that round to a
-    key another junction has. Two or three metres apart they are one level-2 unit, and merged
+    """{(key, point): free key next to it} for the points of one parcel that round to a key
+    another point has. Junctions two or three metres apart are one level-2 unit, and merged
     into one node the links from the second have no level-1 shape at the node's level-1
-    twin. Factory B50R068R keeps them apart: 154 of 41,875 level-2 nodes share a place."""
+    twin. Factory B50R068R keeps them apart: 154 of 41,875 level-2 nodes share a place.
+    The same goes for two ways that only pass within a unit of each other."""
     seen = collections.Counter(tuple(p) for q, _ in runs for _, p in q)
     ends = {tuple(q[i][1]) for q, _ in runs for i in (0, -1)}
     at = collections.defaultdict(set); used = set()
@@ -220,13 +221,34 @@ def split_keys(runs, force: collections.abc.Set = frozenset()):
         for key, p in q:
             used.add(key); p = tuple(p)
             if (p in ends or seen[p] > 1 or p in force) and 0 < key[0] < 2047 and 0 < key[1] < 2047: at[key].add(p)
+    def free_key(key):
+        return next((k for d in range(1, 2046) for dx in range(-d, d + 1) for dy in range(-d, d + 1)
+                     for k in [(key[0] + dx, key[1] + dy)]
+                     if max(abs(dx), abs(dy)) == d and 0 < k[0] < 2047 and 0 < k[1] < 2047 and k not in used), None)
     out = {}
     for key in sorted(k for k, pts in at.items() if len(pts) > 1):
         for p in sorted(at[key])[1:]:
-            nk = next((k for d in range(1, 2046) for dx in range(-d, d + 1) for dy in range(-d, d + 1)
-                       for k in [(key[0] + dx, key[1] + dy)]
-                       if max(abs(dx), abs(dy)) == d and 0 < k[0] < 2047 and 0 < k[1] < 2047 and k not in used), None)
+            nk = free_key(key)
             if nk: used.add(nk); out[key, p] = nk
+    # A plain point of one way on the key of another way's point makes a node of both too
+    # (touch counts keys), and level 1 gets its node at one of the two places only. The way
+    # with a junction there keeps the key, else the first; each other way's points move.
+    held = collections.defaultdict(lambda: collections.defaultdict(set))
+    for n, (q, _) in enumerate(runs):
+        for key, p in q:
+            p = tuple(p)
+            if (key, p) not in out and 0 < key[0] < 2047 and 0 < key[1] < 2047: held[key][n].add(p)
+    for key in sorted(k for k, by in held.items() if len(by) > 1):
+        by = held[key]
+        stay = [n for n in sorted(by) if by[n] & at[key]] or [min(by)]
+        kept = set().union(*(by[n] for n in stay))
+        for n in sorted(by):
+            pts = by[n] - kept
+            if n in stay or not pts: continue
+            nk = free_key(key)
+            if nk:
+                used.add(nk)
+                for p in pts: out[key, p] = nk
     return out
 
 def build_graphs(ways, cell, level=1, chain=True, force: collections.abc.Set = frozenset(), only: collections.abc.Set | None = None):
