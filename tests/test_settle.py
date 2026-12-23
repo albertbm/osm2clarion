@@ -219,6 +219,14 @@ class Nested(unittest.TestCase):
     def test_a_street_in_one_settlement_stays_there(self):
         self.assertEqual(self.extra(row('Kauppakatu', '398', 61.001, 25.601)), [(0, ())])
 
+    def test_a_street_with_no_located_record_goes_to_both_too(self):
+        # Aarhus on the 2014 card: CITY's 348 records have no position, 347 are under AARHUS C as well
+        recs = [('LAHTI', 'TORIKATU', 0, None, None, 't1'), ('LAHTI', 'TORIKATU', 1, None, None, 't1'),
+                ('LAHTI', 'ASEMAKATU', 0, None, None, 'a1'), ('LAHTI', 'ASEMAKATU', 1, None, None, 'a2')]
+        S = settle.Settler(TREE, self.RECORDS + recs, MUNICIPALITIES, settle.folder(V5))
+        out, _ = S.assign([row('Torikatu', '398', 60.981, 25.661), row('Asemakatu', '398', 60.981, 25.661)])
+        self.assertEqual([(s, more) for (_, s, _, _), more in zip(out, S.extra)], [(0, (1,)), (0, ())])
+
     def test_records_without_links_add_nothing(self):
         S = settle.Settler(TREE, RECORDS, MUNICIPALITIES, settle.folder(V5))
         S.assign([row('Salpausseläntie', '398', 61.001, 25.601)])
