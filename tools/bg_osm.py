@@ -787,17 +787,21 @@ def join_extra(plain, extra):
 
 
 def fold(text, unicode=False):
-    """A name as the 2011 card writes its Polish names: upper case, letters without their
-    marks (JOZEFA PILSUDSKIEGO), anything else outside ASCII dropped. With [build] map_letters
-    it keeps its letters: those of the set in their slots, those of Latin-1 as they are.
+    """A name as a QY7 card writes it: upper case, the letters of Latin-1 as they are. The 2014
+    card's labels in Denmark, Norway, Sweden and Finland keep Æ, Ø, Å, Ä, Ö, É and the Á of
+    Sami names as Latin-1 bytes (SÆRSLEV, RØDBYHAVN, JYVÄSKYLÄ). A letter Latin-1 lacks takes
+    the factory's spelling as in a road name (clarion_format.NAME_FOLD: GYÔR), or else loses
+    its mark (BIALYSTOK, GDANSK, CUNOJOHKA; Ŋ as N), and what is no Latin letter is dropped.
+    With [build] map_letters the letters of the set go to their slots instead.
     unicode: upper case, every letter kept, in UTF-8 as QY8 cards write their names (GLÆSIBÆR)."""
     if unicode:
         return text.upper().strip().encode('utf-8')
     import unicodedata
     slots = set(clarion_format.MAP_LETTERS.values())
-    own = lambda c: c in slots or bool(slots) and '\xc0' <= c <= '\xff' and c != '\xd7'
+    own = lambda c: c in slots or '\xc0' <= c <= '\xff' and c != '\xd7'
+    plain = lambda c: (clarion_format.NAME_FOLD.get(c) or clarion_format.PLAIN.get(c) or unicodedata.normalize('NFKD', c)).upper()
     t = clarion_format.slot_letters(text.upper().replace('\u00df', 'SS'))
-    t = ''.join(c if own(c) else unicodedata.normalize('NFKD', c.replace('\u0141', 'L')) for c in t)
+    t = ''.join(c if own(c) else plain(c) for c in t)
     return ''.join(c for c in t if ' ' <= c < '\x7f' or own(c)).strip().encode('latin-1')
 
 

@@ -452,10 +452,25 @@ class TestNames(unittest.TestCase):
 
     def test_fold(self):
         self.assertEqual(bg_osm.fold('Jezioro Śniardwy'), b'JEZIORO SNIARDWY')
-        self.assertEqual(bg_osm.fold('Łódź'), b'LODZ')
+        self.assertEqual(bg_osm.fold('Białystok'), b'BIALYSTOK')
+        self.assertEqual(bg_osm.fold('Łódź'), b'L\xd3DZ')        # Ó is Latin-1's own, as in a road name (Format.text)
+
+    def test_fold_keeps_latin1_letters(self):
+        # the 2014 QY7 card: SÆRSLEV, RØDBYHAVN, ÅGEBY Å, JYVÄSKYLÄ, GÖTEBORG, LINNÉPARKEN, VUOHPPEJÁVRI
+        for name in ('Væggen', 'Øresund', 'Åbenrå', 'Jyväskylä', 'Göteborg', 'Linnéparken', 'Vuohppejávri', 'Þingvellir', 'Æðey'):
+            self.assertEqual(bg_osm.fold(name), name.upper().encode('latin-1'))
+        self.assertEqual(bg_osm.fold('Kárášjohka'), b'K\xc1R\xc1SJOHKA')
+        self.assertEqual(bg_osm.fold('Weißensee'), b'WEISSENSEE')
+
+    def test_fold_spells_a_letter_latin1_lacks_as_a_road_name_does(self):
+        # the 2014 card's own labels: GYÔR, HÓDMEZÔVÁSÁRHELY, LODZ; CUNOJOHKA for Čunojohka
+        self.assertEqual(bg_osm.fold('Győr'), b'GY\xd4R')
+        self.assertEqual(bg_osm.fold('Čunojohka'), b'CUNOJOHKA')
+        self.assertEqual(bg_osm.fold('Ruŋgu'), b'RUNGU')               # no letter is dropped
+        self.assertEqual(bg_osm.fold('Ađevuopmi'), bg_osm.clarion_format.X08_02.text('AĐEVUOPMI'))
+        self.assertEqual(bg_osm.fold('Pasvikelva Патсойоки'), b'PASVIKELVA')
 
     def test_fold_keeps_every_letter_on_a_utf8_format(self):
-        self.assertEqual(bg_osm.fold('Glæsibær'), b'GLSIBR')
         self.assertEqual(bg_osm.fold('Glæsibær', unicode=True), 'GLÆSIBÆR'.encode('utf-8'))
         self.assertEqual(bg_osm.fold('Grundargerðisgarður', unicode=True), 'GRUNDARGERÐISGARÐUR'.encode('utf-8'))
         self.assertEqual(bg_osm.fold('Łódź', unicode=True), 'ŁÓDŹ'.encode('utf-8'))
@@ -483,7 +498,7 @@ class TestNewLabels(unittest.TestCase):
         new = bg_osm.redraw(a, plain, 1, LON, LAT, W, H, st)
         ents, _, _ = some(bg_osm.read_names(parsed(new)['sections']['names']))
         got = {e[5].rstrip(b'\0'): (e[0], e[1]) for e in ents}
-        self.assertEqual(got, {b'BAJKAL': (0xc188, 0x2800), b'STAW GORNY': (0xc188, 0x2800),
+        self.assertEqual(got, {b'BAJKAL': (0xc188, 0x2800), b'STAW G\xd3RNY': (0xc188, 0x2800),
                                b'WIDAWA': (0xc182, 0x2800), b'ZERNIKI': (0xc068, 0x4800)})
         self.assertEqual(st['names_added'], 3)
         self.assertIsNone(bg_osm.redraw(a, new, 1, LON, LAT, W, H, bg_osm.new_stats()))   # a second pass adds nothing
