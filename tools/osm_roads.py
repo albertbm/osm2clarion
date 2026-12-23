@@ -45,6 +45,7 @@ def all_ways(pbf):
             out.append(dict(id=w.id, hw=hw, name=w.tags.get('name'), ref=w.tags.get('ref'),
                             oneway=w.tags.get('oneway'), junction=w.tags.get('junction'), dir=oneway(w.tags),
                             maxspeed=w.tags.get('maxspeed'), nodes=pts))
+            if w.tags.get('int_ref'): out[-1]['int_ref'] = w.tags.get('int_ref')
             d = dest_tags(w.tags)
             if d: out[-1]['dest'] = d
             d = lane_tags(w.tags)
@@ -424,6 +425,7 @@ def select(pbf, inside, cross, public=True, g=None, at_border=False, water=False
                             oneway=t.get('oneway'), junction=t.get('junction'),
                             dir=ow, maxspeed=t.get('maxspeed'), nodes=[list(p) for p in r]))
             if any(r is x for x in wet): out[-1]['water'] = True
+            if t.get('int_ref'): out[-1]['int_ref'] = t['int_ref']    # Finland: ref=29, int_ref=E 4
             if d: out[-1]['dest'] = d
             if ln: out[-1]['lane'] = ln
     why['destination inherited by a feeder link'] = inherit_dest(out)
