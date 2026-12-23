@@ -177,7 +177,7 @@ class TestFormats(unittest.TestCase):
             clarion_format.map_letters('')
         self.assertNotIn(clarion_format.MAP_LETTERS_ENV, os.environ)
         import bg_osm
-        self.assertEqual(bg_osm.fold('Park Władysława w Łodzi, Ółta'), b'PARK WLADYSLAWA W LODZI, OLTA')
+        self.assertEqual(bg_osm.fold('Park Władysława w Łodzi, Ółta'), b'PARK WLADYSLAWA W LODZI, \xd3LTA')      # no set: Latin-1's own letters stay
 
     def test_list_letters_needs_map_letters(self):
         import tomllib
