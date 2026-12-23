@@ -7,11 +7,13 @@ measured off factory tiles, and diff a card against the previous one field by fi
                   [--factory TILE ... [--factory-lev LEV3456R.DAT]] [--json]
     card_check.py --tiles TILE ... [--lev LEV3456R.DAT] [--roads roads.json]
                   [--factory TILE ... [--factory-lev LEV3456R.DAT]] [--json]
-    card_check.py --card A.img --base BASE.img --cells C,C...
+    card_check.py --card A.img --base BASE.img --cells C,C... [--borders NAME=OUTLINE.wkb ...]
 
-With --base (an area-mode card and the card it was made from) only two rules run: the
-coarse graph's child-grid selectors equal the base card's for the parcels both have, and
-nothing outside the cells differs from the base, tile by tile and parcel by parcel.
+With --base (an area-mode card and the card it was made from) only the rules against the base
+run: the coarse graph's child-grid selectors equal the base card's for the parcels both have,
+and nothing outside the cells differs from the base, tile by tile and parcel by parcel. With
+--borders, the outline of each built country, level 5 also crosses every border the base
+card's level 5 crosses.
 
 With --card, MAPAL001/*.DAT and LEV3456R.DAT are read straight off the FAT image (no
 mount, no full-image load). With --tiles, the files are given directly - useful for a
@@ -1893,6 +1895,102 @@ def check_area_untouched(card_img, base_img, cells, redrawn: 'set[int] | frozens
     return result('area_untouched', not notes, st, notes)
 
 
+BORDER_KM = 10.0     # how far round a crossing the roads are read
+BORDER_DEEP = 2.0    # km past the border a road must run to count as on that side
+BORDER_NEAR = 2.0    # km between the base card's crossing and ours
+FERRY_CLASS = 10
+
+
+def check_border_level5(card5, base5, outlines):
+    """Where the base card's level 5 runs across a border of a built country, ours does too.
+
+    A route is searched and its line drawn from level 5 at the far scales, so a road that is on
+    level 5 up to a border and on level 4 alone beyond it breaks the line there: E4 from Tornio
+    to Keminmaa on a Finland and Sweden card, where OSM has the E number in int_ref.
+
+    A crossing is a point where a road link of the base card's level 5 meets the outline of a
+    built country, with roads joined to it that run BORDER_DEEP km in on both sides, so a road
+    along a border river is none. There our level 5 must have roads joined to one another that
+    come within BORDER_NEAR km of the point and run as deep into every built country the base
+    card's do. The far side of an outer border is not held to this: the build leaves it as it
+    is. Ferries are left out. card5, base5: level 5 of load_drawn_roads; outlines: {name: shape}."""
+    import numpy
+    import shapely
+    from shapely.geometry import LineString, Point, box
+    from shapely.ops import unary_union
+    st, notes = collections.Counter(crossings=0), []
+
+    def lines(D):
+        sx, sy = D['scale']
+        return [(r.label, LineString([(x * sx - 924, y * sy) for x, y in r.points]), (r.points[0], r.points[-1]))
+                for r in D['roads'] if r.cls != FERRY_CLASS and len(r.points) > 1]
+
+    def km_round(X):
+        k = math.cos(math.radians(X[1])) * 111.32
+        return lambda g: shapely.transform(g, lambda a: numpy.column_stack(((a[:, 0] - X[0]) * k, (a[:, 1] - X[1]) * 111.32)))
+
+    def window(X, r):
+        k = math.cos(math.radians(X[1])) * 111.32
+        return box(X[0] - r / k, X[1] - r / 111.32, X[0] + r / k, X[1] + r / 111.32)
+
+    def joined(links, tree, X):
+        """The links round X in sets joined end to end, each as one shape in km round X."""
+        to_km, up = km_round(X), Joined()
+        near = [int(n) for n in tree.query(window(X, BORDER_KM))]
+        for n in near:
+            up.join(('link', n), links[n][2][0])
+            up.join(('link', n), links[n][2][1])
+        sets = collections.defaultdict(list)
+        for n in near:
+            sets[up.find(('link', n))].append(to_km(links[n][1]))
+        disc = Point(0, 0).buffer(BORDER_KM)
+        return [g for g in (unary_union(v).intersection(disc) for v in sets.values())
+                if not g.is_empty and g.distance(Point(0, 0)) <= BORDER_NEAR]
+
+    def deep(X):
+        """{name: the country BORDER_DEEP km in from its outline, round X}; None: outside them all."""
+        to_km, w = km_round(X), window(X, 1.5 * BORDER_KM)
+        here = {name: to_km(shapely.clip_by_rect(g, *w.bounds)) for name, g in outlines.items()}
+        out = {name: g.buffer(-BORDER_DEEP) for name, g in here.items()}
+        out[None] = to_km(w).difference(unary_union([g.buffer(BORDER_DEEP) for g in here.values()]))
+        return out
+
+    base, card = lines(base5), lines(card5)
+    base_tree, card_tree = shapely.STRtree([l[1] for l in base]), shapely.STRtree([l[1] for l in card])
+    found = []
+    for name, g in outlines.items():
+        shapely.prepare(g)
+        for n in base_tree.query(box(*g.bounds)):
+            ln = base[int(n)][1]
+            if g.contains(ln) or g.disjoint(ln):
+                continue
+            x = ln.intersection(g.boundary)
+            found += [(p.representative_point(), base[int(n)][0]) for p in getattr(x, 'geoms', [x]) if not p.is_empty]
+    seen = []
+    for p, label in found:
+        X = (p.x, p.y)
+        if any(math.hypot((X[0] - Y[0]) * math.cos(math.radians(X[1])) * 111.32, (X[1] - Y[1]) * 111.32) < BORDER_KM / 2 for Y in seen):
+            continue
+        sides = deep(X)
+        reach = lambda g: {name for name, s in sides.items() if not g.intersection(s).is_empty}
+        across = max((reach(g) for g in joined(base, base_tree, X)), key=len, default=set())
+        if len(across) < 2:
+            continue
+        seen.append(X)
+        want = across - {None}
+        st['crossings'] += 1
+        got = max((reach(g) & want for g in joined(card, card_tree, X)), key=len, default=set())
+        if got == want:
+            st['ours across' if len(want) > 1 else 'ours to an outer border'] += 1
+        else:
+            st['not reached'] += 1
+            notes.append('%.4f,%.4f: level 5 does not reach the border in %s; the base card has %s across it there'
+                         % (X[1], X[0], ', '.join(sorted(want - got)), label.replace('2=', 'route ') or 'a road'))
+    notes.append('a crossing: a road link of the base card\'s level 5 on a country outline, its roads %g km in on both sides; '
+                 'ours must come within %g km of it and run as deep' % (BORDER_DEEP, BORDER_NEAR))
+    return result('border_level5', not st['not reached'], st, sorted(notes[:-1]) + notes[-1:])
+
+
 def run_all(L1, L2, SH1, lev4, lev5, origin=None, coarse=None, fmt=None, drawn=None, SH2=None):
     out = []
     out.append(check_expansion(L1, L2))
@@ -2076,6 +2174,8 @@ def main(argv):
     ap.add_argument('--base', help='the card an area-mode build started from: run the rules against it, and no others')
     ap.add_argument('--cells', default='', help='road cells the card must carry, comma-separated')
     ap.add_argument('--redrawn', default='', help='with --base: LEV3456R levels the build drew whole from OSM (6 with [build] background_level6), comma-separated')
+    ap.add_argument('--borders', nargs='*', default=[], metavar='NAME=OUTLINE.wkb',
+                    help='with --base: the outline of each built country; where the base card\'s level 5 crosses one, ours must too')
     args = ap.parse_args(argv)
 
     report = {}
@@ -2085,18 +2185,27 @@ def main(argv):
         if not args.card:
             ap.error('--base needs --card')
         cells = [c for c in args.cells.split(',') if c]
-        cards = {}
+        cards, levs = {}, {}
         for tag, img in (('card', args.card), ('base', args.base)):
             import fatread
             fs = fatread.Fat32(img)
-            cards[tag] = load_lev(fs.read(next(p for p, size, clus, mt in fs.walk()
-                                               if size is not None and p.upper().endswith('/LEV3456R.DAT'))))
+            levs[tag] = fs.read(next(p for p, size, clus, mt in fs.walk()
+                                     if size is not None and p.upper().endswith('/LEV3456R.DAT')))
+            cards[tag] = load_lev(levs[tag])
             fs.close()
         base_bad = {lv: line_node_failures({k: v[0] for k, v in cards['base'].get(lv, {}).items()}) for lv in (4, 5)}
         checks = [check_marker_vs_base(cards['card'], cards['base']), check_area_untouched(args.card, args.base, cells, {int(v) for v in args.redrawn.split(',') if v}),
                   check_line_nodes({}, {}, cards['card'].get(4, {}), cards['card'].get(5, {}), base_bad),
                   check_hierarchy_blocks(cards['card'].get(4, {}), cards['card'].get(5, {})),
                   check_lev_seams(cards['card'], cards['base'])]
+        if args.borders:
+            from shapely import wkb
+            outlines = {}
+            for pair in args.borders:
+                name, _, path = pair.rpartition('=')
+                with open(path, 'rb') as f:
+                    outlines[name or os.path.basename(path)] = wkb.loads(f.read())
+            checks.append(check_border_level5(load_drawn_roads([], levs['card'])[5], load_drawn_roads([], levs['base'])[5], outlines))
         print_report(os.path.basename(args.card), checks)
         return 0 if all(c['passed'] for c in checks) else 1
 
