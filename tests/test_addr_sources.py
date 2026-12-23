@@ -141,7 +141,8 @@ class TestRyhti(unittest.TestCase):
 
 class TestDispatch(unittest.TestCase):
     def test_addr_csv_follows_source(self):
-        for addr in ({'format': 'ryhti'}, {'source': 'register', 'register': 'ryhti'}):
+        for addr in ({'format': 'ryhti'}, {'source': 'register', 'register': 'ryhti'},
+                     {'source': 'register', 'register': 'kartverket'}, {'source': 'register', 'register': 'dar'}):
             with self.subTest(addr=addr):
                 self.check(addr)
 
@@ -174,6 +175,8 @@ class TestSource(unittest.TestCase):
         self.assertEqual(src({'source': 'osm'}), ('osm', None))
         self.assertEqual(src({'source': 'register', 'register': 'ryhti'}), ('register', 'ryhti'))
         self.assertEqual(src({'source': 'register', 'register': 'stadfangaskra'}), ('register', 'stadfangaskra'))
+        self.assertEqual(src({'source': 'register', 'register': 'kartverket'}), ('register', 'kartverket'))
+        self.assertEqual(src({'source': 'register', 'register': 'dar'}), ('register', 'dar'))
 
     def test_old_format_key_still_reads(self):
         src = addr_sources.source
@@ -207,6 +210,13 @@ class TestProfiles(unittest.TestCase):
         self.assertNotIn('municipality', raw['areas']['finland'])
         local = self.raw('examples/finland.local.toml')
         self.assertEqual(addr_sources.source(local['addr']), ('osm', None))
+
+    def test_norway_and_denmark_read_their_registers(self):
+        for name, reg in (('norway', 'kartverket'), ('denmark', 'dar')):
+            raw = self.raw('profiles/%s.toml' % name)
+            self.assertEqual(addr_sources.source(raw['addr']), ('register', reg))
+            self.assertTrue(raw['data']['addresses'].startswith('build/'))
+            self.assertNotIn('municipality', raw['areas'][name])
 
     def test_iceland_reads_as_before(self):
         # same register as the old format = "stadfangaskra", so the same rows

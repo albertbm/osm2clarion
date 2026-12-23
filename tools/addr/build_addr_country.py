@@ -104,17 +104,30 @@ def rows(P, pbf, area, addresses=None, municipalities=None):
     kind, layout = addr_sources.source(cfg, default='osm')
     if kind == 'osm':
         found = list(addr_sources.osm_addresses(pbf, tuple(cfg['box']), municipalities, places=bool(cfg.get('place_streets'))))
-    elif layout == 'ryhti':
+    elif layout in addr_sources.COMMON:
         if not addresses or not os.path.exists(addresses):
-            raise SystemExit('[addr] register "ryhti" needs the CSV ([data] addresses or --addresses): %s' % addresses)
+            raise SystemExit('[addr] register "%s" needs the CSV ([data] addresses or --addresses): %s' % (layout, addresses))
         box = area.get('bbox')      # lon_min, lat_min, lon_max, lat_max: skips most of a country's rows
         found = list(addr_sources.ryhti_addresses(addresses, box and (box[1], box[3], box[0], box[2])))
+        fill_municipalities(found, municipalities)
     else:
-        raise SystemExit('[addr] register %r: area mode reads "ryhti" or OSM' % layout)
+        raise SystemExit('[addr] register %r: area mode reads %s or OSM' % (layout, ', '.join(addr_sources.COMMON)))
     g = osm_roads.region(pbf, relations=set(area['relations']))
     shapely.prepare(g)
     inside = shapely.contains_xy(g, np.array([r['lon'] for r in found]), np.array([r['lat'] for r in found]))
     return [r for r, ok in zip(found, inside) if ok and int(r['num']) <= MAX_NUMBER], g
+
+
+def fill_municipalities(found, municipalities):
+    """A register row with no municipality (Denmark's file has none) takes the OSM boundary's key."""
+    blank = [r for r in found if not r['svf']]
+    if not blank or municipalities is None:
+        return
+    for i in range(0, len(blank), 4096):
+        batch = blank[i:i + 4096]
+        for r, key in zip(batch, municipalities.lookup((r['lat'] for r in batch), (r['lon'] for r in batch))):
+            r['svf'] = key
+    print_municipality_counts('register addresses', (r['svf'] for r in blank))
 
 
 def names_of(r, fold):

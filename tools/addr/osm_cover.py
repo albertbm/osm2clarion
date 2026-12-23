@@ -22,6 +22,8 @@ Cover = namedtuple('Cover', 'buildings addressed')
 REGISTERS = {
     'IS': ('stadfangaskra', 'Staðfangaskrá, the address register from HMS', 'open data, fasteignaskra.is'),
     'FI': ('ryhti', 'Ryhti open_address, from Syke', 'CC BY 4.0'),
+    'NO': ('kartverket', 'Matrikkelen - Adresse, from Kartverket', 'CC BY 4.0'),
+    'DK': ('dar', 'Danmarks Adresseregister, from Klimadatastyrelsen', 'CC BY 4.0'),
 }
 
 
