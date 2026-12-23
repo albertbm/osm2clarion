@@ -196,20 +196,38 @@ def countries_in(cell, countries):
     return [c for c in countries if cell in c.cells]
 
 
+FERRY_MARGIN = 1.0     # degrees round a cell: past rd_build's CELL_MARGIN, so no ferry it reads is missed
+
+
 class Cell:
     """One cell's finished tile from the stock tile and the products of the countries in it,
     under the lead profile's settings (the first country of the recipe)."""
 
-    def __init__(self, name, countries, lead, root, scratch, base_key):
+    def __init__(self, name, countries, lead, root, scratch, base_key, plan):
         self.name, self.lead = name, lead
         self.countries = countries_in(name, countries)
         if not self.countries:
             raise SystemExit('cell %s: no country of the recipe lists it' % name)
-        # a ferry stretch through another cell stays only when that cell is built too
-        self.near = sorted({c for q in self.countries for c in q.cells})
         self.dir = os.path.join(root, 'cells', name)
         self.scratch = os.path.join(scratch, name)
-        self.keys = self._keys(base_key)
+        self.plan, self.base_key, self._k, self._ferries = plan, base_key, None, None
+
+    @property
+    def keys(self):
+        # read once the card's join has run: the ferries near the cell are an input
+        if self._k is None:
+            self._k = self._keys(self.base_key)
+        return self._k
+
+    def ferries(self):
+        """What the card's whole join decided about the ferries near the cell."""
+        if self._ferries is None:
+            import roads_join
+            if not os.path.exists(self.plan):
+                raise SystemExit('cell %s needs the ferry plan of step join first' % self.name)
+            with open(self.plan) as f:
+                self._ferries = roads_join.near(json.load(f), clarion_profile.cell_box(self.name), FERRY_MARGIN)
+        return self._ferries
 
     def path(self, name):
         return os.path.join(self.dir, name)
@@ -221,7 +239,7 @@ class Cell:
     def _keys(self, base_key):
         lead, B = self.lead, self.lead['B']
         by = [(q.iso, q.keys['roads'], q.keys['level5'], q.keys['bg']) for q in self.countries]
-        k = {'roads': store.key(['cell-roads', self.name, base_key, lead['cfg'], by, self.near,
+        k = {'roads': store.key(['cell-roads', self.name, base_key, lead['cfg'], by, self.ferries(),
                                  code('rd_build.py', 'road_strip.py', 'roads_join.py', 'lev_add_roads.py')])}
         k['sec4'] = store.key(['sec4', k['roads'], bool(B.get('sec4')), bool(B.get('signposts')), lead['iso'],
                                code('sec4_write.py', 'sec4_check.py')])
@@ -253,7 +271,10 @@ class Cell:
             stripped = os.path.join(work, c + '.stripped.DAT')
             run(tool('road_strip.py'), '--profile', prof, '--cells', c, factory_tile, stripped)
             joined, turns = os.path.join(work, 'roads.json'), os.path.join(work, 'turns.json')
-            run(tool('roads_join.py'), '--cells', ','.join(self.near), joined, *[q.path('roads.json') for q in self.countries])
+            plan = os.path.join(work, 'ferries.json')
+            with open(plan, 'w') as f:
+                json.dump(self.ferries(), f)
+            run(tool('roads_join.py'), '--plan', plan, joined, *[q.path('roads.json') for q in self.countries])
             run(tool('roads_join.py'), '--turns', turns, *[q.path('turns.json') for q in self.countries])
             args = ['--keep-names'] * bool(B.get('keep_names')) + ['--upper-names'] * bool(B.get('upper_names'))
             if B.get('turn_restrictions'):

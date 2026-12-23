@@ -147,6 +147,9 @@ class Profile:
         self.fmt.name = 'x08-02'
 
 
+CELL = dict(A='B58R050R', B='B60R050R', C='B68R050R')
+
+
 class CellKeyTest(unittest.TestCase):
     """A cell's key holds the products of its own countries only."""
 
@@ -161,12 +164,31 @@ class CellKeyTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def country(self, n, iso, cells):
-        return store_build.Country(Profile(n, iso, cells), 'p', self.pbf[n], None, {}, None, self.tmp.name)
+        return store_build.Country(Profile(n, iso, [CELL[c] for c in cells]), 'p', self.pbf[n], None, {}, None, self.tmp.name)
 
-    def cells(self, countries):
+    def cells(self, countries, plan=None):
         lead = dict(prof='p', B={}, cfg={}, iso=246, fmt=None)
-        return {c: store_build.Cell(c, countries, lead, self.tmp.name, self.tmp.name, 'base').key()
-                for c in ('A', 'B', 'C') if any(c in q.cells for q in countries)}
+        path = os.path.join(self.tmp.name, 'ferries.json')
+        with open(path, 'w') as f: json.dump(plan or dict(water=[], gone=[]), f)
+        return {c: store_build.Cell(CELL[c], countries, lead, self.tmp.name, self.tmp.name, 'base', path).key()
+                for c in ('A', 'B', 'C') if any(CELL[c] in q.cells for q in countries)}
+
+    def test_ferry_decision_touches_its_cells_only(self):
+        fi, se = self.country('fi', 246, ['A', 'B']), self.country('se', 752, ['B', 'C'])
+        before = self.cells([fi, se])
+        # a dropped piece in the far north, near C (lat 69.3 up) and nowhere near A or B
+        gone = [[1, [20.0, 72.0], [20.5, 72.2], [20.0, 72.0, 20.5, 72.2]]]
+        after = self.cells([fi, se], dict(water=[], gone=gone))
+        self.assertEqual(before['A'], after['A'])
+        self.assertEqual(before['B'], after['B'])
+        self.assertNotEqual(before['C'], after['C'])
+
+    def test_cell_without_the_plan_is_refused(self):
+        fi = self.country('fi', 246, ['A'])
+        cell = store_build.Cell(CELL['A'], [fi], dict(prof='p', B={}, cfg={}, iso=246, fmt=None),
+                                self.tmp.name, self.tmp.name, 'base', os.path.join(self.tmp.name, 'none.json'))
+        with self.assertRaises(SystemExit):
+            cell.key()
 
     def test_new_country_touches_its_cells_only(self):
         fi, se = self.country('fi', 246, ['A', 'B']), self.country('se', 752, ['B'])
