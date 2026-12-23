@@ -155,6 +155,39 @@ class TestCoarseShapes(unittest.TestCase):
         self.assertIn('row 7, column 0', str(e.exception))
         self.assertIn('0xfa0', str(e.exception))
 
+    def test_an_all_land_level5_parcel_takes_roads(self):
+        # stock all-land parcels with roads: type 0xfa, a 26-layer table after the road block
+        import bg_encode, clarion_bg
+        for labels in ([], [(0x68, 0x2000, 1000, 1000, 'MIDDLE')]):
+            plain, _ = bg_encode.build_parcel_record(5, 32, 896, 5, 4, [], [], labels)
+            w = struct.unpack_from('>22H', plain)
+            self.assertEqual((w[2], w[9], w[10]), (0x00fa, 11, 26))
+            shapes = [lev_roads.shape(5, 4, [[(0, 0), (100, 100)]], 12)]
+            out = lev_roads.road_block(plain, shapes, 352, where='row 5, column 4')
+            w = struct.unpack_from('>22H', out)
+            self.assertEqual((w[2], w[7], w[20]), (0x00fa, 11, 352))
+            rec = clarion_bg.parse_record(out)
+            self.assertEqual((rec['gi'], rec['nlayers'], rec['layers']), (9, 26, {}))
+            self.assertIn('roads', rec['sections'])
+            self.assertEqual('names' in rec['sections'], bool(labels))
+
+    def test_a_landlocked_level5_parcel_gets_its_roads(self):
+        from shapely.geometry import box
+        from shapely.strtree import STRtree
+        import bg_tiles, clarion_bg, lev_build, lev_file
+        lon0, lat0, w, h = clarion_bg.parcel_geo(5, 32, 904, 5, 4)
+        cover = box(lon0, lat0, lon0 + w, lat0 + h).buffer(-w / 10)
+        recs = bg_tiles.encode_level_fast(5, 32, 904, cover.buffer(5), [], STRtree([]), cover)
+        D = lev_build.directory(5, 32, 904, recs)
+        road = dict(id=1, hw='trunk', ref='1', name='', oneway='no',
+                    nodes=[(lon0 + w * 0.2, lat0 + h * 0.3), (lon0 + w * 0.5, lat0 + h * 0.5), (lon0 + w * 0.8, lat0 + h * 0.6)])
+        with contextlib.redirect_stdout(io.StringIO()):
+            stats = lev_roads.build({5: [D]}, [road], (32, 904), 352, only=(5,))
+        self.assertEqual(stats[5][:2], (1, 1))
+        rec = clarion_bg.parse_record(lev_file.plain_of(D['rows'][5][4]))
+        self.assertEqual((rec['hdr'][2], rec['gi'], rec['nlayers']), (0x00fa, 9, 26))
+        self.assertIn('roads', rec['sections'])
+
     def test_chains_join_one_route(self):
         a = dict(id=1, hw='trunk', ref='1', nodes=[(0, 0), (1, 0)])
         b = dict(id=2, hw='trunk', ref='1', nodes=[(2, 0), (1, 0)])

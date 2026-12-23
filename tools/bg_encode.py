@@ -197,8 +197,9 @@ def build_parcel_record(level, y0, x0, row, col, sea_polys, coast, labels, nlaye
         per_row, per_col = L['rows'] // L['dir_meshes'], L['cols'] // L['dir_meshes']
         w = [0] * 22
         w[0], w[1] = clarion_bg.parcel_code(level, y0 * per_row + row, x0 * per_col + col)
-    # level 5 ships 0xfa on records with shapes and 0xfa0 on empty ones; level 4 is 0x3e8 throughout
-    w[2] = {4: 0x3e8, 5: 0xfa if (sea_polys or coast or area_polys or extra_layers) else 0xfa0}.get(level, 0x19); w[3], w[4] = L['w34']
+    # level 5 is 0xfa on every stock parcel inside the map's area, all-land ones too; 0xfa0 is
+    # outside it (QY8 only). Level 4 is 0x3e8 throughout
+    w[2] = {4: 0x3e8, 5: 0xfa}.get(level, 0x19); w[3], w[4] = L['w34']
     w[7], w[8] = 0xffff, 0
     w[13], w[14] = 0xffff, 0; w[15], w[16] = 0xffff, 0; w[17], w[18] = 0xffff, 0
     w[19], w[20] = 0, 0xffff
@@ -213,7 +214,8 @@ def build_parcel_record(level, y0, x0, row, col, sea_polys, coast, labels, nlaye
     if icons:
         layers[25] = clarion_bg.icon_layer(icons)
         sections['points'] = clarion_bg.icon_side(icons)
-    rec = clarion_bg.Record(hdr=w, nlayers=nlayers if layers else 0, layers=layers, sections=sections)
+    # every stock level-5 record has the layer table, so an all-land one keeps it empty
+    rec = clarion_bg.Record(hdr=w, nlayers=nlayers if layers or level == 5 else 0, layers=layers, sections=sections)
     plain = clarion_bg.build_record(rec)
     c = zlib.compressobj(6, zlib.DEFLATED, ZWBITS, 8)
     comp = c.compress(plain) + c.flush()

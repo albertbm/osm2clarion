@@ -45,11 +45,19 @@ plain record gives its kind:
 
 | where | w2 | content |
 |---|---|---|
-| sec1 lvl5, parcel with shapes | 0x00fa | background block, optional road block |
-| sec1 lvl5, empty parcel | 0x0fa0 | background block only |
+| sec1 lvl5, parcel inside the map | 0x00fa | background block, optional road block |
+| sec1 lvl5, parcel outside the map | 0x0fa0 | background block only (QY8 only) |
 | sec1 lvl4, pair 0 | 0x00fa | road shapes (530 records on one 2017 card) |
 | sec1 lvl4, pair 1 | 0x03e8 | background (957 on the same card) |
 | sec2 lvl4 | 0x0000 | routing graph |
+
+Inside the map, land or sea, a parcel is 0x00fa, and every level-5 record on both databases has
+the 26-layer background table. A parcel of all land drops the sea layer and keeps the rest:
+QY8 row 5, col 4 (lon 12..20, lat 48..53.3) has layers 0, 7, 8, 9, 11 and 25 behind its roads,
+and the QY7 record at row 6, col 6 (lon 28..36) has a single border line in layer 11. The
+QY8 Europe card's 69 records of 0x0fa0 lie outside the map (the Sahara, east of 44 E, the
+Arctic, the open Atlantic), 68 of them one full-parcel 0x8012 fill, and none has roads. The QY7
+card has no 0x0fa0 at all.
 
 ## The level-5 record
 

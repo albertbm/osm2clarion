@@ -515,10 +515,10 @@ def road_block(plain, shapes, country, where=''):
     moves to w9/w10; names and the rest come through as they were."""
     w = list(struct.unpack_from('>22H', plain, 0))
     if w[2] == 0xfa0 and w[7] == 0xffff:
-        # the stock files have roads on type 0xfa records only: 42 of 42 on QY8, 5 of 5 on QY7
-        raise SystemExit('level-5 parcel %s: roads cross it, but it has no sea, coast or land shape, so its background '
-                         'record is the empty kind (type 0xfa0). No stock record of that kind holds roads and the form '
-                         'is not known, so this parcel cannot be written.' % where)
+        # 0xfa0 is a stock parcel outside the map's area: none of the 69 on QY8 has roads, QY7 has none
+        raise SystemExit('level-5 parcel %s: roads cross it, but its background record is the kind for a parcel '
+                         'outside the map (type 0xfa0). No stock record of that kind holds roads, so this parcel '
+                         'cannot be written.' % where)
     assert w[2] == 0x00fa and w[7] == 0xffff and w[9] not in (0, 0xffff), 'not a level-5 background record'
     unit = road_unit(shapes)
     road = struct.pack('>%dH' % len(unit), *unit)
