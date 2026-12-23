@@ -44,6 +44,13 @@ def row(street, svf, lat, lon, swe=''):
     return dict(street=street, street_swe=swe, svf=svf, lat=lat, lon=lon)
 
 
+
+class Spellings(unittest.TestCase):
+    def test_suffixes(self):
+        self.assertEqual(settle.spellings('gmina Stargard'), ['Stargard (GMINA)', 'Stargard'])
+        self.assertEqual(settle.spellings('Aabenraa Kommune'), ['Aabenraa', 'Aabenraa Kommune'])
+        self.assertEqual(settle.spellings('Malmö kommun'), ['Malmö kommun'])     # Sweden reads as before
+
 class RepeatedNames(unittest.TestCase):
     """Two rows of one name (Poland has OSIEK four times): the second's key carries its ladder."""
     SECOND = 'OSIEK' + settle.KUNTA_SEP + '6.2.9'
