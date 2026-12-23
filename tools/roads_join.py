@@ -151,6 +151,30 @@ def box_of(pts):
     return [min(q[0] for q in pts), min(q[1] for q in pts), max(q[0] for q in pts), max(q[1] for q in pts)]
 
 
+QUAY_ENDS = 6     # ferry link ends at one point: the stock QY7 most (B58R050R; Tallinn and Rügen 5)
+
+
+def crowded(ways):
+    """Ids of the ferry ways to leave out so no point has more than QUAY_ENDS ferry ends, the
+    longest first: the factory calls at island quays one after another (Finnøy on stock
+    B58R060R: 2 ferry ends at each of seven quays), where OSM draws a leg from the hub to each."""
+    length: dict = collections.defaultdict(float)
+    for w in ways:
+        if w['hw'] == 'ferry': length[w['id']] += sum(_metres(a, b) for a, b in zip(w['nodes'], w['nodes'][1:]))
+    out = set()
+    while True:
+        at = collections.defaultdict(set)
+        n = collections.Counter()
+        for w in ways:
+            if w['hw'] != 'ferry' or w['id'] in out: continue
+            for q in (tuple(w['nodes'][0]), tuple(w['nodes'][-1])):
+                n[q] += 1; at[q].add(w['id'])
+        full = [q for q, k in n.items() if k > QUAY_ENDS]
+        if not full: return out
+        q = max(full, key=lambda q: (n[q], q))
+        out.add(max(at[q], key=lambda i: (length[i], i)))
+
+
 def join(sets, cells=None, plan=None, decided=None):
     """(ways, report lines) from the road sets, in order. cells: the cells the card is built in.
     plan: {'water': [...], 'gone': [piece_key]} of a whole join, used in place of deciding;
@@ -174,9 +198,15 @@ def join(sets, cells=None, plan=None, decided=None):
                 if lines.setdefault(ends, w['id']) != w['id']: twins += 1; continue
             seen.add(key); out.append(w)
     gone_keys = []
+    if plan is None:
+        many = crowded(out)
+        if many:
+            gone_keys += [piece_key(w) + [box_of(w['nodes'])] for w in out if w['id'] in many]
+            out = [w for w in out if w['id'] not in many]
+            wet.append('ferry: %d ways left out at quays with more than %d ferry ends' % (len(many), QUAY_ENDS))
     if off:
         gone = stranded(out, off)
-        gone_keys = [piece_key(w) + [box_of(w['nodes'])] for i, w in enumerate(out) if i in gone]
+        gone_keys += [piece_key(w) + [box_of(w['nodes'])] for i, w in enumerate(out) if i in gone]
         out = [w for i, w in enumerate(out) if i not in gone]
         if gone: wet.append('ferry water: %d pieces of those ferries meet no road now and are left out' % len(gone))
     if plan is not None and plan['gone']:
