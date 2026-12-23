@@ -1826,11 +1826,29 @@ def main():
     signs_path = None
     if '--signposts' in argv:
         i = argv.index('--signposts'); signs_path = argv[i + 1]; del argv[i:i + 2]
+    if '--level5-out' in argv:
+        # one country's level-5 pick, per way: rd_build.py --level5-out PICK.json roads.json
+        i = argv.index('--level5-out'); dest = argv[i + 1]; del argv[i:i + 2]
+        ways = whole_set(argv[0] if argv else P.roads, skip, True, P, report)
+        pick = fa_encode.way_levels(ways)
+        with open(dest + '.tmp', 'w') as f:
+            json.dump(dict(country=COUNTRY, ways=pick), f)
+        os.replace(dest + '.tmp', dest)
+        for r in report: print('  ' + r)
+        print(f'{len(pick)} of {len(ways)} ways on the coarse levels')
+        return
+    picks = None
+    if '--level5' in argv:
+        # the picks of the countries of a joined road set, made one by one with --level5-out
+        i = argv.index('--level5'); picks = argv[i + 1].split(','); del argv[i:i + 2]
     if '--split' in argv:
         # the part that reads every way of the road set, once for all the cells of a build:
         # rd_build.py --split DIR CELL,CELL roads.json writes DIR/<cell>.ways.json for each
         i = argv.index('--split'); out, cells = argv[i + 1], argv[i + 2].split(','); del argv[i:i + 3]
-        ways = whole_set(argv[0] if argv else P.roads, skip, coarse, P, report)
+        ways = whole_set(argv[0] if argv else P.roads, skip, coarse and not picks, P, report)
+        if coarse and picks:
+            fa_encode.WAY_LEVELS = fa_encode.joined_way_levels(json.load(open(p))['ways'] for p in picks)
+            report.append(f'level 5: the picks of {len(picks)} countries, {len(fa_encode.WAY_LEVELS)} ways on the coarse levels')
         for c in cells:
             near = near_cell(ways, c)
             with open(os.path.join(out, c + '.ways.json'), 'w') as f:

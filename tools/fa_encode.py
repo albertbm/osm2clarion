@@ -199,6 +199,9 @@ OFF4 = frozenset()     # pick_level5 sets it: numbered ways left off the coarse 
 # with both ends on level 5 goes up with them.
 LINK5_KM = 3.0
 ON5 = frozenset()      # pick_level5 sets it: ways of no level-5 route that join two level-5 roads
+# {way id: levels} of a road set made of countries picked one by one (way_levels); when set,
+# it is the pick, and LEVEL5_ROUTES, PIECES and the rest are not read
+WAY_LEVELS: dict | None = None
 RING_LEVELS = {}       # rd_build.ring_kinds sets it: {way id: levels} of the ways of a ring whose ways disagreed
 # A numbered secondary road (class 5) is a level-2 road: on the factory tiles 0.1 to 2.2% of
 # class-5 link ends have a level above in Finland and Britain, 10 and 24% on two Norwegian
@@ -217,6 +220,7 @@ def coarse_levels(hw, ref=None, junction=None, wid=None):
     in where it joins numbered roads (PIECES); ferries go in as the factory's do."""
     if hw.startswith('loop:'): return ()    # factory code 6 has no upper link: 11,408 of 11,411
     if wid in RING_LEVELS: return RING_LEVELS[wid]
+    if WAY_LEVELS is not None and wid is not None: return WAY_LEVELS.get(wid, ())
     hw = highway(hw)                        # a ramp goes up with the roads it joins, whatever its own class
     cls = CLASSES.get(hw, DEFAULT)[1]
     if cls not in NUMBERED and cls != 10 or wid in OFF4: return ()
@@ -233,11 +237,13 @@ def coarse_levels(hw, ref=None, junction=None, wid=None):
 def level5_state(state=None):
     """What pick_level5 decided, as JSON can hold it; given one, set it. A build picks once
     for all its cells and each cell's process takes the pick from there."""
-    global LEVEL5_ROUTES, PIECES, OFF5, OFF4, ON5
+    global LEVEL5_ROUTES, PIECES, OFF5, OFF4, ON5, WAY_LEVELS
     if state is None:
         return dict(routes=None if LEVEL5_ROUTES is None else sorted(LEVEL5_ROUTES),
                     pieces=None if PIECES is None else [[k, list(v)] for k, v in PIECES.items()],
-                    off5=sorted(OFF5), off4=sorted(OFF4), on5=sorted(ON5))
+                    off5=sorted(OFF5), off4=sorted(OFF4), on5=sorted(ON5),
+                    ways=None if WAY_LEVELS is None else [[k, list(v)] for k, v in WAY_LEVELS.items()])
+    WAY_LEVELS = None if state.get('ways') is None else {k: tuple(v) for k, v in state['ways']}
     LEVEL5_ROUTES = None if state['routes'] is None else set(state['routes'])
     PIECES = None if state['pieces'] is None else {k: tuple(v) for k, v in state['pieces']}
     OFF5, OFF4, ON5 = frozenset(state['off5']), frozenset(state['off4']), frozenset(state['on5'])
@@ -384,6 +390,23 @@ def pick_level5(ways, share=LEVEL5_SHARE):
     PIECES = {w['id']: (4,) for w in pieces4}
     PIECES.update({w['id']: (5, 4) for w in pieces5})
     return km5, km4
+
+def way_levels(ways):
+    """[[way id, levels]] of the ways the coarse levels carry, as pick_level5 left them: one
+    country's pick, kept per way so that it holds the same in a road set joined with others."""
+    return [[w['id'], list(lv)] for w in ways
+            if (lv := coarse_levels(w['hw'], w.get('ref'), w.get('junction'), w['id']))]
+
+
+def joined_way_levels(picks):
+    """WAY_LEVELS from several countries' way_levels. A way cut at a border is in two of them
+    under one id; it takes the most levels either gives, so the road goes on across."""
+    out = {}
+    for pick in picks:
+        for wid, lv in pick:
+            if len(lv) > len(out.get(wid, ())): out[wid] = tuple(lv)
+    return out
+
 
 def coarse_words(hw, ref=None, junction=None, wid=None):
     """Header words for the level-5 and level-4 links over a level-2 link of this way, highest
