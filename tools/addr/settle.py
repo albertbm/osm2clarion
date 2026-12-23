@@ -59,9 +59,12 @@ def kunta_name(key):
 
 def spellings(name):
     """The ways the card may spell an OSM municipality name. Poland's rural gmina is `gmina X`
-    in OSM; the card has it as X (GMINA) where a town X has a row of its own, else as X."""
+    in OSM; the card has it as X (GMINA) where a town X has a row of its own, else as X.
+    A Danish kommune is `X Kommune` in OSM and X on the card."""
     if name.lower().startswith('gmina '):
         return [name[6:] + ' (GMINA)', name[6:]]
+    if name.lower().endswith(' kommune'):
+        return [name[:-8], name]
     return [name]
 
 
