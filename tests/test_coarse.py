@@ -702,8 +702,27 @@ class TestLevel5Order(unittest.TestCase):
         self.assertEqual(dict(fa_encode.way_levels(ways))[2], [5, 4])
         fa_encode.ON5 = frozenset()
 
+    def test_an_e_road_goes_before_a_better_class(self):
+        # the 2014 card has class-4 E-road km on level 5 like the rest: 102 of 103 km in Finland
+        ways = [self.way(1, '93', [(0, 60), (1, 60)]), self.way(2, '3', [(1, 60), (4, 60)], 'trunk')]
+        ways[0]['int_ref'] = 'E 45'
+        fa_encode.pick_level5(ways, share=0.2)
+        self.assertEqual(fa_encode.LEVEL5_ROUTES, {'E45'})
+        fa_encode.ON5 = frozenset()
+
+    def test_a_route_the_profile_names_goes_first(self):
+        ways = [self.way(1, '3', [(0, 60), (1, 60)], 'trunk'), self.way(2, '92', [(1, 60), (2, 60)]),
+                self.way(3, '5', [(2, 60), (4, 60)], 'trunk')]
+        old, fa_encode.LEVEL5_FIRST = fa_encode.LEVEL5_FIRST, frozenset({'92'})
+        try:
+            fa_encode.pick_level5(ways, share=0.4)
+        finally:
+            fa_encode.LEVEL5_FIRST = old
+        self.assertEqual(fa_encode.LEVEL5_ROUTES, {'92', '3'})
+
     def test_int_ref_adds_only_e_numbers_once(self):
         self.assertEqual(fa_encode.way_routes(dict(ref='E 6', int_ref='E 6; AH1')), ['E6'])
+        self.assertEqual(fa_encode.way_routes(dict(ref='29', int_ref='E 04;E 8')), ['29', 'E4', 'E8'])
         self.assertEqual(fa_encode.way_routes(dict(ref=None, int_ref='E 18')), ['E18'])
         self.assertEqual(fa_encode.way_routes(dict(ref='4;13')), ['4', '13'])
 
@@ -801,3 +820,4 @@ class TestLiftLess(unittest.TestCase):
         P = clarion_profile.load('iceland')
         self.assertFalse(P.lift_secondary)
         self.assertEqual(P.lift_routes, set())
+        self.assertEqual(P.level5_routes, set())

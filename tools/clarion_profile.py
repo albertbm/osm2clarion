@@ -105,6 +105,7 @@ class Profile:
         self.level5_share = float(l5) if l5 is not None else None
         self.lift_secondary = bool(rd.get('lift_secondary', False))    # numbered secondary roads on level 4
         self.lift_routes = {str(r) for r in rd.get('lift_routes', [])}  # route numbers on level 4 whatever their class
+        self.level5_routes = {str(r) for r in rd.get('level5_routes', [])}  # route numbers on level 5 before any other
         self.speed_unit = rd.get('speed_unit', 'km/h')      # what the posted-limit signs read in
         if self.speed_unit not in ('km/h', 'mph'):
             raise SystemExit('speed_unit must be km/h or mph, not %r' % self.speed_unit)
@@ -210,5 +211,5 @@ if __name__ == '__main__':
     print(P)
     for k in ('description', 'country', 'format', 'coastline', 'roads', 'cells', 'bounds', 'mesh_origin',
               'west_meshes', 'sea', 'simplify_metres', 'l2_simplify_metres', 'skip', 'l2_classes', 'l2_graph',
-              'coarse_classes', 'lift_secondary', 'lift_routes', 'speed_unit', 'land', 'targets', 'build', 'areas'):
+              'coarse_classes', 'lift_secondary', 'lift_routes', 'level5_routes', 'speed_unit', 'land', 'targets', 'build', 'areas'):
         print('%-22s %s' % (k, getattr(P, k)))

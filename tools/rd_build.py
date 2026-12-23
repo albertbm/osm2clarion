@@ -88,6 +88,7 @@ def use_profile(P):
     FMT = rd_encode.FMT = fa_encode.FMT = P.fmt
     fa_encode.LIFT_SECONDARY = P.lift_secondary
     fa_encode.LIFT_ROUTES = frozenset(P.lift_routes)
+    fa_encode.LEVEL5_FIRST = frozenset(P.level5_routes)
 
 
 def parcel_of(lon, lat, level=1):
