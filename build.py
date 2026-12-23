@@ -10,6 +10,7 @@
               [--local FILE] [--unit NAME[,NAME]] [--max-age DAYS]
     ./build.py --profile NAME --units ZE1,ZE0,ME0 --out OUT-{unit}-SLUG.img [--base CARD] [--work DIR] [...]
     ./build.py --recipe FILE --out OUT.img [--work DIR] [--base CARD] [--store DIR] [--only STEP | --from STEP] [--list]
+    ./build.py --recipe FILE --only country.NAME [--store DIR] [--base CARD]
 
 `init` asks about a card image and a country, downloads the extract, and writes a profile and a local
 file under local/ for a country update (see tools/wizard.py, or `build.py init --help`).
@@ -61,7 +62,8 @@ search files, and the card. Every step keeps a stamp of its inputs, so a run aga
 done and goes on where the last one stopped; a country added or changed redoes its own product,
 its cells and the card. The cells run side by side, each in a build.py of its own, as many at once
 as [build] jobs (or the recipe's jobs) allows. The first country's settings apply in every cell,
-as with --join.
+as with --join. --only country.NAME builds that country's product and reads nothing of the
+others: no --out, no other extract, and no base card unless the profile leaves its cells to it.
 
 The card is written as OUT.partial (in generate mode with its manifest as MANIFEST.partial),
 and renamed, with the cards log row, only once the check step passes. A run that starts the card again
@@ -1646,7 +1648,8 @@ def build_recipe(argv, skip_doctor=False):
             del argv[i:i + 2]
     listing = '--list' in argv
     if listing: argv.remove('--list')
-    if argv or 'out' not in args:
+    one = args.get('only', '')[8:] if args.get('only', '').startswith('country.') else None
+    if argv or ('out' not in args and not one):
         raise SystemExit(__doc__ or '')
     import tomllib
     with open(args['recipe'], 'rb') as f:
@@ -1654,6 +1657,8 @@ def build_recipe(argv, skip_doctor=False):
     rel = lambda p: os.path.join(os.path.dirname(os.path.abspath(args['recipe'])), expand(p))
     base = os.path.abspath(expand(args['base'])) if 'base' in args else top.get('base') and rel(top['base'])
     root = os.path.abspath(expand(args['store'])) if 'store' in args else top.get('store') and rel(top['store'])
+    if one and root:
+        return build_country(args, one, base, root, listing)
     if not base or not root:
         raise SystemExit('the recipe sets no base or store, and none is passed (--base, --store)')
     out = os.path.abspath(expand(args['out']))
@@ -1685,6 +1690,28 @@ def build_recipe(argv, skip_doctor=False):
     me = [sys.executable, os.path.join(HERE, 'build.py'), '--recipe', os.path.abspath(args['recipe']), '--out', out,
           '--work', work, '--base', base, '--store', root, '--no-doctor']
     run_plan(cells_side_by_side(plan, args.get('from'), me, jobs), {}, out)
+
+
+def build_country(args, name, base, root, listing):
+    """--recipe FILE --only country.NAME: that country's product alone, so a machine without the
+    other countries' extracts, or the base card when the profile lists its cells, can build it."""
+    import store_build
+    out = args.get('out')
+    work = os.path.abspath(expand(args.get('work') or os.path.join(
+        'build', os.path.basename(out)[:-4] if out else os.path.splitext(os.path.basename(args['recipe']))[0])))
+    _, entries = store_build.load_recipe(args['recipe'], clarion_profile.load,
+                                         lambda Q, p: profile_with_cells(Q, p, base, work), load_local, only=name)
+    Q, prof, osm, addresses, local, area = entries[0]
+    if build_mode(Q) != 'area':
+        raise SystemExit('recipe: %s is not an area-mode profile' % Q.name)
+    if listing:
+        print('country.' + name)
+        return
+    need_deps()
+    q = store_build.Country(Q, prof, osm, addresses, local, area, root)
+    print('\n===== country.%s' % name, flush=True)
+    q.steps(run)()
+    print('\ndone. %s' % q.dir)
 
 
 def cells_side_by_side(plan, start, me, jobs):

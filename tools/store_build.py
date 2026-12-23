@@ -374,9 +374,10 @@ def union_wkb(paths, dest):
     store.write(dest, unary_union(shapes).wkb)
 
 
-def load_recipe(path, load_profile, with_cells, load_local):
+def load_recipe(path, load_profile, with_cells, load_local, only=None):
     """The recipe TOML: [[country]] tables, each with profile, osm and optionally addresses, local and
-    area; base and store at the top. Returns (top table, [(profile, its path, osm, addresses, local, area)])."""
+    area; base and store at the top. Returns (top table, [(profile, its path, osm, addresses, local, area)]),
+    of the country named `only` alone when given."""
     import tomllib
     with open(path, 'rb') as f:
         R = tomllib.load(f)
@@ -386,11 +387,13 @@ def load_recipe(path, load_profile, with_cells, load_local):
     out = []
     for c in R.get('country', []):
         Q = load_profile(c['profile'])
+        if only and Q.name != only:
+            continue
         Q, qprof = with_cells(Q, Q.path)
         local = load_local(Q, at(c['local']) if c.get('local') else None)
         out.append((Q, qprof, at(c.get('osm')) or Q.osm, at(c.get('addresses')), local, c.get('area')))
     if not out:
-        raise SystemExit('recipe %s lists no [[country]]' % path)
+        raise SystemExit('recipe %s lists no [[country]]%s' % (path, ' named ' + only if only else ''))
     names = [o[0].country for o in out]
     if len(set(names)) != len(names):
         raise SystemExit('recipe %s lists a country twice' % path)

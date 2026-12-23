@@ -192,6 +192,35 @@ class CellKeyTest(unittest.TestCase):
             fi.need('roads')
 
 
+class CountryOnlyTest(unittest.TestCase):
+    """--only country.NAME reads nothing of the recipe's other countries, nor the base card."""
+
+    def test_one_country_without_the_others(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+        import build
+        with tempfile.TemporaryDirectory() as tmp:
+            pbf = os.path.join(tmp, 'dk.osm.pbf')
+            with open(pbf, 'w') as f: f.write('dk')
+            recipe = os.path.join(tmp, 'r.toml')
+            with open(recipe, 'w') as f:
+                f.write('base = "missing.img"\nstore = "store"\n'
+                        '[[country]]\nprofile = "fi"\nosm = "missing.osm.pbf"\n'
+                        '[[country]]\nprofile = "dk"\nosm = "dk.osm.pbf"\n')
+            def load(name):
+                Q = Profile(name, {'fi': 246, 'dk': 208}[name], ['A'])
+                Q.path, Q.osm, Q.build = name + '.toml', None, {'mode': 'area'}
+                return Q
+            ran = []
+            with mock.patch.object(build.clarion_profile, 'load', load), \
+                 mock.patch.object(build, 'need_deps'), \
+                 mock.patch.object(store_build.Country, 'steps', lambda q, run: lambda: ran.append(q.iso)):
+                build.build_recipe(['--recipe', recipe, '--only', 'country.dk', '--work', os.path.join(tmp, 'w')])
+            self.assertEqual(ran, [208])
+            with self.assertRaises(SystemExit):
+                with mock.patch.object(build.clarion_profile, 'load', load):
+                    build.build_recipe(['--recipe', recipe, '--only', 'country.se', '--work', os.path.join(tmp, 'w')])
+
+
 class WayLevelsTest(unittest.TestCase):
     def tearDown(self):
         fa_encode.WAY_LEVELS = None
