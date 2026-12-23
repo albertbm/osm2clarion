@@ -151,7 +151,8 @@ rebuilt roads. The `ADDRE` file is built like this:
 - without one, as both areas of the Finland profile are, each address goes to the kunta its
   municipality number names (the OSM boundary with that `ref`, on its Finnish or Swedish
   name; a kunta merged away since the card was made is picked by the nearest factory
-  record), then to the settlement where the factory file has the street: the only one, or
+  record, also one whose name another municipality still has, as Os, Bø, Sande and Lardal
+  in Norway), then to the settlement where the factory file has the street: the only one, or
   the one of the nearest record of that name. A street the factory never had takes the
   settlement of the nearest factory record in the kunta, which gives the factory's answer
   for 92.7% of a held-out sample. `tools/addr/settle.py` has the rules;

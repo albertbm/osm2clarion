@@ -72,6 +72,26 @@ class RepeatedNames(unittest.TestCase):
         self.assertEqual([self.TREE[k][0] for k, *_ in out], [(6, 1, 4), (6, 2, 9), (6, 2, 9), (6, 1, 1)])
 
 
+class SameNameMerged(unittest.TestCase):
+    """Norway 2020: OS in Hordaland went into Bjørnafjorden with FUSA; OS in Hedmark is still there."""
+    WEST = 'OS' + settle.KUNTA_SEP + '18.5.20'
+    TREE = {'OS': ((18, 4, 12), {'OS': 0}), WEST: ((18, 5, 20), {'OSØYRO': 0}), 'FUSA': ((18, 5, 9), {'EIKELANDSOSEN': 0})}
+    RECORDS = [('OS', 'RYTROA', 0, 62.50, 11.22), (WEST, 'BYVEGEN', 0, 60.19, 5.47), ('FUSA', 'LEITET', 0, 60.20, 5.63)]
+    NUMBERS = {3430: ['Os'], 4624: ['Bjørnafjorden']}
+
+    def test_the_merged_row_takes_the_addresses_around_it(self):
+        S = settle.Settler(self.TREE, self.RECORDS, self.NUMBERS, settle.folder(V5))
+        rows = [row('Byvegen', '4624', 60.191, 5.471), row('Leitet', '4624', 60.201, 5.631), row('Rytroa', '3430', 62.501, 11.221)]
+        out, home = S.assign(rows)
+        self.assertEqual(home, {self.WEST: 4624, 'FUSA': 4624})
+        self.assertEqual([k for k, *_ in out], [self.WEST, 'FUSA', 'OS'])
+
+    def test_a_row_with_its_own_number_near_is_not_merged(self):
+        S = settle.Settler(self.TREE, self.RECORDS, {3430: ['Os'], 4623: ['Os']}, settle.folder(V5))
+        out, home = S.assign([row('Byvegen', '4623', 60.191, 5.471), row('Rytroa', '3430', 62.501, 11.221)])
+        self.assertEqual((home, [k for k, *_ in out]), ({'FUSA': 4623}, [self.WEST, 'OS']))
+
+
 class Gmina(unittest.TestCase):
     """Poland: the boundary of a rural gmina is `gmina X` in OSM, X (GMINA) or X on the card."""
     TREE = {'LIPNO': ((6, 1, 1), {'LIPNO': 0}), 'LIPNO (GMINA)': ((6, 1, 2), {'WOLA': 0}), 'OSIEK': ((6, 1, 3), {'OSIEK': 0}),

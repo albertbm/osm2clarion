@@ -224,6 +224,7 @@ class Settler:
                     self.sibling.setdefault(self.municipality_key(key), {})[tree[k][0][:-1]] = k
         shared = {k for rows in self.among.values() for k in rows}
         self.merged = sorted(set(tree) - set(self.kunta_of.values()) - shared)
+        self.shared = sorted(shared)
         self.streets = collections.defaultdict(lambda: collections.defaultdict(list))
         self.listed = collections.defaultdict(set)      # (kunta, name, link): its settlements
         self.spot = collections.defaultdict(list)       # (kunta, lat, lon): (settlement, name, link)
@@ -240,7 +241,10 @@ class Settler:
         self.real = {k: Centres([(la, lo, s) for la, lo, s in v if s != self.none[k]]) for k, v in located.items()}
 
     def merged_home(self, lat, lon, keys):
-        """{merged kunta: the municipality key most of its record positions fall nearest to}."""
+        """{merged kunta: the municipality key most of its record positions fall nearest to}.
+        A row that shares its name with another counts as merged when no address of a key
+        with that name is near its records: Norway's 2020 mergers took SANDE in Vestfold, OS
+        in Hordaland, BØ in Telemark and LARDAL, and each name lives on in another county."""
         known = keys != ''
         if not known.any():
             return {}
@@ -248,13 +252,29 @@ class Settler:
         plane = addr_links.Plane(lon, lat)
         tree = shapely.STRtree(plane.points(lon, lat))
         out = {}
-        for k in self.merged:
+        named = collections.defaultdict(list)     # shared row: the addresses of the keys with its name
+        shared = set(self.shared)
+        if shared:
+            at = collections.defaultdict(list)
+            for j, key in enumerate(keys):
+                if key in self.among:
+                    at[key].append(j)
+            for key, js in at.items():
+                for k in self.among[key]:
+                    named[k] += js
+        for k in self.merged + self.shared:
             pts = sorted({(la, lo) for la, lo, _ in self.located.get(k, ())})
             if not pts:
                 continue
+            here = plane.points([p[1] for p in pts], [p[0] for p in pts])
+            if k in named:
+                own = shapely.STRtree(plane.points(lon[named[k]], lat[named[k]]))
+                if len(own.query_nearest(here, max_distance=MERGED_REACH)[1]):
+                    continue
+            elif k in shared:
+                continue
             # no address that near: the rows cover an area the kunta is not in
-            got = tree.query_nearest(plane.points([p[1] for p in pts], [p[0] for p in pts]),
-                                     max_distance=MERGED_REACH)[1]
+            got = tree.query_nearest(here, max_distance=MERGED_REACH)[1]
             if len(got):
                 counts = collections.Counter(keys[j] for j in got)
                 out[k] = min(counts, key=lambda key: (-counts[key], isinstance(key, str), key))
