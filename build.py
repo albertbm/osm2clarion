@@ -962,8 +962,21 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         checks.append((13, tool('card_check.py'), '--tiles', *ours, '--lev', lev_cells, '--roads', roads))
         # with background_level6 the background step draws level 6 (one record for the whole card) from OSM
         redrawn = ['--redrawn', '6'] if B.get('background') and B.get('background_level6') else []
-        checks.append((3, tool('card_check.py'), '--card', part, '--base', base, '--cells', ','.join(cells), *redrawn))
+        # where the base card's level 5 crosses a border of a built country, ours must too
+        if recipe:
+            outlines = ['%s=%s' % (q.name, q.path('inside.wkb')) for q in countries]
+            extracts = [q.path('bg.pickle') for q in countries]
+        else:
+            outlines = ['%s=%s' % (P.name, j('bg-inside.wkb'))] * os.path.exists(j('bg-inside.wkb'))
+            extracts = [j('bg.pickle')] * os.path.exists(j('bg.pickle'))
+        borders = ['--borders', *outlines] if outlines and B.get('coarse_graph') else []
+        checks.append((3, tool('card_check.py'), '--card', part, '--base', base, '--cells', ','.join(cells), *redrawn, *borders))
         checks.append((9, tool('drive_check.py'), '--tiles', *ours, '--lev', lev_cells))
+        if osm_names() and extracts:
+            # every label drawn from OSM reads as its name, letter for letter
+            checks.append((4, tool('label_check.py'), '--names', *extracts, '--tiles', *ours, '--lev', lev_out,
+                           '--base-tiles', *[os.path.join(fac, c + '.DAT') for c in cells],
+                           '--base-lev', os.path.join(fac, 'LEV3456R.DAT')))
         checks += search_checks()
         for _, _, _, sub in others:
             checks += sub['checks']()

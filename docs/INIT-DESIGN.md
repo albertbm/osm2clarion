@@ -45,7 +45,7 @@ Parts of `profiles/iceland.toml` and `profiles/finland.toml`, by origin:
 | `[units.NAME] version` | `"14/11/17/01"` | Generated from `cardinfo`. It reads the DATA VERSION stamped into the base card's tiles |
 | `[units.NAME] base`, `icode`, `consent_cmd` | Local file | Asked. Paths on the user's machine |
 | `[targets]` | volume names, 2014/2017 retarget | Generated from DB_INFO.TXT. The retarget table is Iceland-specific and is not needed for an update |
-| `[roads]` tuning | `simplify_metres = 2`, `l2_classes`, `lift_routes` | Copied from the template. `lift_routes` (numbered routes forced to level 4) is per country. Default empty |
+| `[roads]` tuning | `simplify_metres = 2`, `l2_classes`, `lift_routes` | Copied from the template. `lift_routes` (numbered routes forced to level 4) is per country. Default empty. `level5_routes` (routes the card has on level 5 that are no E-roads) is read off the card by hand and not generated |
 | `speed_unit` | `"mph"` for the UK | Generated from a small table: UK, US-market cards use mph |
 | `[addr]` | `source = "osm"` | Generated for OSM. A register needs its reader (section 4) |
 | `[shift]`, `bounds` | Iceland, west of -20 deg | Generated only if the country is outside the card's database box. Needs the box from the base card's header. Rare. The wizard refuses these in v1 |
