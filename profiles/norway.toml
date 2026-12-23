@@ -27,7 +27,9 @@ background_admin = "4,7"   # admin_level of fylke and kommune
 osm = "build/norway-latest.osm.pbf"
 
 [areas.norway]
-relations = [2978650]    # admin_level 2, the mainland; Svalbard lies off the card
+# Fastlands-Norge. The admin_level 2 relation (2978650) also holds Bouvet Island's sea border,
+# which the Geofabrik extract lacks, so it never closes as an area.
+relations = [1059668]
 bbox = [4.0, 57.7, 31.5, 71.4]   # lon_min, lat_min, lon_max, lat_max
 # The card's tiles with Norwegian roads at level 1 (country 578 on the road records, counted on
 # QSD-357-101 on 23 Dec 2026). B60R048R and B68R048R hold the Pasvik valley and East Finnmark
