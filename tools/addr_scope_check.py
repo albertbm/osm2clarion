@@ -71,6 +71,8 @@ class Comparison:
     base_total: int
     row_share: float
     big_scope: int
+    kunta_rows: int = 0      # base street rows under the lost kunta prefixes
+    kunta_limit: int = 0
 
     @property
     def lost_rows(self) -> int:
@@ -85,18 +87,20 @@ class Comparison:
         return {k: n for k, n in self.newly_empty.items() if n >= self.big_scope}
 
     def passes(self) -> bool:
-        return not self.lost_kuntas and self.share <= self.row_share and not self.big
+        return self.kunta_rows <= self.kunta_limit and self.share <= self.row_share and not self.big
 
 
 def compare(base: Coverage, image: Coverage, base_scopes: set[Ladder], image_scopes: set[Ladder],
-            row_share: float, big_scope: int) -> Comparison:
+            row_share: float, big_scope: int, lost_rows: int = 0) -> Comparison:
     base_empty = base_scopes - base.populated
     image_empty = (base_scopes | image_scopes) - image.populated
     scopes = base_scopes | image_scopes
     parents = {k[:n] for k in scopes for n in range(1, len(k))}
     newly = {k: base.rows[k] for k in image_empty - base_empty - parents}
-    return Comparison(base_empty, image_empty, base.kuntas - image.kuntas, newly, base.total,
-                      row_share, big_scope)
+    lost = base.kuntas - image.kuntas
+    # a lost prefix with no base row would pass any limit: it counts as one
+    return Comparison(base_empty, image_empty, lost, newly, base.total, row_share, big_scope,
+                      sum(max(1, base.rows[k]) for k in lost), lost_rows)
 
 
 def probe_ladders(a: addre_io.Addre, ladders: list[Ladder]) -> dict[str, Counter[Ladder]]:
@@ -183,6 +187,8 @@ def main() -> int:
                     help='most base street rows allowed in newly empty scopes, as a share of all base rows (default 0.01)')
     ap.add_argument('--big-scope', type=int, default=100,
                     help='fail if any newly empty scope held at least this many base rows (default 100)')
+    ap.add_argument('--lost-rows', type=int, default=0,
+                    help='most base street rows the lost kunta prefixes may hold between them (default 0: none may be lost)')
     ap.add_argument('--icode', help="the icode step's folder: send the base card's ladders through its moves.json")
     args = ap.parse_args()
     if not 0 <= args.row_share <= 1:
@@ -197,7 +203,7 @@ def main() -> int:
             raise ValueError('country ordinal or tier labels changed for ISO %d' % args.iso)
     except (KeyError, FileNotFoundError, ValueError) as exc:
         raise SystemExit('address scope check failed: %s' % exc) from None
-    diff = compare(base, image, base_scopes, scopes, args.row_share, args.big_scope)
+    diff = compare(base, image, base_scopes, scopes, args.row_share, args.big_scope, args.lost_rows)
     print('ISO %d (ordinal %d), %d address tiers' % (args.iso, ordinal, len(labels)))
     for path, scope_count, empty, sample in (
         (args.base, len(base_scopes), diff.base_empty, base_probes),
@@ -211,7 +217,8 @@ def main() -> int:
           % (len(diff.newly_empty), diff.lost_rows, diff.base_total, 100 * diff.share,
              100 * diff.row_share, len(diff.lost_kuntas)))
     if diff.lost_kuntas:
-        print('  lost: %s' % ', '.join(map(dotted, sorted(diff.lost_kuntas))))
+        print('  lost: %s (%d base rows, allowed %d)' % (', '.join(map(dotted, sorted(diff.lost_kuntas))),
+                                                       diff.kunta_rows, diff.kunta_limit))
     for k, n in sorted(diff.newly_empty.items(), key=lambda kv: (-kv[1], kv[0]))[:5]:
         print('  largest newly empty: %s (%d base rows)%s' % (dotted(k), n, ' [big]' if n >= diff.big_scope else ''))
     print('PASS' if diff.passes() else 'FAIL')

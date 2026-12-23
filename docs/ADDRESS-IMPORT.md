@@ -181,5 +181,7 @@ roads with one town's street search, for testing the search on a small file.
 For a country-wide address build, the `check` step compares the ADDRE ladders against
 the base card after resolving their road references. It allows a rise in empty city
 scopes of up to 5% of the base's scope count and requires every base municipality
-prefix to retain streets. To compare two existing images, run
+prefix to retain streets. Where the road set cannot reach a municipality row, `[addr]
+scope_lost_rows` is the number of base street rows such rows may hold between them
+(Denmark: 2, for Christiansø, which takes no cars). To compare two existing images, run
 `uv run python tools/addr_scope_check.py IMAGE --base BASE --iso N`.
