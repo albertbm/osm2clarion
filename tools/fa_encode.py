@@ -186,8 +186,13 @@ LEVEL5_SHARE = 0.44
 # Level 5 falls with the class: motorway and trunk km are on it at 79% (QY7) and 84% (QY8) of
 # their level-4 km, the next class at 18 and 25%, the one after at 9 and 15%.
 LEVEL5_TOP = 3         # routes of this class or better go first
-# E-roads are on it almost whole: in Finland on the 2014 QY7 card 5,038 of the 5,264 level-4 km
-# labelled with an E number (96%), against 1,559 of 6,824 km (23%) of the other numbered roads.
+# E-roads are on it almost whole, in every class: of the level-4 road km the 2014 QY7 card labels
+# with an E number, level 5 has 97% in Finland (class 4: 102 of 103 km), 98% in Sweden, 87% in
+# Norway and 97% in Denmark, against 23, 33, 19 and 4% of the other numbered roads.
+# The rest of the card's level 5 follows a road class OSM has no tag for (Finland: 6, 23, 22, 16
+# and 13, not 2, 10, 11 or 12). A profile names the routes that must be on it, taken before the
+# others ([roads] level5_routes): those the card has on level 5 across a border.
+LEVEL5_FIRST = frozenset()
 LEVEL5_ROUTES = None   # pick_level5 sets it; None puts every level-4 road on level 5
 PIECES = None          # pick_level5 sets it: {way id: levels} of the unnumbered pieces kept
 OFF5 = frozenset()     # pick_level5 sets it: ways of a level-5 route left on level 4
@@ -263,7 +268,10 @@ def way_routes(w):
     """The routes a way is on: those of its ref, then the E-roads of its int_ref. Finland tags
     the national number alone as ref (E4 from Keminmaa to Tornio is ref=29, int_ref=E 4)."""
     out = routes(w.get('ref') or '')
-    return out + [r for r in routes(w.get('int_ref') or '') if re.fullmatch(r'E\d+', r) and r not in out]
+    for r in routes(w.get('int_ref') or ''):
+        m = re.fullmatch(r'E0*(\d+)', r)          # E 04 and E 4 are one road
+        if m and 'E' + m.group(1) not in out: out.append('E' + m.group(1))
+    return out
 
 def route_rank(route):
     """E-roads first, then numbers by tier, fewest digits first."""
@@ -354,8 +362,8 @@ def stubs(lifted, ways, limit=None):
 
 def pick_level5(ways, share=LEVEL5_SHARE):
     """Set PIECES and LEVEL5_ROUTES. Level 4 keeps the unnumbered pieces between its roads;
-    level 5 takes whole routes, the better class first and then by route_rank, until it has
-    `share` of the level-4 road km, then the pieces between its own roads and the ferries that
+    level 5 takes whole routes, LEVEL5_FIRST and the E-roads, then the better class first by
+    route_rank, until it has `share` of the level-4 road km, then the pieces between its own roads and the ferries that
     land on them. Returns (level-5 km, level-4 km), ferries counted in both."""
     global LEVEL5_ROUTES, PIECES, OFF5, OFF4, ON5
     LEVEL5_ROUTES, PIECES, OFF5, OFF4, ON5 = set(), {}, frozenset(), frozenset(), frozenset()
@@ -372,10 +380,10 @@ def pick_level5(ways, share=LEVEL5_SHARE):
     per = collections.defaultdict(list)
     for w in numbered:
         for r in way_routes(w): per[r].append(w)
-    tier = {r: max(route_class(per[r]), LEVEL5_TOP) for r in per}
+    tier = {r: LEVEL5_TOP if route_rank(r)[0] == 0 else max(route_class(per[r]), LEVEL5_TOP) for r in per}
     taken = set()
-    for r in sorted(per, key=lambda r: (tier[r], route_rank(r))):
-        if km5 >= share * road4: break
+    for r in sorted(per, key=lambda r: (r not in LEVEL5_FIRST, tier[r], route_rank(r))):
+        if km5 >= share * road4 and r not in LEVEL5_FIRST: break
         LEVEL5_ROUTES.add(r)
         for w in per[r]:
             if id(w) not in taken: taken.add(id(w)); km5 += way_km(w['nodes'])

@@ -62,6 +62,9 @@ l2_simplify_metres = 5
 l2_graph = true
 lift_secondary = false     # numbered secondary roads stay off level 4, as nearly all do on the factory cards
 lift_routes = []           # route numbers that go on level 4 whatever their class
+# Route numbers on level 5 before any other. Road 92 crosses to Norway at Karigasniemi on level 5
+# on the 2014 card (65 km, with Norway's 92 beyond); it is no E-road and its number comes late.
+level5_routes = ["92"]
 speed_unit = "km/h"
 
 [addr]
