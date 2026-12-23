@@ -462,6 +462,14 @@ class TestNames(unittest.TestCase):
         self.assertEqual(bg_osm.fold('Kárášjohka'), b'K\xc1R\xc1SJOHKA')
         self.assertEqual(bg_osm.fold('Weißensee'), b'WEISSENSEE')
 
+    def test_fold_spells_a_letter_latin1_lacks_as_a_road_name_does(self):
+        # the 2014 card's own labels: GYÔR, HÓDMEZÔVÁSÁRHELY, LODZ; CUNOJOHKA for Čunojohka
+        self.assertEqual(bg_osm.fold('Győr'), b'GY\xd4R')
+        self.assertEqual(bg_osm.fold('Čunojohka'), b'CUNOJOHKA')
+        self.assertEqual(bg_osm.fold('Ruŋgu'), b'RUNGU')               # no letter is dropped
+        self.assertEqual(bg_osm.fold('Ađevuopmi'), bg_osm.clarion_format.X08_02.text('AĐEVUOPMI'))
+        self.assertEqual(bg_osm.fold('Pasvikelva Патсойоки'), b'PASVIKELVA')
+
     def test_fold_keeps_every_letter_on_a_utf8_format(self):
         self.assertEqual(bg_osm.fold('Glæsibær', unicode=True), 'GLÆSIBÆR'.encode('utf-8'))
         self.assertEqual(bg_osm.fold('Grundargerðisgarður', unicode=True), 'GRUNDARGERÐISGARÐUR'.encode('utf-8'))
