@@ -8,7 +8,10 @@
 
 Each ROADS.json is osm_roads.py's output for one country, made with --country and
 --cut-at-border, so every way names its country and ends at its border. The lists are joined
-in the order given. A piece another list already has, same way and same points, is left out.
+in the order given. A piece another list already has, same way and same points, is left out,
+and so is a ferry piece between the same two points as another ferry way: Judaberg (NO) has
+two crossings drawn four times each, 17 link ends at the quay where a node holds 15, and no
+stock QY7 node has more than 4 ferry link ends (B58R060R).
 The report counts the border points: where a way of one country ends on the end of the same
 way in another, which is where rd_build.py makes the node the two sides share.
 --turns joins osm_turns.py restriction lists the same way.
@@ -148,11 +151,36 @@ def box_of(pts):
     return [min(q[0] for q in pts), min(q[1] for q in pts), max(q[0] for q in pts), max(q[1] for q in pts)]
 
 
+QUAY_ENDS = 6     # ferry link ends at one point: the stock QY7 most (B58R050R; Tallinn and Rügen 5)
+
+
+def crowded(ways):
+    """Ids of the ferry ways to leave out so no point has more than QUAY_ENDS ferry ends, the
+    longest first: the factory calls at island quays one after another (Finnøy on stock
+    B58R060R: 2 ferry ends at each of seven quays), where OSM draws a leg from the hub to each."""
+    length: dict = collections.defaultdict(float)
+    for w in ways:
+        if w['hw'] == 'ferry': length[w['id']] += sum(_metres(a, b) for a, b in zip(w['nodes'], w['nodes'][1:]))
+    out = set()
+    while True:
+        at = collections.defaultdict(set)
+        n = collections.Counter()
+        for w in ways:
+            if w['hw'] != 'ferry' or w['id'] in out: continue
+            for q in (tuple(w['nodes'][0]), tuple(w['nodes'][-1])):
+                n[q] += 1; at[q].add(w['id'])
+        full = [q for q, k in n.items() if k > QUAY_ENDS]
+        if not full: return out
+        q = max(full, key=lambda q: (n[q], q))
+        out.add(max(at[q], key=lambda i: (length[i], i)))
+
+
 def join(sets, cells=None, plan=None, decided=None):
     """(ways, report lines) from the road sets, in order. cells: the cells the card is built in.
     plan: {'water': [...], 'gone': [piece_key]} of a whole join, used in place of deciding;
     decided, a dict, gets that of this join."""
     out, seen, dropped = [], set(), 0
+    lines, twins = {}, 0     # a ferry between the same two points under another id is one crossing, not two
     if plan is None:
         water, wet, off = ferry_water(sets, cells)
     else:
@@ -165,11 +193,20 @@ def join(sets, cells=None, plan=None, decided=None):
                 raise SystemExit('way %s names no country: make each road set with osm_roads.py --country' % w.get('id'))
             key = (w['id'], tuple(map(tuple, w['nodes'])))
             if key in seen: dropped += 1; continue
+            if w['hw'] == 'ferry':
+                ends = frozenset((key[1][0], key[1][-1]))
+                if lines.setdefault(ends, w['id']) != w['id']: twins += 1; continue
             seen.add(key); out.append(w)
     gone_keys = []
+    if plan is None:
+        many = crowded(out)
+        if many:
+            gone_keys += [piece_key(w) + [box_of(w['nodes'])] for w in out if w['id'] in many]
+            out = [w for w in out if w['id'] not in many]
+            wet.append('ferry: %d ways left out at quays with more than %d ferry ends' % (len(many), QUAY_ENDS))
     if off:
         gone = stranded(out, off)
-        gone_keys = [piece_key(w) + [box_of(w['nodes'])] for i, w in enumerate(out) if i in gone]
+        gone_keys += [piece_key(w) + [box_of(w['nodes'])] for i, w in enumerate(out) if i in gone]
         out = [w for i, w in enumerate(out) if i not in gone]
         if gone: wet.append('ferry water: %d pieces of those ferries meet no road now and are left out' % len(gone))
     if plan is not None and plan['gone']:
@@ -191,6 +228,7 @@ def join(sets, cells=None, plan=None, decided=None):
     report.append('%d ways lie in more than one country, %d border points where their pieces meet' % (crossing, meet))
     report += wet
     if dropped: report.append('%d pieces left out, already in an earlier set' % dropped)
+    if twins: report.append('%d ferry pieces left out, between the same two points as another ferry way' % twins)
     return out, report
 
 

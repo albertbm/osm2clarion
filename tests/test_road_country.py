@@ -407,6 +407,24 @@ class TestFerryWater(unittest.TestCase):
         self.assertEqual([w for w in ways if w['id'] == 1], [])
         self.assertIn('ferry water: 3 pieces the whole join dropped are left out', report)
 
+    def test_a_ferry_drawn_twice_is_one_crossing(self):
+        a = self.way(1, [(5.0, 59.0), (5.05, 59.02), (5.1, 59.0)], 578)
+        b = self.way(2, [(5.1, 59.0), (5.05, 59.03), (5.0, 59.0)], 578)
+        c = self.way(3, [(5.0, 59.0), (5.2, 59.1)], 578)
+        ways, report = roads_join.join([[a, b, c]])
+        self.assertEqual(sorted(w['id'] for w in ways), [1, 3])
+        self.assertIn('1 ferry pieces left out, between the same two points as another ferry way', report)
+
+    def test_a_crowded_quay_keeps_its_shortest_legs(self):
+        hub = (5.88, 59.17)
+        legs = [self.way(10 + k, [hub, (5.88 + 0.01 * (k + 1), 59.2 + 0.01 * k)], 578) for k in range(8)]
+        ways, report = roads_join.join([legs])
+        self.assertEqual(sorted(w['id'] for w in ways), list(range(10, 16)))
+        self.assertIn('ferry: 2 ways left out at quays with more than 6 ferry ends', report)
+        plan = {}
+        roads_join.join([legs], decided=plan)
+        self.assertEqual(sorted(k[0] for k in plan['gone']), [16, 17])
+
     def test_a_set_without_water_joins_as_before(self):
         a = [self.way(1, [(0.0, 0.0), (1.0, 0.0)], 246)]
         self.assertEqual(roads_join.join([a])[1], ['country 246: 1 pieces',
