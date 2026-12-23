@@ -395,10 +395,13 @@ class Settler:
 
     @staticmethod
     def _same_name(recs, lat, lon):
-        """(settlement per point, the factory positions that gave it)."""
+        """(settlement per point, the factory positions that gave it). A street with no
+        located record gives the place its unlocated ones are filed under, so _others still
+        finds a settlement that lists the same links (Aarhus: CITY's 348 records, none with a
+        position, 347 of them under AARHUS C too)."""
         pos = [(la, lo, s) for s, la, lo in recs if la is not None]
         if not pos:
-            return [best(collections.Counter(s for s, _, _ in recs))] * len(lat), [()] * len(lat)
+            return [best(collections.Counter(s for s, _, _ in recs))] * len(lat), [((None, None),)] * len(lat)
         return zip(*Centres(pos).nearest(lat, lon, spots=True))
 
 
