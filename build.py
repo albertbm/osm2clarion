@@ -997,7 +997,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         cfg = merge(P.raw, local or {})
         cfg['build'] = {k: v for k, v in cfg.get('build', {}).items() if k != 'jobs'}     # how many at once changes no file
         lead = dict(prof=prof, B=B, cfg=cfg, iso=P.country, fmt=P.fmt)
-        made = {c: store_build.Cell(c, countries, lead, root, j('cells'), base_key()) for c in cells}
+        made = {c: store_build.Cell(c, countries, lead, root, j('cells'), base_key(), os.path.join(work, 'ferries.json'))
+                for c in cells}
 
         def cell_step(c):
             def fn():
@@ -1006,15 +1007,16 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             return fn
 
         def join_all():
-            """Every country's roads as one, for the coarse file and the checks."""
+            """Every country's roads as one, for the coarse file and the checks, and what that
+            decided about the ferries, which the cells take (their own join sees too few countries)."""
             for q in countries:
                 q.need('roads')
             def fn(part):
-                run(tool('roads_join.py'), '--cells', ','.join(cells), os.path.join(part, 'roads.json'),
-                    *[q.path('roads.json') for q in countries])
+                run(tool('roads_join.py'), '--cells', ','.join(cells), '--ferries', os.path.join(part, 'ferries.json'),
+                    os.path.join(part, 'roads.json'), *[q.path('roads.json') for q in countries])
                 run(tool('roads_join.py'), '--turns', os.path.join(part, 'turns.json'), *[q.path('turns.json') for q in countries])
             store.step(work, 'join', store.key(['join', cells, [q.keys['roads'] for q in countries],
-                                                 store_build.code('roads_join.py')]), ['roads.json', 'turns.json'], fn)
+                                                 store_build.code('roads_join.py')]), ['roads.json', 'turns.json', 'ferries.json'], fn)
 
         def strip_lev():
             same_base()
@@ -1059,7 +1061,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             background_apply(prof, j('bg.pickle'), B, [(lev_roads, lev_out)])
 
         return [('factory', factory), *[('country.' + q.name, q.steps(run)) for q in countries],
-                *[('cell.' + c, cell_step(c)) for c in cells], ('join', join_all), ('strip', strip_lev),
+                ('join', join_all), *[('cell.' + c, cell_step(c)) for c in cells], ('strip', strip_lev),
                 ('coarse', coarse_all), ('background', background_lev), ('icode', icode),
                 *search, *joined, ('master', master), ('card', card_step), ('neighbours', neighbours),
                 ('font', font_step), ('cws', cws_step), ('check', check)]
