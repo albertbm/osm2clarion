@@ -231,6 +231,7 @@ class TestScopeLimits(unittest.TestCase):
         self.assertEqual(build.scope_limits({'addr': {'scope_row_share': 0.03, 'scope_big': 1200}}),
                          ['--row-share', '0.03', '--big-scope', '1200'])
         self.assertEqual(build.scope_limits({'addr': {'scope_big': 300}}), ['--big-scope', '300'])
+        self.assertEqual(build.scope_limits({'addr': {'scope_lost_rows': 2}}), ['--lost-rows', '2'])
 
     def test_the_defaults_stand_where_a_profile_sets_none(self):
         self.assertEqual(build.scope_limits({}), [])

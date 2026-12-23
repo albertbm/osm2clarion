@@ -127,10 +127,10 @@ def keep_or_write(path, data):
 
 
 def scope_limits(raw):
-    """addr_scope_check.py's limits from [addr] scope_row_share and scope_big, where the profile sets them:
-    a source that knows fewer streets than the card's leaves more of its scopes empty."""
+    """addr_scope_check.py's limits from [addr] scope_row_share, scope_big and scope_lost_rows, where the
+    profile sets them: a source that knows fewer streets than the card's leaves more of its scopes empty."""
     addr = raw.get('addr', {})
-    return [v for key, flag in (('scope_row_share', '--row-share'), ('scope_big', '--big-scope'))
+    return [v for key, flag in (('scope_row_share', '--row-share'), ('scope_big', '--big-scope'), ('scope_lost_rows', '--lost-rows'))
             if addr.get(key) is not None for v in (flag, str(addr[key]))]
 
 

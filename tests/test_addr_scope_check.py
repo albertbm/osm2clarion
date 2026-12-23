@@ -55,7 +55,7 @@ class Coverage(unittest.TestCase):
     def run_case(self, tiny_rows, town_rows, image_ladders, **kw):
         base = scope.coverage([self.tiny] * tiny_rows + [self.town] * town_rows + [self.other] * 1000, 5)
         image = scope.coverage(image_ladders, 5)
-        return scope.compare(base, image, self.scopes, self.scopes, kw.get('share', 0.01), kw.get('big', 100))
+        return scope.compare(base, image, self.scopes, self.scopes, kw.get('share', 0.01), kw.get('big', 100), kw.get('lost', 0))
 
     def test_small_empty_scope_passes(self):
         diff = self.run_case(2, 50, [self.town] * 50 + [self.other] * 1000)
@@ -77,6 +77,15 @@ class Coverage(unittest.TestCase):
         diff = self.run_case(1, 1, [self.tiny, self.town], share=1.0)
         self.assertEqual(diff.lost_kuntas, {self.b})
         self.assertFalse(diff.passes())
+
+    def test_a_lost_kunta_within_the_profile_limit_passes(self):
+        # Christiansø: two street rows on the card, no road a car may use in OSM
+        image = [self.other] * 1000
+        diff = self.run_case(1, 1, image)
+        self.assertEqual((diff.lost_kuntas, diff.kunta_rows), ({self.a}, 2))
+        self.assertFalse(diff.passes())
+        self.assertTrue(self.run_case(1, 1, image, lost=2).passes())
+        self.assertFalse(self.run_case(1, 2, image, lost=2).passes())
 
 
 class EncodedLadders(unittest.TestCase):
