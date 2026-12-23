@@ -195,9 +195,14 @@ LEVEL5_PART = 0.05     # a separate part stays on level 5 from this share of its
 OFF4 = frozenset()     # pick_level5 sets it: numbered ways left off the coarse levels
 # A carriageway through a junction can carry a number of its own that is no level-5 route, between
 # two roads that are: without it level 5 has a gap a route falls into (S52 alone on the eastbound
-# road of the A4 junction west of Krakow, between A4 and S52;7). A short run of top-class ways
-# with both ends on level 5 goes up with them.
+# road of the A4 junction west of Krakow, between A4 and S52;7). A short run of ways of the level-5
+# route classes (LINK5_TOP or better) with both ends on level 5 goes up with them. On the 13 stock
+# QY7 tiles of FI, SE, NO and DK no class 1-3 road of another number lies between two level-5
+# roads: the factory numbers the piece as the route (route 25 runs on to E6 at Halmstad, where OSM
+# has the 0.4 km between as E 6.05 alone). Class 4 and 5 runs of another number stay off: 3 of
+# 5 and 11 of 12 there.
 LINK5_KM = 3.0
+LINK5_TOP = 3
 ON5 = frozenset()      # pick_level5 sets it: ways of no level-5 route that join two level-5 roads
 # {way id: levels} of a road set made of countries picked one by one (way_levels); when set,
 # it is the pick, and LEVEL5_ROUTES, PIECES and the rest are not read
@@ -380,7 +385,7 @@ def pick_level5(ways, share=LEVEL5_SHARE):
     OFF5 |= stubs(roads5 + pieces5, ways)
     roads5 = [w for w in roads5 if w['id'] not in OFF5]
     pieces5 = bridging([w for w in pieces5 if w['id'] not in OFF5], roads5)
-    rest = [w for w in numbered if id(w) not in taken and CLASSES.get(w['hw'], DEFAULT)[1] == 1]
+    rest = [w for w in numbered if id(w) not in taken and CLASSES.get(w['hw'], DEFAULT)[1] <= LINK5_TOP]
     links = [w for part in parts(rest) for w in bridging(part, roads5 + pieces5)
              if sum(way_km(v['nodes']) for v in part) < LINK5_KM]
     ON5 = frozenset(w['id'] for w in links)
