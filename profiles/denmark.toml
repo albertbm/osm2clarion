@@ -59,6 +59,9 @@ source = "register"
 register = "dar"
 admin_level = 7
 town_first = true
+# Christiansø has a row of its own on the card, with two street rows. The island takes no cars
+# and OSM has no road to drive on there, so that row goes empty.
+scope_lost_rows = 2      # addr_scope_check.py --lost-rows (default 0)
 box = [54.5, 57.9, 7.9, 15.3]   # lat_min, lat_max, lon_min, lon_max
 
 [data]
