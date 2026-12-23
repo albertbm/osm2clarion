@@ -1,7 +1,7 @@
-# Norway, built on a QY7 (X08-02-00) European card, everything from OSM.
+# Norway, built on a QY7 (X08-02-00) European card.
 #
-# Norway lies inside the shipped database box, so no shift. Roads, background, names and
-# street search all come from the OSM extract; no register file is read.
+# Norway lies inside the shipped database box, so no shift. Roads, background and names come
+# from the OSM extract, street search from Kartverket's address register.
 
 name = "norway"
 description = "Norway on the 2014 QY7 European database"
@@ -54,15 +54,22 @@ lift_routes = []
 speed_unit = "km/h"
 
 [addr]
-# addr:* tags of the extract. A kommune is OSM admin_level 7; an address goes to the kommune
-# whose boundary holds it, and to the settlement the card's street file points to. Kartverket's
-# open address register (Matrikkelen, CC BY 4.0) is not read yet.
-source = "osm"
+# Kartverket's "Matrikkelen - Adresse", CC BY 4.0, credit "Kartverket": the EPSG:4258 CSV from
+# nedlasting.geonorge.no, turned into [data] addresses by tools/addr/register_csv.py kartverket.
+# Street addresses only. An address goes to the kommune its kommunenummer names (OSM
+# admin_level 7 boundaries carry the same number as ref), and to the settlement the card's
+# street file points to; town_first takes the postal town where the number names no kommune.
+source = "register"
+register = "kartverket"
 admin_level = 7
 town_first = true
-place_streets = true
-joined = 0.65            # as Sweden: OSM does not know every house
+# 83.9% of neighbouring ranges join (23 Dec 2026), from the register as from OSM, whose Norwegian
+# addresses are an import of it. Why that is under the 90% default is not looked into yet.
+joined = 0.82            # addr_resolve.py --joined (default 0.9)
 box = [57.7, 71.4, 4.0, 31.5]   # lat_min, lat_max, lon_min, lon_max
+
+[data]
+addresses = "build/kartverket-norway.csv"
 
 [targets]
 default = "v2014"

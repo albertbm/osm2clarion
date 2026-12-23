@@ -5,7 +5,7 @@ The column names and the box come from config['addr'] - this module reads the Ic
 Stadfangaskra register (source = "register", register = "stadfangaskra": columns N_HNIT_WGS84,
 E_HNIT_WGS84, HEITI_NF, HEITI_TGF, SVFNR, HUSNR, BOKST, POSTNR; a ';'-delimited postcode
 register). source = "osm" (the pbf at [data] pbf) and register = "ryhti" (a Ryhti CSV at
-[data] addresses, Syke, CC BY 4.0) come from addr_sources and yield the same dicts, plus a
+[data] addresses, Syke, CC BY 4.0; "kartverket" and "dar" in its columns) come from addr_sources and yield the same dicts, plus a
 'town' key. A different country's register would need its own reader.
 """
 import csv
@@ -67,7 +67,7 @@ def addresses(path=None, box=None, municipalities=None) -> Iterator[AddrRow]:
         yield from addr_sources.osm_addresses(path or os.path.expanduser(_config_data()['pbf']),
                                               box or _box())
         return
-    if fmt == 'ryhti':
+    if fmt in addr_sources.COMMON:
         yield from addr_sources.ryhti_addresses(path or os.path.expanduser(_config_data()['addresses']),
                                                 None if municipalities is not None else (box or _box()),
                                                 municipalities)

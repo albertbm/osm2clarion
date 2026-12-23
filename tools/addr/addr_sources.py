@@ -8,6 +8,7 @@ its first outer ring. The containing administrative boundary supplies svf.
 
 ryhti: a CSV pulled from the Ryhti open_address service (columns in docs/ADDRESS-IMPORT.md).
 Address data: Syke, Ryhti, CC BY 4.0, https://www.syke.fi/fi/ymparistotieto/kayttolupa-ja-vastuut
+kartverket, dar: Norway's and Denmark's registers in the same CSV, made by register_csv.py.
 """
 import csv
 import re
@@ -24,7 +25,8 @@ from shapely.geometry.base import BaseGeometry
 
 _NUM = re.compile(r'^\s*(\d+)\s*([^\W\d_])?\s*(?:[-–/].*)?$')
 
-REGISTERS = ('stadfangaskra', 'ryhti')     # the CSV layouts a register file can have
+REGISTERS = ('stadfangaskra', 'ryhti', 'kartverket', 'dar')     # the CSV layouts a register file can have
+COMMON = ('ryhti', 'kartverket', 'dar')     # the ones in pull_ryhti's columns, read by ryhti_addresses
 
 
 def source(cfg, default=None):

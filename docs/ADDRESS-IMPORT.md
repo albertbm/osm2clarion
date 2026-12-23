@@ -10,6 +10,8 @@ from: `"register"`, a national address register's CSV at `[data] addresses` in t
 |---|---|---|---|
 | `register` | `stadfangaskra` | Iceland's address register | `[data] addresses`, `[data] postcodes` |
 | `register` | `ryhti` | a CSV pulled from Finland's Ryhti open_address service | `[data] addresses` |
+| `register` | `kartverket` | Norway's address register from Kartverket, in the Ryhti CSV's columns | `[data] addresses` |
+| `register` | `dar` | Denmark's address register (DAR), in the Ryhti CSV's columns | `[data] addresses` |
 | `osm` | | `addr:*` tags on nodes, closed ways and multipolygon relations | `[data] pbf` |
 
 ```toml
@@ -21,7 +23,11 @@ register = "ryhti"
 addresses = "build/ryhti-finland.csv"
 ```
 
-Iceland and Finland both read their registers. The older single key, `format = "osm"` or
+Iceland, Finland, Norway and Denmark read their registers. `tools/addr/register_csv.py`
+turns Kartverket's "Matrikkelen - Adresse" CSV (EPSG:4258, CC BY 4.0, credit "Kartverket") and
+OpenAddresses' copy of DAR (`dk_addresses.csv`, CC BY 4.0, credit "Klimadatastyrelsen") into
+that CSV. DAR's rows name no kommune; the build takes it from the OSM boundary that holds the
+address. The older single key, `format = "osm"` or
 `format = "<register>"`, still reads; a table may not set both. Another country needs one
 more reader that gives the same rows. The flat shape below describes what such a reader has
 to deliver.
