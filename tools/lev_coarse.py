@@ -4,7 +4,7 @@
 west and fill new columns with parcels built from OSM.
 
 Level 4: 2x2-mesh parcels, two pairs per column (background at 2*col+1), record kind 0x3e8.
-Level 5: 8x8-mesh parcels, one pair per column, record kind 0xfa (0xfa0 when empty). Both use 20'/30' code
+Level 5: 8x8-mesh parcels, one pair per column, record kind 0xfa. Both use 20'/30' code
 units and type prefix 0x80xx. Rows are never changed. Rebuilt directories and row blocks
 are written at the end of the file; the section table entry (box, address) is updated.
 
