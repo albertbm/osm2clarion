@@ -1,0 +1,67 @@
+# Norway, built on a QY7 (X08-02-00) European card, everything from OSM.
+#
+# Norway lies inside the shipped database box, so no shift. Roads, background, names and
+# street search all come from the OSM extract; no register file is read.
+
+name = "norway"
+description = "Norway on the 2014 QY7 European database"
+country = 578            # ISO 3166 numeric; every road record carries it
+format = "x08-02"        # QY7 units
+
+[build]
+mode = "area"
+keep_names = false       # the card's place, water and POI labels go; the background step writes today's from OSM
+upper_names = true       # Æ, Ø and Å are Latin-1, so they need no map_letters set (as Sweden)
+turn_restrictions = true
+coarse_graph = true
+sec4 = true
+signposts = true
+inter = true
+point = true
+background = "green,water,built,rail,sites,borders,names"
+background_border = true
+background_level6 = true
+background_admin = "4,7"   # admin_level of fylke and kommune
+
+[source]
+osm = "build/norway-latest.osm.pbf"
+
+[areas.norway]
+relations = [2978650]    # admin_level 2, the mainland; Svalbard lies off the card
+bbox = [4.0, 57.7, 31.5, 71.4]   # lon_min, lat_min, lon_max, lat_max
+# The card's tiles with Norwegian roads at level 1 (country 578 on the road records, counted on
+# QSD-357-101 on 23 Dec 2026). B60R048R and B68R048R hold the Pasvik valley and East Finnmark
+# beside Finland. B58R068R stays the card's: its 60 Norwegian records are one ferry line at sea.
+cells = ["B50R060R", "B58R058R", "B58R060R", "B60R048R", "B60R050R", "B60R058R", "B60R060R",
+         "B68R048R", "B68R050R", "B68R058R"]
+
+[grid]
+# The cells above, listed so that a country-only build needs no base card.
+cells = ["B50R060R", "B58R058R", "B58R060R", "B60R048R", "B60R050R", "B60R058R", "B60R060R",
+         "B68R048R", "B68R050R", "B68R058R"]
+bbox = { lon_min = 4.0, lon_max = 31.5, lat_min = 57.7, lat_max = 71.4 }
+
+[roads]
+simplify_metres = 2
+skip = []
+l2_classes = "wide"
+l2_simplify_metres = 5
+l2_graph = true
+lift_secondary = false
+lift_routes = []
+speed_unit = "km/h"
+
+[addr]
+# addr:* tags of the extract. A kommune is OSM admin_level 7; an address goes to the kommune
+# whose boundary holds it, and to the settlement the card's street file points to. Kartverket's
+# open address register (Matrikkelen, CC BY 4.0) is not read yet.
+source = "osm"
+admin_level = 7
+town_first = true
+place_streets = true
+joined = 0.65            # as Sweden: OSM does not know every house
+box = [57.7, 71.4, 4.0, 31.5]   # lat_min, lat_max, lon_min, lon_max
+
+[targets]
+default = "v2014"
+v2014 = { label = "2014 QY7 European database", volume = "QSD-357-101" }
