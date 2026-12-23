@@ -45,6 +45,9 @@ l2_simplify_metres = 5
 l2_graph = true
 lift_secondary = false
 lift_routes = []
+# Route numbers on level 5 before any other. Road 61 runs to the Norwegian border at Eda on
+# level 5 on the 2014 card (100 km, Norway's road 2 beyond); it is no E-road.
+level5_routes = ["61"]
 speed_unit = "km/h"
 
 [addr]
