@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The road sets of several countries as one, for the cells they share.
 
-    roads_join.py [--cells CELL,CELL,...] OUT.json ROADS.json ROADS.json [...]
-    roads_join.py --turns OUT.json TURNS.json TURNS.json [...]
+    roads_join.py [--cells CELL,CELL,...] OUT.json ROADS.json [ROADS.json ...]
+    roads_join.py --turns OUT.json TURNS.json [TURNS.json ...]
 
 Each ROADS.json is osm_roads.py's output for one country, made with --country and
 --cut-at-border, so every way names its country and ends at its border. The lists are joined
@@ -171,7 +171,7 @@ def main(argv):
     cells = None
     if '--cells' in argv:
         i = argv.index('--cells'); cells = [c for c in argv[i + 1].split(',') if c]; del argv[i:i + 2]
-    if len(argv) < 3: raise SystemExit(__doc__)
+    if len(argv) < 2: raise SystemExit(__doc__)
     sets = []
     for path in argv[1:]:
         with open(path) as f: sets.append(json.load(f))

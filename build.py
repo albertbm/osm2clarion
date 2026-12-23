@@ -9,6 +9,8 @@
     ./build.py doctor [--profile NAME] [--base CARD] [--out OUT.img] [--work DIR] [--osm PBF] [--area NAME,...]
               [--local FILE] [--unit NAME[,NAME]] [--max-age DAYS]
     ./build.py --profile NAME --units ZE1,ZE0,ME0 --out OUT-{unit}-SLUG.img [--base CARD] [--work DIR] [...]
+    ./build.py --recipe FILE --out OUT.img [--work DIR] [--base CARD] [--store DIR] [--only STEP | --from STEP] [--list]
+    ./build.py --recipe FILE --only country.NAME [--store DIR] [--base CARD]
 
 `init` asks about a card image and a country, downloads the extract, and writes a profile and a local
 file under local/ for a country update (see tools/wizard.py, or `build.py init --help`).
@@ -47,6 +49,21 @@ picks the chain:
             own search files (steps NAME.addr, NAME.inter, ...).
             A country that shares the rebuilt cells and is not built keeps a hole there,
             and the neighbours step takes its search files off the card.
+
+--recipe FILE builds a card of several countries in area mode through a store kept between
+builds (tools/store_build.py). FILE is TOML: base and store at the top, then a [[country]] table
+for each country with profile and osm, and area, addresses and local where needed. Each country
+is built once into STORE/countries/<iso>/ (steps country.NAME): its roads cut at its border, its
+own level-5 pick, its background shapes cut at its relation, its facility lists. Each cell is
+built once into STORE/cells/<cell>/ (steps cell.CELL) from the stock tile and the products of the
+countries in it. The rest are the card's steps, in the work folder: the coarse file from every
+cell, which writes its graph words into the work folder's copies of the tiles, each country's
+search files, and the card. Every step keeps a stamp of its inputs, so a run again skips what is
+done and goes on where the last one stopped; a country added or changed redoes its own product,
+its cells and the card. The cells run side by side, each in a build.py of its own, as many at once
+as [build] jobs (or the recipe's jobs) allows. The first country's settings apply in every cell,
+as with --join. --only country.NAME builds that country's product and reads nothing of the
+others: no --out, no other extract, and no base card unless the profile leaves its cells to it.
 
 The card is written as OUT.partial (in generate mode with its manifest as MANIFEST.partial),
 and renamed, with the cards log row, only once the check step passes. A run that starts the card again
@@ -335,12 +352,15 @@ def label_card(part, out):
 
 
 def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=None, cws=(None, None), local=None,
-               partners=(), host=None):
+               partners=(), host=None, recipe=None):
     """The steps for a profile in area mode: factory tiles stay, one area's roads are rebuilt.
     partners: (profile, its path, extract, addresses, local) of each country joined onto the
     card (--join). The map steps then run over every country's cells from their joined roads,
     under this profile's settings; each country's search files are its own steps.
-    host: the work folder of the build this one is a partner of; it reads that one's tiles."""
+    host: the work folder of the build this one is a partner of; it reads that one's tiles.
+    recipe: (store folder, [area of each country]) for build.py --recipe: each country is built
+    once into the store, each cell from the countries in it, and only the card steps run here
+    (store_build.py)."""
     areas = P.areas
     if area is None and len(areas) == 1: area = next(iter(areas))
     if area not in areas:
@@ -357,7 +377,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             raise SystemExit('--join %s: built for %s cards, %s for %s' % (Q.name, Q.fmt.name, P.name, P.fmt.name))
         if 'tree' in Q.raw.get('addr', {}) or 'tree' in P.raw.get('addr', {}):
             raise SystemExit('--join: an [addr.tree] rewrites the one area tree file; not joined yet')
-        sub = dict(area_steps(Q, qprof, base, out, os.path.join(work, Q.name), None, qosm, qaddr, local=qlocal, host=work))
+        sub = dict(area_steps(Q, qprof, base, out, os.path.join(work, Q.name), None, qosm, qaddr, local=qlocal, host=work,
+                              recipe=recipe and (recipe[0], [None])))
         others.append((Q, next(iter(Q.areas.values())), qosm, sub))
     cells = list(dict.fromkeys(own_cells + [c for _, QA, _, _ in others for c in QA['cells']]))
     relations = A['relations'] + [r for _, QA, _, _ in others for r in QA['relations']]
@@ -382,6 +403,13 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     tile_cam = {c: os.path.join(cam_tiles, c + '.DAT') for c in cells}
     mmain = j('MMAIN001.DAT')
     shapes = {c: js(c + '.shapes.json') for c in cells}
+    if recipe:
+        shapes = {c: os.path.join(recipe[0], 'cells', c, c + '.shapes.json') for c in cells}
+
+    def product(name):
+        """A file of this country's product in the store (--recipe)."""
+        assert recipe
+        return os.path.join(recipe[0], 'countries', str(P.country), name)
     signs = {c: j(c + '.signs.json') for c in cells}
     addr_dir, inter_dir, point_dir, ev_dir, frway_dir = j('addr'), j('inter'), j('point'), j('ev'), j('frway')
     addr_area = addr_area or area
@@ -690,9 +718,12 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         same_base()
         os.makedirs(point_dir)
         pois = os.path.join(point_dir, 'pois.json')
-        # an extract reaches past its country; a neighbour's POI would land on the nearest road of ours
-        run(tool('extract_pois.py'), need_osm(), pois, '--relations', ','.join(map(str, A['relations'])),
-            *(['--genres', B['poi_genres']] if B.get('poi_genres') else []))
+        if recipe:
+            shutil.copyfile(product('pois.json'), pois)
+        else:
+            # an extract reaches past its country; a neighbour's POI would land on the nearest road of ours
+            run(tool('extract_pois.py'), need_osm(), pois, '--relations', ','.join(map(str, A['relations'])),
+                *(['--genres', B['poi_genres']] if B.get('poi_genres') else []))
         run(tool('addr/build_point.py'), point_dir, '--profile', prof, '--card', base, '--pois', pois, *icode_arg, *streets_arg,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in own_cells])
 
@@ -706,8 +737,11 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         same_base()
         os.makedirs(ev_dir)
         stations = os.path.join(ev_dir, 'stations.json')
-        run(tool('extract_ev.py'), need_osm(), stations, '--relations', ','.join(map(str, A['relations'])),
-            *(['--plugs', B['ev_plugs']] if B.get('ev_plugs') else []))
+        if recipe:
+            shutil.copyfile(product('stations.json'), stations)
+        else:
+            run(tool('extract_ev.py'), need_osm(), stations, '--relations', ','.join(map(str, A['relations'])),
+                *(['--plugs', B['ev_plugs']] if B.get('ev_plugs') else []))
         run(tool('addr/build_ev.py'), ev_dir, '--profile', prof, '--card', base, '--stations', stations, *streets_arg,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in own_cells])
 
@@ -721,7 +755,10 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         same_base()
         os.makedirs(frway_dir)
         ramps = os.path.join(frway_dir, 'ramps.json')
-        run(tool('extract_frway.py'), need_osm(), ramps, *(['--refs', B['frway_refs']] if B.get('frway_refs') else []))
+        if recipe:
+            shutil.copyfile(product('ramps.json'), ramps)
+        else:
+            run(tool('extract_frway.py'), need_osm(), ramps, *(['--refs', B['frway_refs']] if B.get('frway_refs') else []))
         run(tool('addr/build_frway.py'), frway_dir, '--profile', prof, '--card', base, '--ramps', ramps, *streets_arg,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in own_cells], '--shapes', *[shapes[c] for c in own_cells])
 
@@ -743,6 +780,21 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         twin = P.raw['addr']['tree'].get('twin', {}).get('suffix')
         run(tool('addr/icode_rebuild.py'), base, icode_dir, '--iso', str(P.country), '--spec', spec,
             *(['--twin-suffix', twin] if twin else []))
+
+    def kept_search(name, d, fn):
+        """A search step that is skipped while this country's product and its own cells' tiles
+        are as they were (--recipe): the files point into the shapes of those cells only, and
+        the coarse step's words in them move no offset."""
+        def kept():
+            import store, store_build
+            assert recipe
+            root = recipe[0]
+            q = store_build.Country(P, prof, need_osm(), addresses, local, area, root)
+            tiles = {c: (store.read_stamp(os.path.join(root, 'cells', c), 'tile') or {}).get('key') for c in own_cells}
+            k = store.key(['search', name, q.key(), tiles, merge(P.raw, local or {}), base_key(), addr_area,
+                           store_build.code(*[os.path.relpath(f, TOOLS) for f in glob.glob(os.path.join(TOOLS, 'addr', '*.py'))])])
+            store.dir_step(work, 'search-' + name, k, d, fn)
+        return kept
 
     def addr_card():
         """own_card() and the same of every joined country."""
@@ -932,9 +984,85 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         print('checked; card renamed to', out)
 
     search = [('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway)]
+    if recipe:
+        search = [(n, kept_search(n, d, fn)) for (n, fn), d in zip(search, (addr_dir, inter_dir, point_dir, ev_dir, frway_dir))]
     if host:
         return search + [('files', own_card), ('checks', search_checks)]
     joined = [('%s.%s' % (Q.name, n), sub[n]) for Q, _, _, sub in others for n, _ in search]
+    if recipe:
+        import store, store_build
+        root, areas_of = recipe
+        countries = [store_build.Country(Q, qp, qo, qa, ql, qarea, root) for (Q, qp, qo, qa, ql), qarea in
+                     zip([(P, prof, need_osm(), addresses, local)] + list(partners), areas_of)]
+        cfg = merge(P.raw, local or {})
+        cfg['build'] = {k: v for k, v in cfg.get('build', {}).items() if k != 'jobs'}     # how many at once changes no file
+        lead = dict(prof=prof, B=B, cfg=cfg, iso=P.country, fmt=P.fmt)
+        made = {c: store_build.Cell(c, countries, lead, root, j('cells'), base_key()) for c in cells}
+
+        def cell_step(c):
+            def fn():
+                same_base()
+                made[c].steps(run, os.path.join(fac, c + '.DAT'), background_apply)()
+            return fn
+
+        def join_all():
+            """Every country's roads as one, for the coarse file and the checks."""
+            for q in countries:
+                q.need('roads')
+            def fn(part):
+                run(tool('roads_join.py'), '--cells', ','.join(cells), os.path.join(part, 'roads.json'),
+                    *[q.path('roads.json') for q in countries])
+                run(tool('roads_join.py'), '--turns', os.path.join(part, 'turns.json'), *[q.path('turns.json') for q in countries])
+            store.step(work, 'join', store.key(['join', cells, [q.keys['roads'] for q in countries],
+                                                 store_build.code('roads_join.py')]), ['roads.json', 'turns.json'], fn)
+
+        def strip_lev():
+            same_base()
+            for n in sorted(os.listdir(fac)):
+                if n.endswith('.DAT') and n not in ('MMAIN001.DAT', 'LEV3456R.DAT') and n[:-4] not in made:
+                    shutil.copyfile(os.path.join(fac, n), os.path.join(outmap, n))
+            run(tool('road_strip.py'), '--profile', prof, '--cells', ','.join(cells), os.path.join(fac, 'LEV3456R.DAT'), levs)
+
+        def inside_all():
+            path = j('bg-inside.wkb')
+            for q in countries:
+                q.need('bg')
+            store_build.union_wkb([q.path('inside.wkb') for q in countries], path)
+            return path
+
+        def coarse_all():
+            """The cells' tiles copied from the store, then the coarse file from all of them; with
+            the graph on, its words and flags go into those copies."""
+            for c in cells:
+                if not store.done(made[c].dir, 'tile', made[c].key()):
+                    raise SystemExit('cell %s is not built with today\'s inputs; run step cell.%s' % (c, c))
+                store.publish(made[c].tile(), os.path.join(outmap, c + '.DAT'))
+            graph = [x for c in cells for x in ('--l2-tile', os.path.join(outmap, c + '.DAT'))] if B.get('coarse_graph') else []
+            drop = ['--drop-names', inside_all()] if osm_names() else []
+            run(tool('lev_add_roads.py'), '--profile', prof, '--cells', ','.join(cells), *graph, *drop, levs, lev_roads, roads)
+            shutil.copyfile(lev_roads, lev_out)
+            names_dropped('roads', bool(drop))
+            names_dropped('coarse', bool(drop))
+
+        def background_lev():
+            """The coarse file's background from every country's shapes; the cells drew theirs."""
+            if not B.get('background'):
+                shutil.copyfile(lev_roads, lev_out)
+                print('the card keeps its own background ([build] background is not set)')
+                return
+            for q in countries:
+                q.need('bg')
+            def fn(part):
+                run(tool('bg_osm.py'), 'merge', os.path.join(part, 'bg.pickle'), *[q.path('bg.pickle') for q in countries])
+            store.step(work, 'bg', store.key(['bg', [q.keys['bg'] for q in countries], store_build.code('bg_osm.py')]),
+                       ['bg.pickle'], fn)
+            background_apply(prof, j('bg.pickle'), B, [(lev_roads, lev_out)])
+
+        return [('factory', factory), *[('country.' + q.name, q.steps(run)) for q in countries],
+                *[('cell.' + c, cell_step(c)) for c in cells], ('join', join_all), ('strip', strip_lev),
+                ('coarse', coarse_all), ('background', background_lev), ('icode', icode),
+                *search, *joined, ('master', master), ('card', card_step), ('neighbours', neighbours),
+                ('font', font_step), ('cws', cws_step), ('check', check)]
     return [('factory', factory), ('osm', osm_step), ('strip', strip), ('roads', roads_step),
             ('coarse', coarse), ('sec4', sec4), ('background', background), ('cameras', cameras), ('icons', icons), ('icode', icode),
             *search, *joined, ('master', master), ('card', card_step), ('neighbours', neighbours),
@@ -1436,6 +1564,8 @@ def main():
     import cli_help; cli_help.help_exit(__doc__)
     skip_doctor = '--no-doctor' in argv
     argv = [a for a in argv if a != '--no-doctor']
+    if '--recipe' in argv:
+        return build_recipe(argv, skip_doctor)
     profile = argv[argv.index('--profile') + 1] if '--profile' in argv else None
     if '--units' in argv:
         rest = list(argv)
@@ -1483,6 +1613,11 @@ def main():
     else:
         local = load_local(P, args.get('local'))
         plan, before = generate_steps(P, prof, base, out, work, args.get('area'), args.get('osm'), local, args)
+    run_plan(plan, args, out, before)
+
+
+def run_plan(plan, args, out, before=None):
+    """The steps of the plan, or the one of --only, or those from --from on."""
     names = [n for n, _ in plan]    # --map-from and --restamp-from run a shorter chain
     if 'only' in args:
         plan = [(n, f) for n, f in plan if n == args['only']] or sys.exit(
@@ -1496,6 +1631,106 @@ def main():
         print('\n===== %s' % name, flush=True)
         fn()
     print('\ndone. %s' % out)
+
+
+RECIPE_FLAGS = ('--recipe', '--base', '--out', '--work', '--store', '--from', '--only')
+
+
+def build_recipe(argv, skip_doctor=False):
+    """build.py --recipe FILE: the countries the recipe lists, each built once into the store,
+    the cells from them, then the card (store_build.py)."""
+    import store_build
+    args = {}
+    for flag in RECIPE_FLAGS:
+        if flag in argv:
+            i = argv.index(flag)
+            args[flag[2:]] = argv[i + 1]
+            del argv[i:i + 2]
+    listing = '--list' in argv
+    if listing: argv.remove('--list')
+    one = args.get('only', '')[8:] if args.get('only', '').startswith('country.') else None
+    if argv or ('out' not in args and not one):
+        raise SystemExit(__doc__ or '')
+    import tomllib
+    with open(args['recipe'], 'rb') as f:
+        top = tomllib.load(f)
+    rel = lambda p: os.path.join(os.path.dirname(os.path.abspath(args['recipe'])), expand(p))
+    base = os.path.abspath(expand(args['base'])) if 'base' in args else top.get('base') and rel(top['base'])
+    root = os.path.abspath(expand(args['store'])) if 'store' in args else top.get('store') and rel(top['store'])
+    if one and root:
+        return build_country(args, one, base, root, listing)
+    if not base or not root:
+        raise SystemExit('the recipe sets no base or store, and none is passed (--base, --store)')
+    out = os.path.abspath(expand(args['out']))
+    work = os.path.abspath(expand(args.get('work') or os.path.join('build', os.path.basename(out)[:-4])))
+    os.makedirs(work, exist_ok=True)
+    _, entries = store_build.load_recipe(args['recipe'], clarion_profile.load,
+                                         lambda Q, p: profile_with_cells(Q, p, base, work), load_local)
+    for Q, *_ in entries:
+        if build_mode(Q) != 'area':
+            raise SystemExit('recipe: %s is not an area-mode profile' % Q.name)
+        if 'tree' in Q.raw.get('addr', {}):
+            raise SystemExit('recipe: %s has an [addr.tree], which rewrites the one area tree file; not joined yet' % Q.name)
+    P, prof, osm, addresses, local, area = entries[0]
+    if 'jobs' in top:       # the recipe's own [build] jobs, over the first profile's
+        local = merge(local, {'build': {'jobs': top['jobs']}})
+    if not listing:
+        need_deps()
+        if not skip_doctor:
+            start_checks(P.name, dict(base=base, out=out, work=work, **({'osm': osm} if osm else {})))
+    raw = merge(P.raw, local)
+    plan = area_steps(P, prof, base, out, work, area, osm, addresses, None, cws=(raw.get('cws_url'), raw.get('cws_apn')),
+                      local=local, partners=[e[:5] for e in entries[1:]], recipe=(root, [e[5] for e in entries]))
+    if listing:
+        print('\n'.join(n for n, _ in plan))
+        return
+    jobs = int(merge(P.raw, local).get('build', {}).get('jobs') or 1)
+    if 'only' in args or jobs < 2:
+        return run_plan(plan, args, out)
+    me = [sys.executable, os.path.join(HERE, 'build.py'), '--recipe', os.path.abspath(args['recipe']), '--out', out,
+          '--work', work, '--base', base, '--store', root, '--no-doctor']
+    run_plan(cells_side_by_side(plan, args.get('from'), me, jobs), {}, out)
+
+
+def build_country(args, name, base, root, listing):
+    """--recipe FILE --only country.NAME: that country's product alone, so a machine without the
+    other countries' extracts, or the base card when the profile lists its cells, can build it."""
+    import store_build
+    out = args.get('out')
+    work = os.path.abspath(expand(args.get('work') or os.path.join(
+        'build', os.path.basename(out)[:-4] if out else os.path.splitext(os.path.basename(args['recipe']))[0])))
+    _, entries = store_build.load_recipe(args['recipe'], clarion_profile.load,
+                                         lambda Q, p: profile_with_cells(Q, p, base, work), load_local, only=name)
+    Q, prof, osm, addresses, local, area = entries[0]
+    if build_mode(Q) != 'area':
+        raise SystemExit('recipe: %s is not an area-mode profile' % Q.name)
+    if listing:
+        print('country.' + name)
+        return
+    need_deps()
+    q = store_build.Country(Q, prof, osm, addresses, local, area, root)
+    print('\n===== country.%s' % name, flush=True)
+    q.steps(run)()
+    print('\ndone. %s' % q.dir)
+
+
+def cells_side_by_side(plan, start, me, jobs):
+    """The plan from step `start` on, its cell steps made one that runs each cell in a build.py
+    of its own (me + --only cell.X), `jobs` at once: one that fails leaves the others to finish."""
+    names = [n for n, _ in plan]
+    if start:
+        if start not in names: raise SystemExit('no step %r (have: %s)' % (start, ', '.join(names)))
+        plan = plan[names.index(start):]
+    cells = [n for n, _ in plan if n.startswith('cell.')]
+    def all_cells():
+        run_many([me + ['--only', c] for c in cells], jobs, [6] * len(cells))     # rd_build peaks at 6 GB on a dense cell
+    grouped, put = [], False
+    for n, fn in plan:
+        if not n.startswith('cell.'):
+            grouped.append((n, fn))
+        elif not put:
+            grouped.append(('cells %s' % ','.join(c[5:] for c in cells), all_cells)); put = True
+    return grouped
 
 
 if __name__ == '__main__':
