@@ -9,6 +9,7 @@ parcel in rising order (12,390 of 12,390 border records), the road-shape record 
 first two at words 20 and 21 (956,198 of 956,198 records with both), and each shape's names
 item has the country of its own road.
 """
+import json
 import contextlib, hashlib, io, json, os, struct, sys, tempfile, unittest, warnings
 from pathlib import Path
 
@@ -389,6 +390,22 @@ class TestFerryWater(unittest.TestCase):
         self.assertIn('ferry water: 3 pieces of those ferries meet no road now and are left out', report)
         ways, _ = roads_join.join([fi, se], ['B58R050R', 'B50R058R', 'B50R050R'])
         self.assertEqual(len([w for w in ways if w['id'] == 1]), 5, 'every cell on its way is built')
+
+    def test_a_cell_of_one_country_drops_what_the_whole_join_dropped(self):
+        line = [(23.0, 59.6), (21.0, 58.7), (19.4, 57.5), (18.1, 56.7), (16.8, 56.1), (15.7, 55.7)]
+        quay = self.way(9, [(25.0, 60.2), (25.1, 60.2)], 246, hw='primary')
+        fi = [quay, self.way(1, [(25.0, 60.2), line[0]], 246), self.way(1, line)]
+        se = [self.way(1, line[2:4], 752), self.way(1, line[4:], 752),
+              self.way(1, [(25.0, 60.2)] + line[:3]), self.way(1, line[3:5])]
+        plan = {}
+        roads_join.join([fi, se], ['B58R050R', 'B50R058R'], decided=plan)
+        self.assertEqual(len(plan['gone']), 3)
+        alone, _ = roads_join.join([se])
+        self.assertEqual(len([w for w in alone if w['id'] == 1]), 3, 'Sweden alone cannot see the crossing')
+        part = roads_join.near(json.loads(json.dumps(plan)), (15.0, 55.0, 20.0, 58.0), 1.0)
+        ways, report = roads_join.join([se], plan=part)
+        self.assertEqual([w for w in ways if w['id'] == 1], [])
+        self.assertIn('ferry water: 3 pieces the whole join dropped are left out', report)
 
     def test_a_set_without_water_joins_as_before(self):
         a = [self.way(1, [(0.0, 0.0), (1.0, 0.0)], 246)]

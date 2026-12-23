@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The road sets of several countries as one, for the cells they share.
 
-    roads_join.py [--cells CELL,CELL,...] OUT.json ROADS.json [ROADS.json ...]
+    roads_join.py [--cells CELL,CELL,...] [--ferries PLAN.json] OUT.json ROADS.json [ROADS.json ...]
+    roads_join.py --plan PLAN.json OUT.json ROADS.json [ROADS.json ...]
     roads_join.py --turns OUT.json TURNS.json [TURNS.json ...]
 
 Each ROADS.json is osm_roads.py's output for one country, made with --country and
@@ -21,6 +22,11 @@ crossing that changes way at sea too: its far end may be a harbour of no listed 
 --cells names the cells the card is built in. A stretch that would stay but runs through
 another cell is dropped, since no road is written there, and so is what it leaves of the
 ferry with no road at either end.
+
+What happens to a ferry depends on every country of the card, so a join of only some of
+them (one cell's) cannot decide it. --ferries writes what the whole join decided: the water
+pieces it kept and the pieces it dropped. --plan takes such a file (or the part of it near
+a cell) in place of deciding.
 """
 import collections, json, math, sys
 
@@ -134,10 +140,24 @@ def ferry_water(sets, cells=None):
     return out, report, off
 
 
-def join(sets, cells=None):
-    """(ways, report lines) from the road sets, in order. cells: the cells the card is built in."""
+def piece_key(w):
+    return [w['id'], list(w['nodes'][0]), list(w['nodes'][-1])]
+
+
+def box_of(pts):
+    return [min(q[0] for q in pts), min(q[1] for q in pts), max(q[0] for q in pts), max(q[1] for q in pts)]
+
+
+def join(sets, cells=None, plan=None, decided=None):
+    """(ways, report lines) from the road sets, in order. cells: the cells the card is built in.
+    plan: {'water': [...], 'gone': [piece_key]} of a whole join, used in place of deciding;
+    decided, a dict, gets that of this join."""
     out, seen, dropped = [], set(), 0
-    water, wet, off = ferry_water(sets, cells)
+    if plan is None:
+        water, wet, off = ferry_water(sets, cells)
+    else:
+        water, off = plan['water'], set()
+        wet = ['ferry water: %d pieces kept by the whole join' % len(water)]
     for ways in sets + [water]:
         for w in ways:
             if w.get('water'): continue
@@ -146,10 +166,19 @@ def join(sets, cells=None):
             key = (w['id'], tuple(map(tuple, w['nodes'])))
             if key in seen: dropped += 1; continue
             seen.add(key); out.append(w)
+    gone_keys = []
     if off:
         gone = stranded(out, off)
+        gone_keys = [piece_key(w) + [box_of(w['nodes'])] for i, w in enumerate(out) if i in gone]
         out = [w for i, w in enumerate(out) if i not in gone]
         if gone: wet.append('ferry water: %d pieces of those ferries meet no road now and are left out' % len(gone))
+    if plan is not None and plan['gone']:
+        drop = {json.dumps(k[:3]) for k in plan['gone']}
+        n = len(out)
+        out = [w for w in out if json.dumps(piece_key(w)) not in drop]
+        wet.append('ferry water: %d pieces the whole join dropped are left out' % (n - len(out)))
+    if decided is not None:
+        decided.update(water=water, gone=gone_keys)
     per = collections.Counter(w['country'] for w in out)
     ends = collections.defaultdict(set)
     for w in out:
@@ -165,12 +194,26 @@ def join(sets, cells=None):
     return out, report
 
 
+def near(plan, box, margin):
+    """The part of a plan with a point within `margin` degrees of box (lon0, lat0, lon1, lat1)."""
+    lon0, lat0, lon1, lat1 = box[0] - margin, box[1] - margin, box[2] + margin, box[3] + margin
+    def held(b): return b[0] <= lon1 and b[2] >= lon0 and b[1] <= lat1 and b[3] >= lat0
+    return dict(water=[w for w in plan['water'] if held(box_of(w['nodes']))], gone=[k for k in plan['gone'] if held(k[3])])
+
+
 def main(argv):
     turns = '--turns' in argv
     if turns: argv.remove('--turns')
     cells = None
     if '--cells' in argv:
         i = argv.index('--cells'); cells = [c for c in argv[i + 1].split(',') if c]; del argv[i:i + 2]
+    plan = plan_out = None
+    if '--plan' in argv:
+        i = argv.index('--plan')
+        with open(argv[i + 1]) as f: plan = json.load(f)
+        del argv[i:i + 2]
+    if '--ferries' in argv:
+        i = argv.index('--ferries'); plan_out = argv[i + 1]; del argv[i:i + 2]
     if len(argv) < 2: raise SystemExit(__doc__)
     sets = []
     for path in argv[1:]:
@@ -178,7 +221,10 @@ def main(argv):
     if turns:
         out, report = [r for s in sets for r in s], ['%d turn restrictions' % sum(map(len, sets))]
     else:
-        out, report = join(sets, cells)
+        decided = {}
+        out, report = join(sets, cells, plan, decided)
+        if plan_out:
+            with open(plan_out, 'w') as f: json.dump(decided, f, ensure_ascii=False)
     with open(argv[0], 'w') as f: json.dump(out, f, ensure_ascii=False)
     for line in report: print(line)
 
