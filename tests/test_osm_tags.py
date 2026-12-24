@@ -41,9 +41,21 @@ class TestTurnRestrictions(unittest.TestCase):
     def test_an_exemption_for_others_keeps_the_ban(self):
         self.assertEqual(self.kind(restriction='no_left_turn', **{'except': 'bus;taxi'}), ('no_left_turn', None))
 
-    def test_only_restrictions_are_no_bans(self):
-        self.assertNotIn('only_straight_on', osm_turns.PROHIBIT)
-        self.assertNotIn('only_right_turn', osm_turns.PROHIBIT)
+    def test_an_only_restriction_is_kept_with_its_kind(self):
+        for kind in ('only_straight_on', 'only_right_turn', 'only_left_turn'):
+            self.assertEqual(osm_turns.why_dropped({'restriction': kind}, False), (None, kind))
+        self.assertEqual(osm_turns.why_dropped({'restriction': 'no_left_turn'}, False), (None, 'no_left_turn'))
+
+    def test_an_only_restriction_is_dropped_where_it_cannot_be_written(self):
+        only = {'restriction': 'only_straight_on'}
+        self.assertEqual(osm_turns.why_dropped(only, True)[0], 'via is a way, only_')
+        self.assertEqual(osm_turns.why_dropped(dict(only, hour_on='07:00', hour_off='09:00'), False)[0], 'only_ at certain hours')
+        self.assertIn('exempt', osm_turns.why_dropped(dict(only, **{'except': 'motorcar'}), False)[0])
+        self.assertIn('other vehicles', osm_turns.why_dropped({'restriction:hgv': 'only_straight_on'}, False)[0])
+        self.assertEqual(osm_turns.why_dropped({'restriction': 'only_u_turn'}, False)[0], 'kind only_u_turn')
+
+    def test_an_only_restriction_cars_are_not_exempt_from_is_kept(self):
+        self.assertEqual(osm_turns.why_dropped({'restriction': 'only_right_turn', 'except': 'bus;psv'}, False), (None, 'only_right_turn'))
 
 
 class TestCameraHeading(unittest.TestCase):
