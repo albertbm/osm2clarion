@@ -5,6 +5,7 @@ import pickle
 import struct
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from typing import Any
@@ -774,22 +775,90 @@ class TestLevel6(unittest.TestCase):
         self.assertIn(6, bg_osm.MIN_AREA)
 
     def test_level_6_only_when_asked(self):
+        import clarion_format
+        lev = coarse(clarion_format.get('x08-03'))
+        self.assertNotIn(6, [p[0] for p in bg_osm.lev_parcels(lev, clarion_format.get('x08-03'))])
+        self.assertIn(6, [p[0] for p in bg_osm.lev_parcels(lev, clarion_format.get('x08-03'), True)])
+
+
+def bg(word):
+    return {'plain': bytes(4) + struct.pack('>H', word) + bytes(38)}
+
+
+def coarse(fmt, words=None):
+    """A coarse file as lev_file.read gives it, its south-west corner at mesh x 904 (20 W), y 96
+    (64 N), each level's directory x stored as the format stores it."""
+    import lev_file
+    words = words or {level: fmt.coarse_bg[level][-1] for level in (3, 4, 5, 6)}
+    x = lambda level: (904 - fmt.coarse_x_base[level]) & 0xffff
+    road = bg(0xfa)
+    return {'sections': [{'id': 1, 'levels': [
+        {'level': 6, 'dirs': [{'y': 32, 'x': x(6), 'cols': 1, 'pairs': 1, 'box': (120, 32, x(6), (x(6) + 88) & 0xffff),
+                               'rows': [[lev_file.rawrec(bg(words[6])['plain'])]]}]},
+        {'level': 5, 'dirs': [{'y': 96, 'x': x(5), 'cols': 2, 'pairs': 2, 'rows': [[bg(words[5]), bg(0xfa)]]}]},
+        {'level': 4, 'dirs': [{'y': 96, 'x': x(4), 'cols': 2, 'pairs': 4, 'rows': [[road, bg(words[4]), None, bg(words[4])]]}]},
+        {'level': 3, 'dirs': [{'y': 96, 'x': x(3), 'cols': 2, 'pairs': 4, 'rows': [[road, bg(words[3]), road, None]]}]}]}]}
+
+
+class TestCoarseLevels(unittest.TestCase):
+    """The 2017 QY8 coarse file: level 3 has 0x19 records and its directories' own x, level 4
+    0x3e8 and x less 1024, level 5 0xfa or 0xfa0 and x less 1024, level 6 one raw 0xfa0 record."""
+
+    def read(self, name, words=None, level6=True):
+        import clarion_format
+        fmt = clarion_format.get(name)
+        return [(level, geo[0], geo[1]) for level, geo, _, _ in bg_osm.lev_parcels(coarse(fmt, words), fmt, level6)]
+
+    def test_qy8_reads_every_level_at_its_place(self):
+        self.assertEqual(self.read('x08-03'), [(6, -20.0, 32 / 1.5), (5, -20.0, 64.0), (5, -12.0, 64.0),
+                                               (4, -20.0, 64.0), (4, -18.0, 64.0), (3, -20.0, 64.0)])
+
+    def test_qy7_reads_every_level_at_its_place(self):
+        self.assertEqual(self.read('x08-02'), [(6, -20.0, 32 / 1.5), (5, -20.0, 64.0), (5, -12.0, 64.0),
+                                               (4, -20.0, 64.0), (4, -18.0, 64.0), (3, -20.0, 64.0)])
+
+    def test_a_road_record_in_the_background_slot_is_not_read(self):
+        # every QY8 road record has 0xfa: on level 4 the background slot holds 0x3e8 only
+        got = self.read('x08-03', {3: 0x19, 4: 0xfa, 5: 0xfa, 6: 0xfa0})
+        self.assertEqual(sorted({level for level, _, _ in got}), [3, 5, 6])
+
+    def test_level_6_is_stored_raw(self):
+        import clarion_format
+        import lev_file
+        fmt = clarion_format.get('x08-03')
+        lev = coarse(fmt)
+        level, geo, plain, store = next(iter(bg_osm.lev_parcels(lev, fmt, True)))
+        self.assertEqual((level, geo[2:], len(plain)), (6, bg_osm.PARCEL[6], 44))
+        store(plain + b'\x01')
+        self.assertEqual(lev_file.raw_of(lev['sections'][0]['levels'][0]['dirs'][0]['rows'][0][0]), (plain + b'\x01\0', b''))
+
+    def test_a_level_asked_for_that_gives_no_record_stops(self):
         class A:
-            levels, level6 = None, False
-        d = b'not a LEV3456R file'
-        called = []
-        real = bg_osm.apply_l6
-        bg_osm.apply_l6 = lambda areas, d, fmt, st: called.append(1) or d
-        real_file = bg_osm.apply_file
-        bg_osm.apply_file = lambda areas, d, fmt, lev=False, jobs=1: (d, bg_osm.new_stats())
-        try:
-            bg_osm.apply_lev(A(), d, None)
-            self.assertEqual(called, [])
-            A.level6 = True
-            bg_osm.apply_lev(A(), d, None)
-            self.assertEqual(called, [1])
-        finally:
-            bg_osm.apply_l6, bg_osm.apply_file = real, real_file
+            levels, level6 = None, True
+        bg_osm.check_levels(A, {3: 9, 4: 2, 5: 1, 6: 1}, True)
+        bg_osm.check_levels(A, {3: 9, 4: 2, 5: 1}, False)
+        with self.assertRaises(SystemExit) as e:
+            bg_osm.check_levels(A, {3: 9, 5: 1}, True)
+        self.assertIn('level 4, 6', str(e.exception))
+        A.levels = {3, 5}
+        bg_osm.check_levels(A, {3: 9, 5: 1}, False)
+
+    def test_a_coarse_file_with_an_unread_level_is_not_written(self):
+        import clarion_format
+        import lev_file
+        fmt = clarion_format.get('x08-03')
+        lev = coarse(fmt, {3: 0x19, 4: 0xfa, 5: 0xfa, 6: 0xfa0})
+        areas = types.SimpleNamespace(levels=None, level6=True)
+        with mock.patch.object(lev_file, 'read', lambda d: lev), mock.patch.object(bg_osm, 'redraw', lambda *a: None):
+            with self.assertRaises(SystemExit) as e:
+                bg_osm.apply_file(areas, b'', fmt, True)
+        self.assertIn('level 4', str(e.exception))
+
+    def test_qy8_levels_4_and_5_draw_no_airport_and_no_region_line(self):
+        levels = {s[4][0]: s[5] for s in bg_osm.format_specs(bg_osm.SPECS, 'x08-03')}
+        self.assertEqual((levels['airport'], levels['adm4']), ((1, 2, 3), (1, 2, 3, 4)))
+        levels = {s[4][0]: s[5] for s in bg_osm.format_specs(bg_osm.SPECS, 'x08-02')}
+        self.assertEqual((levels['airport'], levels['adm4']), ((1, 2, 3, 4), (1, 2, 3, 4, 5)))
 
 
 class TestSharedBorders(unittest.TestCase):

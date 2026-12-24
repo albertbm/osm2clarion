@@ -12,8 +12,11 @@ absent record. A row with no records has address ffffffff.
     level   rows x cols   pairs per row   head x
     6       1 x 1         1               x0
     5       11 x 11       11              x0 - 1024
-    4       44 x 44       88 (sec 1), 44 (sec 2)
+    4       44 x 44       88 (sec 1), 44 (sec 2)   x0 - 1024
     3       16 x 16       32              x0
+
+The head x column is X08-03's; an X08-02 file stores x0 - 1024 on every level
+(Format.coarse_x_base).
 
 Layout, measured on the 2014, 2015 and 2016 stock files: section 1's table at 0x1000, then
 per directory the directory and its row blocks in row order, records back to back inside a
