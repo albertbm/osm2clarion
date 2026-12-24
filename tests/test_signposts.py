@@ -69,10 +69,27 @@ class TestRecordLayout(unittest.TestCase):
         f = sec4_write.sign_text
         self.assertEqual(f({'destination': 'Hvalfjörður;Akureyri;Akranes', 'destination:ref': '47'}, upper=True),
                          '0=HVALFJÖRÐUR\x1fAKUREYRI\x1fAKRANES;2=47')
-        self.assertEqual(f({'destination:ref': '1', 'destination:ref:to': '54'}), '2=1\x1f(54)')
+        self.assertEqual(f({'destination:ref': '1', 'destination:ref:to': '54'}), '0=(54);2=1')
         self.assertEqual(f({'junction:ref': '23', 'destination': 'Vík'}), '0=Vík;4=23')
         self.assertEqual(f({'destination': 'a;b;c;d;e;f;g;h'}), '0=a\x1fb\x1fc\x1fd\x1fe', 'the unit addresses five names')
         self.assertIsNone(f({'destination': ' ; '}))
+
+    def test_sign_text_via_road_goes_with_the_places(self):
+        f = sec4_write.sign_text
+        self.assertEqual(f({'destination': 'Vík', 'destination:ref': '1', 'destination:ref:to': 'E 18;4'}), '0=(4)\x1f(E18)\x1fVík;2=1')
+        self.assertEqual(f({'destination:ref:to': '41'}), '0=(41)')
+        long = f({'destination': ';'.join('Paikkakunta numero %d on pitkä' % i for i in range(5)), 'destination:ref:to': '4;5'})
+        self.assertLessEqual(len(sec4_write.text_bytes(long.encode())), sec4_write.MAX_TEXT)
+        self.assertTrue(long.startswith('0=(4)\x1f(5)\x1fPaikkakunta numero 0'), long)
+        tight = f({'destination': 'P' * 105, 'destination:ref:to': 'A 1234567;B 1234567;C 1234567'})
+        self.assertEqual(tight, '0=(A 1234567)\x1f' + 'P' * 105, 'via roads go before the one place does')
+
+    def test_sign_text_leaves_out_osm_words_for_no_name(self):
+        f = sec4_write.sign_text
+        self.assertIsNone(f({'destination': 'rest_area'}))
+        self.assertIsNone(f({'destination:ref': 'none', 'destination:ref:to': 'none'}))
+        self.assertEqual(f({'destination': 'Lahti;none', 'destination:ref': 'none;4'}), '0=Lahti;2=4')
+        self.assertEqual(f({'destination': 'Bergen|Voss', 'destination:ref': 'E39|E 16'}), '0=Bergen\x1fVoss;2=E39\x1fE16')
 
     def test_sign_text_road_numbers(self):
         f = sec4_write.sign_text
