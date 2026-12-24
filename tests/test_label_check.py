@@ -126,6 +126,39 @@ class TestPlaces(unittest.TestCase):
         self.assertEqual([b[6] for b in bad], ['no background record read there'])
 
 
+class TestForms(unittest.TestCase):
+    STOCK = {1: ({(0x8068, 0x4800), (0x4068, 0x4800), (0x8088, 0x2800)}, {0x34d9}), 3: ({(0x8083, 0x2800)}, set())}
+
+    def test_stock_forms_pass(self):
+        labels = [(1, 1.0, 2.0, b'A', 0x8068, 0x4800, 0x34d9), (1, 1.0, 2.0, b'B', 0x8088, 0x2800, None), (3, 1.0, 2.0, b'C', 0x8083, 0x2800, None)]
+        st, bad = label_check.check_forms(labels, self.STOCK)
+        self.assertEqual((bad, st['labels']), ({}, 3))
+
+    def test_a_type_word_stock_lacks_on_that_level_fails(self):
+        labels = [(1, 1.0, 2.0, b'A', 0xc068, 0x4800, 0x34d9), (1, 1.5, 2.5, b'B', 0xc068, 0x4800, 0x34d9), (3, 1.0, 2.0, b'C', 0x8088, 0x2800, None)]
+        st, bad = label_check.check_forms(labels, self.STOCK)
+        self.assertEqual(bad, {(1, 'type c068 flags 4800'): (2, (1.0, 2.0, b'A')), (3, 'type 8088 flags 2800'): (1, (1.0, 2.0, b'C'))})
+
+    def test_an_offset_word_stock_lacks_fails(self):
+        st, bad = label_check.check_forms([(1, 1.0, 2.0, b'A', 0x8068, 0x4800, 0x0c00)], self.STOCK)
+        self.assertEqual(list(bad), [(1, 'offset word 0c00')])
+
+    def test_the_base_cards_own_labels_are_left_out(self):
+        odd = (1, 1.0, 2.0, b'A', 0xc168, 0x4800, 0x0c00)
+        st, bad = label_check.check_forms([odd], self.STOCK, base=[odd])
+        self.assertEqual((bad, st['labels']), ({}, 0))
+
+    def test_the_table_holds_both_unit_families(self):
+        for name, level, form in (('x08-03', 4, (0x8068, 0x4800)), ('x08-02', 1, (0xc068, 0x4800))):
+            self.assertIn(form, label_check.stock_forms(name)[level][0])
+        self.assertNotIn((0xc068, 0x4800), label_check.stock_forms('x08-03')[1][0])
+        self.assertIsNone(label_check.stock_forms('x99'))
+
+    def test_scan_gives_the_table_form(self):
+        got = label_check.scan_forms([(2, 0.0, 0.0, b'A', 0x4068, 0x4800, 0x34d9), (2, 0.0, 0.0, b'B', 0x1088, 0x2800, None)])
+        self.assertEqual(got, {'2': dict(forms=['1088:2800', '4068:4800'], offsets=['34d9'])})
+
+
 @unittest.skipUnless(HAVE, 'needs shapely')
 class TestBorderLevel5(unittest.TestCase):
     """Two countries side by side at 60 N, the border at 11 E; a unit is 0.001 degrees."""
