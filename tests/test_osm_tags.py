@@ -58,6 +58,16 @@ class TestTurnRestrictions(unittest.TestCase):
         self.assertEqual(osm_turns.why_dropped({'restriction': 'only_right_turn', 'except': 'bus;psv'}, False), (None, 'only_right_turn'))
 
 
+class TestCameraKind(unittest.TestCase):
+    def test_a_speed_relation_is_a_camera(self):
+        for kind in ('maxspeed', 'average_speed', 'traffic_signals;maxspeed'):
+            self.assertTrue(extract_cameras.speed_enforcement({'enforcement': kind}), kind)
+
+    def test_a_red_light_camera_is_no_speed_camera(self):
+        for kind in ('traffic_signals', 'mindistance', 'access', 'maxweight', ''):
+            self.assertFalse(extract_cameras.speed_enforcement({'enforcement': kind}), kind)
+
+
 class TestCameraHeading(unittest.TestCase):
     def test_degrees(self):
         self.assertEqual(extract_cameras.heading('135'), 135.0)
