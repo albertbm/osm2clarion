@@ -5,11 +5,13 @@
     ./build.py --profile NAME --base CARD --out OUT.img [--work DIR] [--osm PBF] [--area NAME,...]
                [--addr-area NAME] [--addresses CSV] [--local FILE] [--what TEXT] [--prev IMG] [--stage DIR]
                [--join PROFILE:PBF[:CSV]] [--write GROUPS] [--map-from CARD | --restamp-from CARD] [--only STEP | --from STEP] [--list] [--no-doctor]
+               [--replace]
     ./build.py init [--card IMAGE] [--country CODE] [--yes] [--no-doctor] [...]
     ./build.py doctor [--profile NAME] [--base CARD] [--out OUT.img] [--work DIR] [--osm PBF] [--area NAME,...]
               [--local FILE] [--unit NAME[,NAME]] [--max-age DAYS]
     ./build.py --profile NAME --units ZE1,ZE0,ME0 --out OUT-{unit}-SLUG.img [--base CARD] [--work DIR] [...]
     ./build.py --recipe FILE --out OUT.img [--work DIR] [--base CARD] [--store DIR] [--only STEP | --from STEP] [--list]
+               [--replace]
     ./build.py --recipe FILE --only country.NAME [--store DIR] [--base CARD]
 
 `init` asks about a card image and a country, downloads the extract, and writes a profile and a local
@@ -67,7 +69,9 @@ others: no --out, no other extract, and no base card unless the profile leaves i
 
 The card is written as OUT.partial (in generate mode with its manifest as MANIFEST.partial),
 and renamed, with the cards log row, only once the check step passes. A run that starts the card again
-removes a .partial left by an earlier run and says so; a finished OUT is never overwritten.
+removes a .partial left by an earlier run and says so; a finished OUT is never overwritten. In area
+mode and for a recipe, --replace gives up a finished OUT: the new card takes its name once it has
+passed the check. A generate card takes the next number.
 
 --units builds one card per unit with one command (Iceland). The first unit is built in full, from
 --base or its [units.NAME] base in the local file; each later unit is restamped from that card
@@ -352,7 +356,7 @@ def label_card(part, out):
 
 
 def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=None, cws=(None, None), local=None,
-               partners=(), host=None, recipe=None):
+               partners=(), host=None, recipe=None, replace=False):
     """The steps for a profile in area mode: factory tiles stay, one area's roads are rebuilt.
     partners: (profile, its path, extract, addresses, local) of each country joined onto the
     card (--join). The map steps then run over every country's cells from their joined roads,
@@ -844,11 +848,15 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         [('MAPAL001/LEV3456R.DAT', lev_out), ('MMAIN001.DAT', mmain)]
     written = lambda: map_files() + sorted(addr_card()[0].items())
 
+    def finished():
+        """Stop at a finished card of this name, unless --replace gives it up."""
+        if os.path.exists(out) and not replace:
+            raise SystemExit('%s already exists; pass --replace to write over it' % out)
+
     def card_step():
         if not os.path.isfile(base):
             raise SystemExit('--base must be a card image')
-        if os.path.exists(out):
-            raise SystemExit('%s already exists' % out)
+        finished()
         if os.path.exists(part):
             os.remove(part)
             print('removed a stale file from an earlier run:', part)
@@ -938,6 +946,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         import card_verify, fatread
         if not os.path.exists(part):
             raise SystemExit('no card in progress (%s); run from the card step' % part)
+        finished()      # one made since the card step ran, by another build of this name
         want = {p: cardcopy.sha256(f) for p, f in written()}
         got = {}
         with fatread.Fat32(part) as fs:
@@ -1555,7 +1564,7 @@ FLAGS = ('--base', '--out', '--work', '--osm', '--addresses', '--addr-area', '--
          '--stage', '--write', '--map-from', '--restamp-from', '--from', '--only', '--units')
 PER_CARD = ('map-from', 'restamp-from', 'from', 'only', 'stage', 'prev')
 # flags only one mode's chain reads
-MODE_FLAGS = {'area': ('addresses', 'addr-area', 'join'),
+MODE_FLAGS = {'area': ('addresses', 'addr-area', 'join', 'replace'),
               'generate': ('what', 'prev', 'stage', 'write', 'map-from', 'restamp-from')}
 
 
@@ -1649,10 +1658,13 @@ def main():
         sys.exit(wizard.run(argv[1:], sys.modules[__name__]))
     import cli_help; cli_help.help_exit(__doc__)
     skip_doctor = '--no-doctor' in argv
-    argv = [a for a in argv if a != '--no-doctor']
+    replace = '--replace' in argv
+    argv = [a for a in argv if a not in ('--no-doctor', '--replace')]
     if '--recipe' in argv:
-        return build_recipe(argv, skip_doctor)
+        return build_recipe(argv, skip_doctor, replace)
     profile = argv[argv.index('--profile') + 1] if '--profile' in argv else None
+    if replace and '--units' in argv:
+        raise SystemExit('--replace writes over one card; --units makes a card for each unit under a new name')
     if '--units' in argv:
         rest = list(argv)
         if profile:
@@ -1672,7 +1684,7 @@ def main():
             args[flag[2:]] = argv[i + 1]
             del argv[i:i + 2]
     mode = build_mode(P)
-    check_flags(mode, args)
+    check_flags(mode, dict(args, replace=True) if replace else args)
     names = GENERATE_STEPS if mode == 'generate' else AREA_STEPS
     if '--list' in argv:
         short = [k for k in ('map-from', 'restamp-from') if k in args]
@@ -1695,7 +1707,7 @@ def main():
         plan = area_steps(P, prof, base, out, work, args.get('area'), args.get('osm'),
                           args.get('addresses') and os.path.abspath(expand(args['addresses'])),
                           args.get('addr-area'), cws=area_cws(P, args), local=load_local(P, args.get('local')),
-                          partners=join_partners(args.get('join'), base, work))
+                          partners=join_partners(args.get('join'), base, work), replace=replace)
     else:
         local = load_local(P, args.get('local'))
         plan, before = generate_steps(P, prof, base, out, work, args.get('area'), args.get('osm'), local, args)
@@ -1722,7 +1734,7 @@ def run_plan(plan, args, out, before=None):
 RECIPE_FLAGS = ('--recipe', '--base', '--out', '--work', '--store', '--from', '--only')
 
 
-def build_recipe(argv, skip_doctor=False):
+def build_recipe(argv, skip_doctor=False, replace=False):
     """build.py --recipe FILE: the countries the recipe lists, each built once into the store,
     the cells from them, then the card (store_build.py)."""
     import store_build
@@ -1766,7 +1778,8 @@ def build_recipe(argv, skip_doctor=False):
             start_checks(P.name, dict(base=base, out=out, work=work, **({'osm': osm} if osm else {})))
     raw = merge(P.raw, local)
     plan = area_steps(P, prof, base, out, work, area, osm, addresses, None, cws=(raw.get('cws_url'), raw.get('cws_apn')),
-                      local=local, partners=[e[:5] for e in entries[1:]], recipe=(root, [e[5] for e in entries]))
+                      local=local, partners=[e[:5] for e in entries[1:]], recipe=(root, [e[5] for e in entries]),
+                      replace=replace)
     if listing:
         print('\n'.join(n for n, _ in plan))
         return
