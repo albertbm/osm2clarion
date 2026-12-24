@@ -246,18 +246,24 @@ def _travel_end(w):
 
 
 def inherit_dest(ways):
-    """Give an untagged link way the destination of the one tagged link way it feeds into,
-    walking back along link-only chains up to four hops, so the sign stands where the ramp
-    leaves the road rather than at a split further down. Returns how many ways gained one."""
-    at_end = {}
+    """Give an untagged link way the destination of the tagged link way it runs into, where
+    the two are one ramp drawn as two ways: nothing else touches the node they meet at.
+
+    It walks back up to four ways, so the sign stands where the ramp leaves the road. At a
+    fork, a merge or a crossing road the walk stops: the way before it leads elsewhere too,
+    or comes off the road the sign names. Returns how many ways gained one."""
+    at_end, touching = {}, collections.Counter()
     for w in ways:
         if w['hw'].endswith('_link'): at_end.setdefault(_travel_end(w), []).append(w)
+        touching.update({tuple(p) for p in w['nodes']})
     gained = 0
     for w in [w for w in ways if w['hw'].endswith('_link') and w.get('dest')]:
         cur = w
         for _ in range(4):
-            feeders = [f for f in at_end.get(_travel_start(cur), []) if f is not cur]
-            if len(feeders) != 1 or feeders[0].get('dest') or feeders[0].get('dir', 0) < 0: break
+            start = _travel_start(cur)
+            feeders = [f for f in at_end.get(start, []) if f is not cur]
+            if len(feeders) != 1 or touching[start] != 2: break
+            if feeders[0].get('dest') or feeders[0].get('dir', 0) < 0: break
             feeders[0]['dest'] = w['dest']; gained += 1; cur = feeders[0]
     return gained
 
