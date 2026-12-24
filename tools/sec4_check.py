@@ -487,6 +487,113 @@ def lane_problems(strings, nodes, base, fa_plain, w, sub, L, strict=True, fmt=cl
     return bad
 
 
+def list_problems(strings, nodes, base, e, at):
+    """Problems in an in-link list of several pairs that stays in its parcel: each ref is
+    the next node record back along its string on the side the pair before names, or the
+    same node on another string. at is the in link's node record of the junction."""
+    side = sec4_write.LIST_BEFORE if e['dir'] & 0x0c00 == sec4_write.APPROACH_FWD else sec4_write.LIST_AFTER
+    if len(e['pairs']) > sec4_write.MAX_PAIRS: return ['list of %d pairs, the unit copies %d' % (len(e['pairs']), sec4_write.MAX_PAIRS)]
+    for n, (flag, ref) in enumerate(e['pairs']):
+        last = n == len(e['pairs']) - 1
+        if flag & ~0x0600 != (sec4_write.FLAG if last else sec4_write.LIST_NODE): return ['pair %d has flag %04x' % (n, flag)]
+        to = ref + base
+        if to not in nodes: return ['pair %d ref %04x is not a node record' % (n, ref)]
+        (si, k), (sj, kj) = nodes[at], nodes[to]
+        if side:
+            step = 1 if side == sec4_write.LIST_AFTER else -1
+            if sj != si or (kj - k) * step <= 0: return ['pair %d is not on the side the pair before names' % n]
+            if any(strings[si]['pts'][i][5] is not None for i in range(min(k, kj) + 1, max(k, kj))):
+                return ['pair %d skips a node record' % n]
+        elif sj == si or strings[sj]['pts'][kj][1:3] != strings[si]['pts'][k][1:3]:
+            return ['pair %d changes string away from the node' % n]
+        at, side = to, flag & 0x0600
+        if last and side: return ['the last pair names a side']
+    return []
+
+
+RING_EXITS, RING_FROM_ROAD = 'roundabout exits signed', 'with a list from a road that enters the ring'
+# the lowest factory share on three QY8 tiles: 4,463 of 5,618 on B48R058R (1,540 of 1,824 and 809 of 892 on B50R058R and B58R058R)
+RING_SHARE = 0.79
+
+
+def _arms(strings, nodes, base, off):
+    """{(node record, step): (link code, one-way, can arrive)} round the ring of keys of off, or None."""
+    out = {}; cur = off
+    for _ in range(17):
+        if cur not in nodes: return None
+        si, k = nodes[cur]; pts = strings[si]['pts']; w3 = strings[si]['hdr'][1]
+        for step in (1, -1):
+            if 0 <= k + step < len(pts):
+                oneway = pts[min(k, k + step)][4] >> 3
+                out[(cur, step)] = (7 if w3 >> 12 == 8 else w3 >> 12, oneway, oneway != (1 if step == 1 else 2))
+        key = pts[k][5]['key']
+        if key == 0xffff: return out
+        cur = key + base
+        if cur == off: return out
+    return None
+
+
+def ring_roads(strings, nodes, base, off, arm):
+    """Node records of the roads that enter a roundabout before the exit at node record off,
+    walking back from ring link arm. The other carriageway of a one-way exit is left out;
+    it enters at the last node before the exit comes round again."""
+    def far(cur, step):
+        si, k = nodes[cur]; pts = strings[si]['pts']; j = k + step
+        while 0 <= j < len(pts):
+            if pts[j][5] is not None: return pts[j][0]
+            j += step
+    here = _arms(strings, nodes, base, off) or {}
+    one_way_exit = any(a[0] != 7 and a[1] for a in here.values())
+    found = []; last = []
+    for _ in range(12):
+        at = far(*arm)
+        arms = _arms(strings, nodes, base, at) if at is not None else None
+        if arms is None: return [r for r, _ in found]
+        if off in {k[0] for k in arms}:
+            return [r for r, oneway in found if not (one_way_exit and oneway and r in last)]
+        last = [k[0] for k, a in arms.items() if a[0] != 7 and a[2]]
+        found += [(k[0], a[1]) for k, a in arms.items() if a[0] != 7 and a[2]]
+        on = [k for k, a in arms.items() if a[0] == 7 and a[2]]
+        if len(on) != 1: break
+        arm = on[0]
+    return [r for r, _ in found]
+
+
+def ring_tally(fa_plain, sec4_plain, lat, tally):
+    """Add one parcel's signed roundabout exits to tally: RING_EXITS, those a road enters
+    before in the parcel, and RING_FROM_ROAD, those with a list that runs from such a road."""
+    strings = fa_encode.link_strings(fa_plain); nodes = nodes_of(strings); base = key_base(fa_plain)
+    for s in sec4_write.decode(sec4_plain)['subs']:
+        off = s['key'] + base
+        if 'groups' not in s or off not in nodes: continue
+        arms = _arms(strings, nodes, base, off)
+        if arms is None: continue
+        for g in s['groups']:
+            out = arms.get((off, 1 if g['hdr'] >> 4 & 3 == 1 else -1))
+            if out is None or out[0] == 7: continue
+            roads = None; listed = set()
+            for e in g['entries']:
+                cur = off
+                for _ in range(e['dir'] >> 12):
+                    key = strings[nodes[cur][0]]['pts'][nodes[cur][1]][5]['key'] if cur in nodes else 0xffff
+                    cur = key + base if key != 0xffff else None
+                arm = (cur, 1 if e['dir'] & 0x0c00 == sec4_write.APPROACH_BWD else -1)
+                if arms.get(arm, (0,))[0] != 7: continue
+                if roads is None: roads = set(ring_roads(strings, nodes, base, off, arm))
+                listed |= {ref + base for _, ref in e['pairs']}
+            if roads:
+                tally[RING_EXITS] += 1
+                tally[RING_FROM_ROAD] += bool(roads & listed)
+
+
+def ring_problem(tally):
+    """The message when fewer roundabout exits have a list from a road than on factory tiles, else None."""
+    if tally[RING_EXITS] and tally[RING_FROM_ROAD] < RING_SHARE * tally[RING_EXITS]:
+        return '%d of %d signed roundabout exits have a list that runs from a road into the ring (want %.0f%% or more)' % (
+            tally[RING_FROM_ROAD], tally[RING_EXITS], 100 * RING_SHARE)
+    return None
+
+
 def check_pair(fa_plain, sec4_plain, sidecar_subs: Sequence[sec4_write.SubRecord] | None = None,
                strict=True, fmt=clarion_format.DEFAULT):
     """Problems in one parcel: the road record alone, then its section-4 record if any."""
@@ -552,7 +659,9 @@ def check_pair(fa_plain, sec4_plain, sidecar_subs: Sequence[sec4_write.SubRecord
                     want = sec4_write.text_bytes(e['text'])
                     if got != (want[:-1] if len(want) > 1 and want.endswith(b'\0') else want):
                         bad.append('sub L=%d dir %04x: the reader returns %r' % (Ls[n], e['dir'], got and got[:24]))
-                if len(e['pairs']) != 1: continue   # a multi-hop approach may leave the parcel; we write one hop or none
+                if len(e['pairs']) != 1:
+                    if strict: bad += ['sub L=%d dir %04x: %s' % (Ls[n], e['dir'], p) for p in list_problems(strings, nodes, base, e, cur)]
+                    continue
                 _, ref = e['pairs'][0]
                 if nodes.get(ref + base, (None,))[0] != ii:
                     bad.append('sub L=%d dir %04x: ref %04x is not on the in link of w%d' % (Ls[n], e['dir'], ref, cur))
@@ -632,6 +741,8 @@ def check_tile(path, sidecar=None, verbose=False, strict=True, lanes=None):
             if lanes is not None and p4 is not None:
                 try: lane_tally(r.plain(), p4, row / 48, lanes)
                 except (ValueError, IndexError, KeyError, zlib.error): lanes['not counted'] += 1
+                try: ring_tally(r.plain(), p4, row / 48, lanes)
+                except (ValueError, IndexError, KeyError, zlib.error): lanes['roundabout exits not counted'] += 1
             if verbose and p4 is not None: print('%04x %04x: %d sub-records, %d problems' % (code + (len(sec4_write.decode(p4)['subs']), len(bad))))
         for key in signs:
             if sec4_write.parcel_code(*key) not in s4: probs.append('sidecar parcel %s has no section-4 record' % (key,))
@@ -665,5 +776,7 @@ if __name__ == '__main__':
     for fate in (WRITTEN, DRAWN):
         by = {c: sum(n for k, n in lanes.items() if isinstance(k, tuple) and k[2] == c and fate in (WRITTEN, k[1])) for c in range(16)}
         if lanes[fate]: print('    %s by class of the approach: %s' % (fate, ', '.join('%d: %d' % (c, n) for c, n in by.items() if n)))
+    print('  %s: %d, %d %s' % (RING_EXITS, lanes[RING_EXITS], lanes[RING_FROM_ROAD], RING_FROM_ROAD))
+    if ring_problem(lanes): probs.append(ring_problem(lanes))
     for p in probs[:40]: print('  ' + p)
     sys.exit(1 if probs else 0)
