@@ -3,9 +3,9 @@
 """Check a built card's road graph and coarse routing file against every format rule
 measured off factory tiles, and diff a card against the previous one field by field.
 
-    card_check.py --card A.img [--cells C,C...] [--roads roads.json] [--prev B.img]
+    card_check.py --card A.img [--cells C,C...] [--roads roads.json] [--profile P] [--prev B.img]
                   [--factory TILE ... [--factory-lev LEV3456R.DAT]] [--json]
-    card_check.py --tiles TILE ... [--lev LEV3456R.DAT] [--roads roads.json]
+    card_check.py --tiles TILE ... [--lev LEV3456R.DAT] [--roads roads.json] [--profile P]
                   [--factory TILE ... [--factory-lev LEV3456R.DAT]] [--json]
     card_check.py --card A.img --base BASE.img --cells C,C... [--borders NAME=OUTLINE.wkb ...]
 
@@ -26,6 +26,10 @@ read the factory column before trusting a FAIL on the card under test.
 
 --roads names the roads.json the tiles were built from. Level 1 is then held against the
 OSM ways too, so a road OSM has whole and the card draws in pieces fails at any level.
+
+--profile names the profile the card was built from. The parts rule then holds the km outside
+each level's largest connected part to the profile's [roads] cut_off_km; without them, or
+without a profile, to the stock card's share.
 
 --cells names the road cells the card must carry; a missing one, one with no L1 or L2
 records, or any record that does not parse is a FAIL.
@@ -1762,6 +1766,88 @@ def check_road_continuity(drawn, L1, L2, lev4, lev5):
 # Rules against the card an area-mode build started from, which the builder's own formulas
 # do not touch.
 
+PART_LISTED_KM = 5       # a part this long is listed with its place
+# km outside the largest part as a share of all km, 2014 QY7 card over Finland, Sweden, Norway and
+# Denmark: level 1 2,775 of 1,311,274, level 2 623 of 292,922, levels 4 and 5 one part each
+CUT_OFF_SHARE = {1: 2775 / 1311274, 2: 623 / 292922, 4: 0.0, 5: 0.0}
+# A ferry line that meets no road of its level is no fault on level 4: 877 of the 1,136 on the QY8
+# stock card are so (Stockholm to Turku, both ends). Level 5 has 66 and each lands on a level-5 road;
+# level 2 of the QY7 tiles B50R058R and B50R060R has no loose ferry end.
+FERRY_APART = {4}
+
+
+def net_parts(recs, span=1, base=(0, 0)):
+    """[(km, ferry km, (lat, lon))] of the connected parts of one level's graph, longest first.
+
+    recs is {parcel: parsed record}; span and base place a parcel in level-1 parcels. A ferry
+    joins like any other link. The place is an end of the part's longest link."""
+    parts, km, ferry, longest = Joined(), collections.Counter(), collections.Counter(), {}
+    links = []
+    for pc, a in recs.items():
+        nodes = a['nodes']
+        for i, nd in enumerate(nodes):
+            parts.find((pc, i))
+            for e in nd['entries']:
+                k = e['other'] & 0x3fff
+                if e['cls'] & 0x8000:
+                    d = SIDE[e['cls'] & 0xe000]
+                    far = pc[0] + d[0], pc[1] + d[1]
+                    if far in recs and k < len(recs[far]['nodes']):
+                        parts.join((pc, i), (far, k))
+                elif not e['other'] & 0x4000 and k < len(nodes):
+                    parts.join((pc, i), (pc, k))
+                    # every link has an entry at both ends
+                    links.append(((pc, i), graph_len(e['b']) / 2000, e['cls'] & 0xf, nd))
+    for node, length, cls, nd in links:
+        p = parts.find(node)
+        km[p] += length
+        if cls >= FERRY_CLASS:
+            ferry[p] += length
+        if length > longest.get(p, (0, None))[0]:
+            pc = node[0]
+            longest[p] = (length, ((base[0] + (pc[0] + nd['y'] / 2048) * span) / clarion_bg.PARCELS_PER_DEG[1][1],
+                                   (base[1] + (pc[1] + nd['x'] / 2048) * span) / clarion_bg.PARCELS_PER_DEG[1][0] - 924))
+    return [(v, ferry[p], longest[p][1]) for p, v in km.most_common()]
+
+
+def check_parts(L1, L2, lev4, lev5, origin=None, limits=None):
+    """Each level's graph is one net: the km outside its largest connected part stay within a limit.
+
+    limits is {level: km}, a profile's [roads] cut_off_km, for a country no stock card covers.
+    Without it the limit is the stock card's share of all km. A road outside the largest part
+    cannot be routed to, whatever is drawn. On level 4 a part that is all ferry is counted
+    apart and held to no limit (FERRY_APART). A record the reader skips splits the net:
+    level 2 of a QY8 stock tile reads as many parts for that reason."""
+    st: dict[str, float] = {}
+    notes, ok = [], True
+    base = (origin[0] * 32, origin[1] * 32) if origin else (0, 0)
+    for level, recs, span, at in ((1, L1, 1, (0, 0)), (2, L2nodes(L2), 4, (0, 0)), (4, L2nodes(lev4), COARSE_SPAN[4], base),
+                                  (5, L2nodes(lev5), COARSE_SPAN[5], base)):
+        found = net_parts(recs, span, at)
+        if not found:
+            continue
+        lines = [p for p in found[1:] if level in FERRY_APART and p[0] - p[1] < 0.001]
+        found = [p for p in found if p not in lines]
+        total, out = sum(p[0] for p in found), sum(p[0] for p in found[1:])
+        limit = limits[level] if limits and level in limits else CUT_OFF_SHARE[level] * total
+        st['L%d parts' % level] = len(found)
+        st['L%d km' % level] = round(total)
+        st['L%d km outside' % level] = round(out, 1)
+        st['L%d limit km' % level] = round(limit, 1)
+        if level in FERRY_APART:
+            st['L%d ferry lines on no road' % level] = len(lines)
+        over = out > limit
+        ok = ok and not over
+        if over:
+            notes.append('level %d: %.1f km outside the largest part, the limit is %.1f km' % (level, out, limit))
+        for length, ferry, (lat, lon) in found[1:]:
+            if length >= PART_LISTED_KM:
+                notes.append('level %d part of %.1f km, %.1f km of it ferry, at %.4f,%.4f' % (level, length, ferry, lat, lon))
+    notes.append('pass at the km outside the largest part within the limit on every level; the limit is %s'
+                 % ('the profile\'s cut_off_km' if limits else 'the stock card\'s share of all km'))
+    return result('parts', ok, st, notes)
+
+
 def rec_bytes(r):
     return None if r is None else r.get('plain') or b''.join(r['raw'])
 
@@ -1991,7 +2077,7 @@ def check_border_level5(card5, base5, outlines):
     return result('border_level5', not st['not reached'], st, sorted(notes[:-1]) + notes[-1:])
 
 
-def run_all(L1, L2, SH1, lev4, lev5, origin=None, coarse=None, fmt=None, drawn=None, SH2=None):
+def run_all(L1, L2, SH1, lev4, lev5, origin=None, coarse=None, fmt=None, drawn=None, SH2=None, cut_off=None):
     out = []
     out.append(check_expansion(L1, L2))
     out.append(check_l2_triple_w4(L1, L2, fmt))
@@ -2019,6 +2105,7 @@ def run_all(L1, L2, SH1, lev4, lev5, origin=None, coarse=None, fmt=None, drawn=N
     out.append(check_coarse_ring_codes(lev4, lev5, coarse))
     out.append(check_level3_direction(coarse))
     out.append(check_road_continuity(drawn, L1, L2, lev4, lev5))
+    out.append(check_parts(L1, L2, lev4, lev5, origin, cut_off))
     return out
 
 
@@ -2173,6 +2260,7 @@ def main(argv):
     ap.add_argument('--json', action='store_true')
     ap.add_argument('--base', help='the card an area-mode build started from: run the rules against it, and no others')
     ap.add_argument('--cells', default='', help='road cells the card must carry, comma-separated')
+    ap.add_argument('--profile', help='the profile the card was built from: its [roads] cut_off_km are the limits of the parts rule')
     ap.add_argument('--redrawn', default='', help='with --base: LEV3456R levels the build drew whole from OSM (6 with [build] background_level6), comma-separated')
     ap.add_argument('--borders', nargs='*', default=[], metavar='NAME=OUTLINE.wkb',
                     help='with --base: the outline of each built country; where the base card\'s level 5 crosses one, ours must too')
@@ -2180,6 +2268,10 @@ def main(argv):
 
     report = {}
     tiles = {}
+    cut_off = None
+    if args.profile:
+        import clarion_profile
+        cut_off = clarion_profile.load(args.profile).cut_off_km
 
     if args.base:
         if not args.card:
@@ -2225,14 +2317,14 @@ def main(argv):
         levd = load_lev(lev)
         checks = run_all(L1, L2, SH1, levd.get(4, {}), levd.get(5, {}), levd.get('origin'), load_lev_shapes(lev, errors),
                          tiles_format(tiles[k] for k in sorted(tiles)), load_drawn_roads([tiles[k] for k in sorted(tiles)], lev, args.roads),
-                         load_l2_shapes(tiles[k] for k in sorted(tiles)))
+                         load_l2_shapes(tiles[k] for k in sorted(tiles)), cut_off)
         checks.append(check_tiles([c for c in args.cells.split(',') if c], per_tile, errors))
     else:
         errors = collections.Counter()
         L1, L2, SH1 = load_road_tiles(args.tiles, errors)
         levd = load_lev(args.lev)
         checks = run_all(L1, L2, SH1, levd.get(4, {}), levd.get(5, {}), levd.get('origin'), load_lev_shapes(args.lev, errors),
-                         tiles_format(args.tiles), load_drawn_roads(args.tiles, args.lev, args.roads), load_l2_shapes(args.tiles))
+                         tiles_format(args.tiles), load_drawn_roads(args.tiles, args.lev, args.roads), load_l2_shapes(args.tiles), cut_off)
         checks.append(check_tiles([], {'tiles': (len(L1), len(L2))}, errors))
 
     print_report(os.path.basename(args.card or 'tiles'), checks)

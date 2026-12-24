@@ -106,6 +106,9 @@ class Profile:
         self.lift_secondary = bool(rd.get('lift_secondary', False))    # numbered secondary roads on level 4
         self.lift_routes = {str(r) for r in rd.get('lift_routes', [])}  # route numbers on level 4 whatever their class
         self.level5_routes = {str(r) for r in rd.get('level5_routes', [])}  # route numbers on level 5 before any other
+        # km of road a level may have outside its largest connected part, {level: km}; None holds the card to the stock share
+        cut = rd.get('cut_off_km')
+        self.cut_off_km = {int(k.removeprefix('level_')): float(v) for k, v in cut.items()} if cut else None
         self.speed_unit = rd.get('speed_unit', 'km/h')      # what the posted-limit signs read in
         if self.speed_unit not in ('km/h', 'mph'):
             raise SystemExit('speed_unit must be km/h or mph, not %r' % self.speed_unit)
