@@ -28,7 +28,12 @@ label_forms: the type word, the flags and the text offset word of every label th
 (not the base card's own) are ones the stock card of that format has on that level
 (label_forms.json). --scan prints that table for stock files.
 
-Exit status: 0 when all three pass, 1 otherwise.
+label_airports: every airport of the extract with an IATA code has its name and its icon, at its
+point, on the near band of each level that names airports (levels 1 to 3 on the stock cards).
+One that is not on a level's wide band is counted, and passes: stock has 64% of its level-2
+airport names there.
+
+Exit status: 0 when all four pass, 1 otherwise.
 """
 import argparse
 import collections
@@ -46,6 +51,8 @@ from tile_scan import TileScan
 # How far a label may lie from the box of its shape, in degrees: a label sits on its shape, to
 # the level's unit (a level-5 parcel is 8 degrees over 2048 units).
 MARGIN = {1: 0.002, 2: 0.002, 3: 0.003, 4: 0.005, 5: 0.02}
+AIRPORT = 'p_airport'
+AIRPORT_ICONS = (0x26,)
 
 
 def spelling(name, codec='latin-1', slots=()):
@@ -80,19 +87,23 @@ def plain(text):
 
 
 def card_labels(path, lev=False):
-    """(format, labels, parcels) of a tile's or the coarse file's background records: the labels
-    as (level, lon, lat, text bytes, type, flags, offset word or None), road labels left out,
-    and bg_osm.parcel_key of every record."""
+    """(format, labels, parcels, icons) of a tile's or the coarse file's background records: the
+    labels as (level, lon, lat, text bytes, type, flags, offset word or None), road labels left
+    out, bg_osm.parcel_key of every record, and the icon points as (level, lon, lat, type)."""
     with TileScan(path) as t:
         fmt = t.fmt
     with open(path, 'rb') as f:
         d = f.read()
-    out, parcels = [], set()
+    out, parcels, icons = [], set(), []
     for level, (lon0, lat0, w, h), rec, _store in bg_osm.read_file(d, lev, fmt)[0]:
         parcels.add(bg_osm.parcel_key(level, lon0, lat0))
         for typ, flags, x, y, off, text in bg_osm.record_labels(rec):
+            x &= bg_osm.X_BITS
             out.append((level, lon0 + x / bg_osm.UNITS * w, lat0 + y / bg_osm.UNITS * h, text, typ, flags, off))
-    return fmt, out, parcels
+        for typ, x, y in bg_osm.record_icons(rec):
+            if typ & 0xff in AIRPORT_ICONS:
+                icons.append((level, lon0 + x / bg_osm.UNITS * w, lat0 + y / bg_osm.UNITS * h, typ))
+    return fmt, out, parcels, icons
 
 
 class Names:
@@ -103,6 +114,7 @@ class Names:
         import shapely
         self.outlines, self.names, boxes = [], [], []
         self.places = []        # (kind, name, lon, lat, place_size) of the cities and towns
+        self.airports = []      # (name, lon, lat) of the airports with an IATA code
         kinds = {k for r in bg_osm.LABELS for k in r[0]}
         for p in paths:
             with open(p, 'rb') as f:
@@ -115,6 +127,9 @@ class Names:
                 if it[0] in ('city', 'town') and len(it) > 2 and it[2]:
                     pt = shapely.from_wkb(it[1])
                     self.places.append((it[0], it[2], pt.x, pt.y, it[3] if len(it) > 3 else {}))
+                if it[0] == AIRPORT and len(it) > 2 and it[2]:
+                    pt = shapely.from_wkb(it[1])
+                    self.airports.append((it[2], pt.x, pt.y))
             del d
             boxes.append(shapely.bounds(shapely.from_wkb([b for b, _ in named])).reshape(-1, 4))
             self.names += [n for _, n in named]
@@ -207,6 +222,44 @@ def check_places(labels, parcels, names, codec, levels, slots=()):
     return st, bad, gave
 
 
+def check_airports(labels, icons, parcels, names, codec, levels, slots=()):
+    """(counts, missing) of the airports inside the outlines against the levels that name them:
+    [(level, name, lon, lat, why)]. levels: the levels the files given hold."""
+    import numpy
+    st, bad = collections.Counter(), []
+    row = next(r for r in bg_osm.LABELS if AIRPORT in r[0])
+    here = names.inside(numpy.array([a[1] for a in names.airports]), numpy.array([a[2] for a in names.airports])) if names.airports else []
+    at, marks = collections.defaultdict(list), collections.defaultdict(list)
+    for level, lon, lat, raw, typ, *_ in labels:
+        if typ & 0xff == row[1]:
+            at[level, raw.decode(codec, 'replace')].append((lon, lat, typ))
+    for level, lon, lat, typ in icons:
+        if typ & 0xff == row[6]:
+            marks[level].append((lon, lat, typ))
+    for level in sorted(set(levels) & set(row[4])):
+        near, far = bg_osm.LABEL_BANDS[level]
+        m = MARGIN[level]
+        for (name, lon, lat), ours in zip(names.airports, here):
+            if not ours:
+                continue
+            st['owed'] += 1
+            text = spelling(name, codec, slots)
+            got = [t for x, y, t in at.get((level, text), ()) if abs(x - lon) <= m and abs(y - lat) <= m]
+            icon = [t for x, y, t in marks[level] if abs(x - lon) <= m and abs(y - lat) <= m]
+            if bg_osm.parcel_key(level, lon, lat) not in parcels:
+                bad.append((level, name, lon, lat, 'no background record read there'))
+            elif not any(t & near for t in got):
+                bad.append((level, name, lon, lat, 'no name'))
+            elif not any(t & near for t in icon):
+                bad.append((level, name, lon, lat, 'no icon'))
+            else:
+                st['named'] += 1
+                wide = far is not None and AIRPORT not in bg_osm.QY8_NEAR_ONLY_AT.get(level, ())
+                st['on the near band alone'] += wide and not any(t & far for t in got)
+    st['missing'] = len(bad)
+    return st, bad
+
+
 FORMS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'label_forms.json')
 
 
@@ -270,10 +323,11 @@ def main(argv):
     ap.add_argument('--scan', action='store_true', help='print the label_forms.json table of stock files')
     ap.add_argument('--json', action='store_true')
     args = ap.parse_args(argv)
-    labels, base, before, parcels, levels, fmt = [], [], [], set(), set(), None
+    labels, base, before, parcels, levels, fmt, icons = [], [], [], set(), set(), None, []
     for path, lev in [(p, False) for p in args.tiles] + [(args.lev, True)] * bool(args.lev):
-        fmt, got, cells = card_labels(path, lev)
+        fmt, got, cells, marks = card_labels(path, lev)
         labels += got
+        icons += marks
         parcels |= cells
         levels |= {3, 4, 5} if lev else {1, 2}
     if fmt is None:
@@ -320,10 +374,17 @@ def main(argv):
     print('[%s] label_forms    %s' % ('FAIL' if odd else 'PASS', counts(fst)))
     for (level, what), (n, (lon, lat, raw)) in sorted(odd.items()):
         print('    level %d: %s on %d labels, such as %s at %.4f,%.4f' % (level, what, n, raw.decode(fmt.codec, 'replace'), lat, lon))
-    ok = ok and not missing and not odd
+    ast, lacking = check_airports(labels, icons, parcels, names, fmt.codec, levels, slots)
+    print('[%s] label_airports %s' % ('FAIL' if lacking else 'PASS', counts(ast)))
+    for level, name, lon, lat, why in lacking[:60]:
+        print('    level %d %.4f,%.4f: %s: %s' % (level, lat, lon, name, why))
+    if len(lacking) > 60:
+        print('    ... and %d more' % (len(lacking) - 60))
+    ok = ok and not missing and not odd and not lacking
     if args.json:
         print(json.dumps(dict(passed=ok, counts=st, bad=bad[:1000], places=pst, missing=missing[:1000], gave_way=gave[:1000], forms=fst,
-                              odd=[[level, what, n] for (level, what), (n, _) in sorted(odd.items())]), ensure_ascii=False))
+                              odd=[[level, what, n] for (level, what), (n, _) in sorted(odd.items())], airports=ast, airports_missing=lacking[:1000]),
+                         ensure_ascii=False))
     return 0 if ok else 1
 
 

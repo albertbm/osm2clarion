@@ -719,6 +719,42 @@ class TestNewLabels(unittest.TestCase):
         taken = [bg_osm.label_box(1000, 1290, b'STARY NAPIS')]
         self.assertEqual([l[4] for l in bg_osm.new_labels(a, 1, rect, rect, 17.0, 51.0, w, h, set(), (), taken)[0]], [b'WIELKA WIES'])
 
+    def qy8(self, items):
+        a = self.areas(items)
+        a.fmt, a.unicode = bg_osm.QY8, True
+        return a
+
+    def test_qy8_gives_each_band_its_own_place(self):
+        from shapely.geometry import Point
+        w, h = bg_osm.PARCEL[2]
+        rect = box(17.0, 51.0, 17.0 + w, 51.0 + h)
+        at = lambda x, y: Point(17.0 + x / 2048 * w, 51.0 + y / 2048 * h)
+        # the airport's text beside its icon would run over the town 600 units east on the wide band
+        a = self.qy8([('town', at(900, 1000), 'Bær'), ('p_airport', at(300, 1000), 'Flugvöllur'), ('p_golf', at(300, 1010), 'Golfvöllur')])
+        labels, icons = bg_osm.new_labels(a, 2, rect, rect, 17.0, 51.0, w, h, set())
+        got = {(l[4].decode(), l[0]): l[5] for l in labels}
+        self.assertEqual(got[('FLUGVÖLLUR', 0x1091)], 0x34d9)       # the airport first
+        self.assertEqual(got[('BÆR', 0x1068)], 0xe68a)              # the town under its icon at 1 km
+        self.assertEqual(got[('BÆR', 0x4068)], 0x34d9)              # and beside it at 500 m
+        self.assertEqual(got[('GOLFVÖLLUR', 0x1090)], 0xe627)       # under is the town's, so over
+        self.assertEqual(sorted(t for t, _, _ in icons), [0x100c, 0x101e, 0x1026, 0x400c, 0x401e, 0x4026])
+
+    def test_qy8_leaves_out_a_name_longer_than_any_on_stock(self):
+        from shapely.geometry import Point
+        w, h = bg_osm.PARCEL[1]
+        rect = box(17.0, 51.0, 17.0 + w, 51.0 + h)
+        a = self.qy8([('p_museum', Point(17.0 + w / 2, 51.0 + h / 2), 'M' * 37), ('p_museum', Point(17.0 + w / 2, 51.0 + h / 4), 'M' * 36)])
+        labels, _ = bg_osm.new_labels(a, 1, rect, rect, 17.0, 51.0, w, h, set())
+        self.assertEqual({len(l[4]) for l in labels}, {36})
+
+    def test_a_long_qy8_suburb_name_carries_its_scale_in_the_x_word(self):
+        from shapely.geometry import Point
+        w, h = bg_osm.PARCEL[1]
+        rect = box(17.0, 51.0, 17.0 + w, 51.0 + h)
+        a = self.qy8([('suburb', Point(17.0 + w / 2, 51.0 + h / 2), 'Norðurbærinn')])
+        labels, _ = bg_osm.new_labels(a, 1, rect, rect, 17.0, 51.0, w, h, set())
+        self.assertEqual([(l[2], l[3], l[5]) for l in labels], [(1024 | 1 << 12, 1024, bg_osm.centred_offset(12))])
+
     def test_a_name_is_not_written_again_in_the_next_parcel(self):
         from shapely.geometry import Point
         w, h = bg_osm.PARCEL[1]
@@ -791,6 +827,37 @@ class TestLabelForms(unittest.TestCase):
                                 self.assertIn((typ, flags), stock[level][0])
                                 if off is not None:
                                     self.assertIn(off, stock[level][1])
+
+    def test_a_long_centred_name_scales_its_offset(self):
+        # stock: 0x9ef7 with k = 3 for 30 letters, 0xa9f3 with k = 2 for 20
+        self.assertEqual([bg_osm.offset_scale(n) for n in (9, 10, 20, 30)], [0, 1, 2, 3])
+        self.assertEqual([bg_osm.centred_offset(n) for n in (20, 30)], [0xa9f3, 0x9ef7])
+        text = b'A' * 20
+        whole = bg_osm.label_box(1000 | 2 << bg_osm.X_SCALE, 1000, text, 0xa9f3, True)
+        self.assertEqual((round(whole[0]), round(whole[2])), (206, 1806))       # centred on 1000 whatever k
+
+    def test_an_airport_is_on_level_3_on_the_near_band_alone(self):
+        for fmt, off in (('x08-03', 0x34d9), ('x08-02', 0x2c00)):
+            self.assertEqual(self.forms(fmt, 3, 'p_airport'), ([(0x8091, 0x4800, off)], [0x8026]))
+
+    def test_a_qy8_name_goes_under_or_over_its_icon_where_beside_is_taken(self):
+        row = self.row('p_golf')
+        self.assertEqual(bg_osm.positions('x08-03', 2, row, 0x34d9), [0x34d9, 0xe68a, 0xe627])
+        self.assertEqual(bg_osm.positions('x08-03', 4, self.row('town'), 0x33da), [0x33da, 0xe68d, 0xe627])
+        self.assertEqual(bg_osm.positions('x08-02', 2, row, 0x2c00), [0x2c00])
+        self.assertEqual(bg_osm.positions('x08-03', 1, self.row('suburb'), 0xb2d9), [0xb2d9])
+        beside, under, over = (bg_osm.label_box(1000, 1000, b'ABCD', off, True) for off in (0x34d9, 0xe68a, 0xe627))
+        self.assertEqual([round(b[1] + b[3]) // 2 for b in (beside, under, over)], [1000, 870, 1128])
+        self.assertLess(under[0], 1000)
+        # the near band shows at half the scale, so its letters take half the parcel units
+        near = bg_osm.label_box(1000, 1000, b'ABCD', 0x34d9, True, bg_osm.band_scale(2, 0x4000))
+        self.assertEqual(round(near[2] - near[0]), 160)
+        self.assertEqual((bg_osm.band_scale(2, 0x1000), bg_osm.band_scale(4, 0x8000)), (1.0, 1.0))
+
+    def test_a_letter_is_wider_in_parcel_units_further_north(self):
+        south, north = (bg_osm.label_box(1000, 1000, b'ABCD', None, True, 1.0, lat) for lat in (52, 64))
+        self.assertEqual(round(south[2] - south[0]), 320)
+        self.assertEqual(round(north[2] - north[0]), 449)
 
     def test_a_qy8_box_starts_where_the_offset_word_puts_the_text(self):
         # beside the icon: two letters east of the point; centred: half the text west of it

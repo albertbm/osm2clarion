@@ -127,6 +127,43 @@ class TestPlaces(unittest.TestCase):
         self.assertEqual([b[6] for b in bad], ['no background record read there'])
 
 
+class TestAirports(unittest.TestCase):
+    KEF = ('p_airport', Point(-22.6267, 63.985), 'Keflavíkurflugvöllur')
+    STRIP = ('p_airfield', Point(-20.27, 63.85), 'Gunnarsholt')
+
+    def names(self, items):
+        with tempfile.NamedTemporaryFile(suffix='.pickle', delete=False) as f:
+            pickle.dump(dict(inside=box(-25, 63, -13, 67).wkb, items=[(k, g.wkb, n) for k, g, n in items]), f)
+        self.addCleanup(os.unlink, f.name)
+        return label_check.Names([f.name], 'utf-8')
+
+    def run_check(self, labels, icons, levels=(1, 2, 3)):
+        parcels = {bg_osm.parcel_key(level, self.KEF[1].x, self.KEF[1].y) for level in levels}
+        return label_check.check_airports(labels, icons, parcels, self.names([self.KEF, self.STRIP]), 'utf-8', set(levels))
+
+    def entry(self, level, typ):
+        x, y = self.KEF[1].x, self.KEF[1].y
+        return (level, x, y, 'KEFLAVÍKURFLUGVÖLLUR'.encode(), typ, 0x4800, 0x34d9), (level, x, y, typ & 0xff00 | 0x26)
+
+    def test_name_and_icon_on_every_level_pass(self):
+        labels, icons = zip(*(self.entry(level, typ) for level, typ in ((1, 0x8091), (1, 0x4091), (2, 0x4091), (3, 0x8091))))
+        st, bad = self.run_check(labels, icons)
+        # an airfield with no IATA code is owed nothing; level 2 has the 500 m band alone
+        self.assertEqual((bad, st['owed'], st['named'], st['on the near band alone']), ([], 3, 3, 1))
+
+    def test_an_airport_missing_on_a_level_fails(self):
+        labels, icons = zip(*(self.entry(level, typ) for level, typ in ((1, 0x8091), (2, 0x1091))))
+        st, bad = self.run_check(labels, icons)
+        # the wide band alone is not enough on level 2, and level 3 has nothing
+        self.assertEqual([(b[0], b[4]) for b in bad], [(2, 'no name'), (3, 'no name')])
+
+    def test_a_name_without_its_icon_fails(self):
+        label, _ = self.entry(3, 0x8091)
+        st, bad = self.run_check([label], [], levels=(3,))
+        self.assertEqual([(b[0], b[4]) for b in bad], [(3, 'no icon')])
+
+
+@unittest.skipUnless(HAVE, 'needs shapely')
 class TestForms(unittest.TestCase):
     STOCK = {1: ({(0x8068, 0x4800), (0x4068, 0x4800), (0x8088, 0x2800)}, {0x34d9}), 3: ({(0x8083, 0x2800)}, set())}
 
