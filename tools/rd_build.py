@@ -1047,7 +1047,10 @@ def label(name, ref):
     return ';'.join(parts)
 
 def map_turns(parcels, turns, level=1):
-    """{parcel: [(node index, from link index, to link index)]} and a Counter of drops."""
+    """{parcel: [(node index, from link index, to link index)]} and a Counter of drops.
+
+    An only_* restriction bars every link at the node but the one it came in on and those of
+    its `to` way. The U-turn stays open, as OSM leaves it."""
     out = {}; stats = collections.Counter(); inc = {}
     for pc, P in parcels.items():
         m = {}
@@ -1065,6 +1068,13 @@ def map_turns(parcels, turns, level=1):
         f = sorted({li for li, w in cand if w == r['from']})
         t = sorted({li for li, w in cand if w == r['to']})
         if not f or not t: stats['from or to link not at the node'] += 1; continue
+        if r.get('kind', '').startswith('only_'):
+            # a `to` way running through the node leaves both its links open: which one is meant cannot be told
+            if len(f) > 1: stats['way runs through the node, ambiguous'] += 1; continue
+            barred = sorted({li for li, _ in cand} - set(f) - set(t))
+            out.setdefault(pc, []).extend((nd, f[0], li) for li in barred)
+            stats['mapped'] += 1; stats['only_ restrictions'] += 1; stats['turns they bar'] += len(barred)
+            continue
         if len(f) > 1 or len(t) > 1: stats['way runs through the node, ambiguous'] += 1; continue
         out.setdefault(pc, []).append((nd, f[0], t[0])); stats['mapped'] += 1
     return out, stats
@@ -2180,8 +2190,8 @@ def main():
                           f'mean {sum(pts)/len(pts):.2f} max {pts[-1]}, '
                           f'multi-link {100 * multi / len(shapes):.1f}%')
         if tstats is not None:
-            report.append('  turn restrictions: %d of %d written, %d already barred by a one-way or a twin, %d dropped in the encoder; %s'
-                          % (ENC.regs_written, len(turns), ENC.regs_covered, ENC.regs_dropped,
+            report.append('  turn restrictions: %d listed; barred turns: %d written, %d already barred by a one-way or a twin, %d dropped in the encoder; %s'
+                          % (len(turns), ENC.regs_written, ENC.regs_covered, ENC.regs_dropped,
                              ', '.join('%s %d' % kv for kv in tstats.most_common()) or 'none mapped'))
     nw, _, _ = clarion_tile.table_words(sec2); sec2['count'] = -(-2 * nw // 256)
     hdr = bytearray(t['header'])

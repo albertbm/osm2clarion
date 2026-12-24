@@ -9,9 +9,10 @@ Only `type=restriction` relations with a single **node** via member and one `fro
 is where the card's regulation records live (KIWI 1.22 10.7.1.2). A way via member means the
 restriction spans an intermediate link and needs a path, not a node; those are counted and
 dropped. So is a restriction for other vehicles only (`restriction:hgv`) and one that
-`except` frees cars from. `only_*` restrictions are also counted and dropped: they prohibit every turn
-except one, which is an expansion over the node's other links rather than a straight
-translation, and doing it wrong would block roads that are open.
+`except` frees cars from. An `only_*` restriction is kept with its kind: rd_build.map_turns
+bars every other way out of the node, which it can do because it has the node's links.
+One that holds at certain hours only (`hour_on`, `day_on`) is dropped, since barring the
+other ways out all day would close roads that are open.
 
 Output: [{id, kind, from, to, via: [lon, lat]}, ...].
 """
@@ -19,6 +20,8 @@ import collections, json, sys
 import osmium
 
 PROHIBIT = {'no_left_turn', 'no_right_turn', 'no_straight_on', 'no_u_turn', 'no_entry', 'no_exit'}
+ONLY = {'only_left_turn', 'only_right_turn', 'only_straight_on'}
+TIMED = ('hour_on', 'hour_off', 'day_on', 'day_off')
 CARS = {'motorcar', 'motor_vehicle'}
 
 
@@ -33,6 +36,16 @@ def car_restriction(tags):
     return kind, None
 
 
+def why_dropped(tags, via_way):
+    """Why a restriction relation is left out, or (None, kind) to keep it."""
+    kind, why = car_restriction(tags)
+    if why: return why, kind
+    if kind not in PROHIBIT and kind not in ONLY: return 'kind ' + (kind or '(none)'), kind
+    if kind in ONLY and any(tags.get(k) for k in TIMED): return 'only_ at certain hours', kind
+    if via_way: return 'via is a way' + (', only_' if kind in ONLY else ''), kind
+    return None, kind
+
+
 class Pass1(osmium.SimpleHandler):
     """Collect the restrictions and the via node ids they need."""
     def __init__(self):
@@ -44,17 +57,12 @@ class Pass1(osmium.SimpleHandler):
     def relation(self, r):
         if (r.tags.get('type') or '') != 'restriction':
             return
-        kind, why = car_restriction({t.k: t.v for t in r.tags})
         frm = [m.ref for m in r.members if m.role == 'from' and m.type == 'w']
         to = [m.ref for m in r.members if m.role == 'to' and m.type == 'w']
         via_n = [m.ref for m in r.members if m.role == 'via' and m.type == 'n']
-        via_w = [m for m in r.members if m.role == 'via' and m.type == 'w']
+        why, kind = why_dropped({t.k: t.v for t in r.tags}, any(m.role == 'via' and m.type == 'w' for m in r.members))
         if why:
             self.drop[why] += 1; return
-        if kind not in PROHIBIT:
-            self.drop['kind ' + (kind or '(none)')] += 1; return
-        if via_w:
-            self.drop['via is a way'] += 1; return
         if len(via_n) != 1 or len(frm) != 1 or len(to) != 1:
             self.drop['member shape'] += 1; return
         self.keep.append(dict(id=r.id, kind=kind, **{'from': frm[0]}, to=to[0], via=via_n[0]))

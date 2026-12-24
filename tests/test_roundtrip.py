@@ -2969,3 +2969,37 @@ class TestMapTurns(unittest.TestCase):
         rd_build, pc, parcels, turns = self.parcels(True)
         out, stats = rd_build.map_turns(parcels, turns)
         self.assertEqual((out, dict(stats)), ({}, {'via outside this cell': 1}))
+
+    def crossing(self, to=20):
+        """Ways 10, 20, 30 and 40 meet at the via node; way 40 runs through it."""
+        rd_build, pc, parcels, turns = self.parcels(False)
+        P = parcels[pc]
+        k0 = next(k for k, i in P['index'].items() if i == 0)
+        P['index'].update({(7, 7): 3, (8, 8): 4, (9, 9): 5})
+        P['links'] += [(k0, (7, 7), 1.0, 30), (k0, (8, 8), 1.0, 40), ((9, 9), k0, 1.0, 40)]
+        turns[0].update(kind='only_straight_on', to=to)
+        return rd_build, pc, parcels, turns
+
+    def test_an_only_restriction_bars_every_other_way_out(self):
+        rd_build, pc, parcels, turns = self.crossing()
+        out, stats = rd_build.map_turns(parcels, turns)
+        # from link 0 (way 10): links 2, 3 and 4 are barred, link 1 (way 20) and the U-turn are not
+        self.assertEqual(out, {pc: [(0, 0, 2), (0, 0, 3), (0, 0, 4)]})
+        self.assertEqual((stats['mapped'], stats['only_ restrictions'], stats['turns they bar']), (1, 1, 3))
+
+    def test_an_only_restriction_onto_a_way_running_through_leaves_both_its_links_open(self):
+        rd_build, pc, parcels, turns = self.crossing(to=40)
+        out, stats = rd_build.map_turns(parcels, turns)
+        self.assertEqual(out, {pc: [(0, 0, 1), (0, 0, 2)]})
+
+    def test_an_only_restriction_from_a_way_running_through_is_dropped(self):
+        rd_build, pc, parcels, turns = self.crossing()
+        turns[0]['from'] = 40
+        out, stats = rd_build.map_turns(parcels, turns)
+        self.assertEqual((out, dict(stats)), ({}, {'way runs through the node, ambiguous': 1}))
+
+    def test_a_no_restriction_is_one_barred_turn_as_before(self):
+        rd_build, pc, parcels, turns = self.crossing()
+        turns[0]['kind'] = 'no_left_turn'
+        out, stats = rd_build.map_turns(parcels, turns)
+        self.assertEqual(out, {pc: [(0, 0, 1)]})
