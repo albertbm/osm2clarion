@@ -52,6 +52,7 @@ class BuildState:
     signpost_dropped: collections.Counter = dataclasses.field(default_factory=collections.Counter)
     lane_dropped: collections.Counter = dataclasses.field(default_factory=collections.Counter)
     find_dropped: collections.Counter = dataclasses.field(default_factory=collections.Counter)
+    road_signs: int = 0     # ordinary roads signed where their way starts
     near_cache: dict = dataclasses.field(default_factory=dict)
     near_max_m: float = 0.0
     near_other_way: int = 0
@@ -1268,7 +1269,7 @@ def next_point(l, node, idx):
 
 SECOND_ARM_MAX = 110   # degrees: under it the factory signs a second approach on 2 exits in 3, past 120 on 1 in 70
 
-def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0):
+def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0, roads=None, geo=None):
     """Signposts of one level-1 parcel, before the record is laid out.
 
     A sign hangs on a ramp (any *_link way with destination tags) at the node where it
@@ -1277,7 +1278,13 @@ def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0):
     A one-way ramp that arrives counts only at a fork, where a second ramp leaves, and is
     then the one approach. A ramp that runs on from one with the same sign gets no second one. On three
     factory QY8 cards that is the factory's set of approaches on 94% of signed slip exits
-    (docs/GEOMETRY.md). Returns [dict(exit=(chain, occurrence),
+    (docs/GEOMETRY.md).
+
+    An ordinary road with destination tags is signed where its way starts, for the travel
+    its tags name: roads is {way id: [(tags along the way, tags against it, WayLine)]} and
+    geo the parcel's nodes. The approaches follow the same angles, and a ramp that arrives
+    counts: the factory signs a slip that turns onto a plain road on 683 of 725 such arms.
+    Returns [dict(exit=(chain, occurrence),
     approach=(chain, occurrence), in_occ=(chain, occurrence), side, heading, bits, text)],
     where occurrence n of a chain is the start node of its link n and len(chain) its last
     node (fa_encode.shape_words). approach is the node before the junction, in_occ the
@@ -1290,14 +1297,36 @@ def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0):
     def one_way_ramp(kk): return L[kk][10] != 0 and L[kk][5].endswith('_link')
     def arrives(kk, n): return L[kk][10] == 0 or idx[L[kk][1] if L[kk][10] > 0 else L[kk][0]] == n
     def text_of(kk):
-        dest = signs.get(L[kk][3])
+        dest = signs.get(L[kk][3]) if signs else None
         return sec4_write.sign_text(dest, upper, FMT) if dest else None
-    out = []
+    def road_text(kk, storage):
+        """(sign text of an ordinary link for travel in storage order or against it,
+        whether the link is its way's first that way)."""
+        best = None
+        if not roads or geo is None: return None, False
+        for along, against, line in roads.get(L[kk][3], ()):
+            off, lo, hi, fwd = line.span(geo[L[kk][0]]['geo'], geo[L[kk][1]]['geo'], L[kk][2])
+            if best is None or off < best[0]: best = (off, lo, hi, fwd, along, against, line.cum[-1])
+        if best is None: return None, False
+        _, lo, hi, fwd, along, against, total = best
+        dest = along if fwd == storage else against
+        return (sec4_write.sign_text(dest, upper, FMT) if dest else None,
+                lo <= 1.0 if fwd == storage else hi >= total - 1.0)
+    def text_into(kk, n):
+        """The sign a link carries for travel that arrives at node n."""
+        if L[kk][5].endswith('_link'): return text_of(kk) if one_way_ramp(kk) else None
+        return road_text(kk, idx[L[kk][1]] == n)[0]
+    exits = []   # (link, node it leaves, leaves in storage order, text, a ramp)
     for k, l in enumerate(L):
-        if not l[5].endswith('_link'): continue
+        a, b = idx[l[0]], idx[l[1]]
+        if not l[5].endswith('_link'):
+            for storage in (True, False):
+                if l[10] and (l[10] > 0) != storage: continue
+                text, first = road_text(k, storage)
+                if text and first: exits.append((k, a if storage else b, storage, text, False))
+            continue
         text = text_of(k)
         if text is None: continue   # blank destination tags name nothing; skip at the source
-        a, b = idx[l[0]], idx[l[1]]
         if l[10] > 0: J, fwd = a, True
         elif l[10] < 0: J, fwd = b, False
         else:   # a two-way ramp: the end that meets a road, when only one does
@@ -1305,16 +1334,25 @@ def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0):
             ends = [(n, f) for n, f in ((a, True), (b, False)) if roads_at(n, k)]
             if len(ends) != 1: continue
             J, fwd = ends[0]
+        exits.append((k, J, fwd, text, True))
+    out = []
+    for k, J, fwd, text, ramp in exits:
+        l = L[k]
         arms = [kk for kk in inc[J] if kk != k and arrives(kk, J)]
         if not arms: continue
         h_out = heading(nodes[J], next_point(l, J, idx), kx)
         turn = {kk: abs(turn_deg(heading(next_point(L[kk], J, idx), nodes[J], kx), h_out)) for kk in arms}
         arms.sort(key=lambda kk: turn[kk])
         ramps_in = [kk for kk in arms if one_way_ramp(kk)]
-        if arms[0] in ramps_in and text_of(arms[0]) == text: continue   # the factory repeats a ramp's sign on 1% of the nodes along it
-        fork = bool(ramps_in) and any(one_way_ramp(kk) and not arrives(kk, J) for kk in inc[J] if kk != k)
-        if not fork: arms = [kk for kk in arms if kk not in ramps_in]   # staying on the one ramp is no turn to sign
-        if not arms: continue
+        if ramp:
+            if arms[0] in ramps_in and text_of(arms[0]) == text: continue   # the factory repeats a ramp's sign on 1% of the nodes along it
+            fork = bool(ramps_in) and any(one_way_ramp(kk) and not arrives(kk, J) for kk in inc[J] if kk != k)
+            if not fork: arms = [kk for kk in arms if kk not in ramps_in]   # staying on the one ramp is no turn to sign
+            if not arms: continue
+        else:
+            if text_into(arms[0], J) == text: continue   # the way before it said so already
+            fork = False
+            STATE.road_signs += 1
         ie, ne = pos[k]
         for kk in arms[:1] + ([] if fork else [kk for kk in arms[1:] if turn[kk] <= SECOND_ARM_MAX]):
             into_fwd = idx[L[kk][1]] == J           # travelling the approach in storage order ends at J
@@ -1602,7 +1640,7 @@ def l1_next_node(pair, pc, l1_adj, geo_from, geo_to, link=None):
     return max(own or nbrs, key=lambda n: cosine(n[1]))[0]
 
 def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, oneway_regs=True, l2_geo=None,
-                   l1_index=None, signs=None, lanes=None, l1_adj=None, l2_hw=None, upper=None, coarse=False, l2_keys: collections.abc.Set = frozenset(),
+                   l1_index=None, signs=None, lanes=None, road_signs=None, l1_adj=None, l2_hw=None, upper=None, coarse=False, l2_keys: collections.abc.Set = frozenset(),
                    l2_skip: collections.abc.Set = frozenset(), upper_was=None):
     global ENC
     ENC = EncodeState()
@@ -1728,7 +1766,7 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
             areas = [by[c] for c in lands]
         # a level-1 parcel is 1.875' by 1.25' in 2048 units each way
         kx = 1.5 * math.cos(math.radians((pc[0] * 32 + pc[2] + 0.5) * 1.25 / 60))
-        found = find_signposts(L, nodes, idx, groups, signs, UPPER_NAMES, kx) if signs and level == 1 else []
+        found = find_signposts(L, nodes, idx, groups, signs, UPPER_NAMES, kx, road_signs, P['nodes']) if (signs or road_signs) and level == 1 else []
         laned = find_lanes(L, nodes, idx, groups, P['nodes'], lanes, kx) if lanes and level == 1 else []
         gs = None
         while found or laned:
@@ -1974,11 +2012,16 @@ def main():
     report.append('rings: %d ways on level 4, %d on level 2, %d on level 1; %d ways of rings whose ways disagreed about a level' % (
         tally['ring6'], tally['ring7'], tally['ring9'], len(fa_encode.RING_LEVELS)))
     signs = {w['id']: w['dest'] for w in ways if w.get('dest')} if signs_path else None
-    lanes = collections.defaultdict(list)
+    lanes = collections.defaultdict(list); road_signs = collections.defaultdict(list)
     if signs_path:
         for w in ways:
             if w.get('lane'): lanes[w['id']].append((w['lane'], WayLine(w['nodes'])))
-    if signs_path and not signs and not lanes:
+            if w['hw'].endswith('_link'): continue
+            # a one-way road's tags are for its travel; a two-way road needs :forward or :backward
+            d = w.get('dir', 0)
+            along, against = (w.get('dest'), None) if d > 0 else (None, w.get('dest')) if d < 0 else (w.get('dest_fwd'), w.get('dest_back'))
+            if along or against: road_signs[w['id']].append((along, against, WayLine(w['nodes'])))
+    if signs_path and not signs and not lanes and not road_signs:
         print('WARNING: --signposts but no way carries destination or turn:lanes tags; rebuild roads.json with osm_roads.py', file=sys.stderr)
     if tol:
         shared = collections.Counter(tuple(p) for w in ways for p in w['nodes'])
@@ -2116,7 +2159,7 @@ def main():
         regs, tstats = map_turns(parcels, turns, level) if (turns and level == 1) else ({}, None)
         recs = encode_parcels(parcels, level, no_names=(level == 2 and no_l2_names), chain=chain, regs=regs,
                               oneway_regs=oneway_regs, l2_geo=(l2_geo if level == 1 else None),
-                              l1_index=(l1_index if level == 2 else None), signs=signs, lanes=lanes,
+                              l1_index=(l1_index if level == 2 else None), signs=signs, lanes=lanes, road_signs=road_signs,
                               l1_adj=(l1_adj if level == 2 else None), l2_hw=(set(l2) if level == 1 else None),
                               upper=upper, coarse=coarse, l2_keys=(l2_keys if level == 1 else frozenset()),
                               l2_skip=l2_skip, upper_was=upper_was)
@@ -2225,7 +2268,7 @@ def main():
             json.dump(dict(cell=cell, country=COUNTRY, parcels=signposts), f, ensure_ascii=False, indent=1)
         n = sum(len(g['entries']) for P in signposts for s in P['subs'] for g in s.get('groups', ()))
         nl = sum(len(s.get('lanes', ())) for P in signposts for s in P['subs'])
-        print(f'  signposts {signs_path}: {n} signs and {nl} lane entries in {sum(len(P["subs"]) for P in signposts)} sub-records, '
+        print(f'  signposts {signs_path}: {n} signs, {STATE.road_signs} ordinary roads signed, and {nl} lane entries in {sum(len(P["subs"]) for P in signposts)} sub-records, '
               f'{len(signposts)} parcels; dropped {dict(STATE.signpost_dropped + STATE.find_dropped + STATE.lane_dropped) or "none"}; '
               f'now run sec4_write.py --signposts {signs_path}')
     if index_path:
