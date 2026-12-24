@@ -1113,6 +1113,20 @@ def consent_ok(code, output):
     return code == 0 or (code == 1 and 'already patched' in output)
 
 
+def generate_label_check(work, tiles, themes):
+    """label_check.py's arguments for a generate build, [] when its background draws no names:
+    the card's files in WORK/check against the extract, the files before the background step
+    (the cards step's sea names) as --before."""
+    if 'names' not in (themes or '').split(','):
+        return []
+    extract = os.path.join(work, 'bg', 'bg.pickle')
+    if not os.path.exists(extract):
+        raise SystemExit('check failed: no background extract (%s); run from the background step' % extract)
+    at = lambda d, n: os.path.join(work, *d, n + '.DAT')
+    return ['--names', extract, '--tiles', *[at(['check'], n) for n in tiles], '--lev', at(['check'], 'LEV3456R'),
+            '--before-tiles', *[at(['bg', 'in'], n) for n in tiles], '--before-lev', at(['bg', 'in'], 'LEV3456R')]
+
+
 # the post steps of the full chain, appended to the manifest only when each one succeeds
 CHAIN = ('poi_apply', 'build_poicap-icons', 'build_poicap-addr')
 
@@ -1377,6 +1391,11 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
             *(['--roads', ways] if full and os.path.exists(ways) else []),
             *(['--prev', args['prev']] if args.get('prev') else []), env=env)
         run(py, tool('drive_check.py'), '--card', part, env=env)
+        labels = generate_label_check(work, cfg['road_tiles'], B.get('background')) if full else []
+        if labels:
+            shutil.rmtree(os.path.join(work, 'check'), ignore_errors=True)
+            card_files(part, os.path.join(work, 'check'))
+            run(py, tool('label_check.py'), *labels, env=env)
         groups = (args.get('write') or B['write']).split(',')
         towns = ['--towns'] if args.get('map-from') or args.get('restamp-from') or 'addr' in groups else []
         run(py, tool('card_verify.py'), '--card', part, '--version', version, *towns, '--manifest', mpart,

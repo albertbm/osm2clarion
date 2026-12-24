@@ -90,6 +90,20 @@ class Chain(unittest.TestCase):
             steps['label']()
         self.assertEqual(calls, ['extract', 'apply', 'assemble', 'label'])
 
+    def test_the_check_holds_the_names_against_the_extract(self):
+        tiles = ['B58R080R', 'B60R080R']
+        self.assertEqual(build.generate_label_check(self.work, tiles, 'green,water'), [])
+        with self.assertRaises(SystemExit) as e:
+            build.generate_label_check(self.work, tiles, 'water,names')
+        self.assertIn('run from the background step', str(e.exception))
+        os.makedirs(self.work + '/bg')
+        Path(self.work, 'bg', 'bg.pickle').write_bytes(b'')
+        cmd = build.generate_label_check(self.work, tiles, 'water,names')
+        at = lambda *p: os.path.join(self.work, *p)
+        self.assertEqual(cmd, ['--names', at('bg', 'bg.pickle'), '--tiles', at('check', 'B58R080R.DAT'), at('check', 'B60R080R.DAT'),
+                               '--lev', at('check', 'LEV3456R.DAT'), '--before-tiles', at('bg', 'in', 'B58R080R.DAT'),
+                               at('bg', 'in', 'B60R080R.DAT'), '--before-lev', at('bg', 'in', 'LEV3456R.DAT')])
+
     def test_label_off_writes_nothing(self):
         with mock.patch.object(build, 'label_card') as lab:
             self.steps({'version_label': False})['label']()
