@@ -129,6 +129,148 @@ class TestDrives(unittest.TestCase):
         self.assertTrue(self.judge(shapes, drawn, walked, nodes)['passed'])
 
 
+def far_parcel(L1, rows=40, n=9):
+    """A second line of n nodes `rows` parcels north of the first, joined to nothing."""
+    L1[(PC[0] + rows, PC[1])] = line(n)[PC]
+    return L1
+
+
+class TestRoutesNotDriven(unittest.TestCase):
+    """A net in pieces: fewer routes than asked for, ends not reached, starts with no route."""
+
+    def judge(self, L1, count=20):
+        g = drive_check.Graph(L1)
+        return drive_check.judge(g, {}, {2: {}, 4: {}, 5: {}}, {2: {}, 4: {}, 5: {}}, {2: {}, 4: {}, 5: {}}, count)
+
+    def test_a_whole_net_drives_every_route(self):
+        r = drive_check.judge(drive_check.Graph(line()), *tables(WHOLE), 20)
+        self.assertTrue(r['passed'], r)
+        self.assertEqual((r['counts']['ends not reached'], r['counts'].get('starts without a route', 0)), (0, 0))
+
+    def test_two_parts_far_apart_drive_no_route(self):
+        r = self.judge(far_parcel(line()))
+        self.assertFalse(r['passed'])
+        self.assertEqual(r['counts'].get('routes', 0), 0)
+        self.assertIn('0 routes driven of the 20 asked for', r['notes'])
+        self.assertGreater(r['counts']['starts without a route'], drive_check.STRANDED)
+
+    def test_nodes_with_no_link_drive_no_route(self):
+        L1 = line()
+        for nd in L1[PC]['nodes']:
+            nd['entries'] = []
+        self.assertFalse(self.judge(L1)['passed'])
+
+    def test_an_island_shows_as_ends_not_reached(self):
+        # the mainland spans far more than the island, so only mainland starts find a far end
+        L1 = line(9)
+        L1[(PC[0], PC[1] + 1)] = line(3)[PC]
+        for k, nd in enumerate(L1[(PC[0], PC[1] + 1)]['nodes']):
+            nd['x'] = 20 * k
+        r = self.judge(L1)
+        self.assertFalse(r['passed'])
+        self.assertGreater(r['counts']['ends not reached'], drive_check.UNREACHED * r['counts']['ends drawn'])
+        self.assertTrue(any(n.startswith('ends not reached, by the corner of their cell') for n in r['notes']), r['notes'])
+
+    def test_a_one_way_trap_shows_as_ends_not_reached(self):
+        L1 = line(9)
+        # link 5 is one-way from node 4 to node 5: nodes 5 to 8 cannot drive back
+        L1[PC]['nodes'][4]['entries'][1]['w5'] = 0x4000
+        L1[PC]['nodes'][5]['entries'][0]['w5'] = 0x8000
+        r = self.judge(L1, 60)
+        self.assertFalse(r['passed'])
+        self.assertGreater(r['counts']['ends not reached'], 0)
+        self.assertTrue(any('ends were not reached from their start' in n for n in r['notes']), r['notes'])
+
+
+def island():
+    """A mainland line and three nodes in the next parcel joined to nothing; returns (L1, the island's parcel)."""
+    L1, pc = line(9), (PC[0], PC[1] + 1)
+    L1[pc] = line(3)[PC]
+    for k, nd in enumerate(L1[pc]['nodes']):
+        nd['x'] = 20 * k
+    return L1, pc
+
+
+def cut_off_part(g, L1, pc, km=0.1, chain=None, nodes=3):
+    """osm_roads.py's entry for a part whose one way runs through the first `nodes` island nodes."""
+    at = [g.place[i] for i in range(len(g.place) - len(L1[pc]['nodes']), len(g.place))][:nodes]
+    return dict(km=km, at=list(at[0]), chain_km=chain, ways=[77], names=['Eyjavegur'], lines=[[[lon, lat] for lat, lon in at]])
+
+
+class TestCutOffInTheExtract(unittest.TestCase):
+    """An end on a part the OSM extract has no way in to is card_check's to judge; any other counts."""
+
+    def judge(self, chain=None, km=0.1, named=None, nodes=3):
+        L1, pc = island()
+        g = drive_check.Graph(L1)
+        notes = g.accept([cut_off_part(g, L1, pc, km, chain, nodes)], named or {})
+        r = drive_check.judge(g, {}, {2: {}, 4: {}, 5: {}}, {2: {}, 4: {}, 5: {}}, {2: {}, 4: {}, 5: {}}, 20)
+        return r, notes
+
+    def unreached(self, r):
+        return r['counts']['ends not reached'], r['counts'].get('ends on a part the extract has no way in to', 0)
+
+    def test_the_island_sits_in_the_last_slots_of_the_graph(self):
+        L1, pc = island()
+        g = drive_check.Graph(L1)
+        self.assertEqual([len(p) for p in g.parts()], [3])
+        self.assertEqual(sorted(g.parts()[0]), [9, 10, 11])
+
+    def test_a_part_with_no_way_in_is_left_out_and_printed(self):
+        r, notes = self.judge()
+        counted, left = self.unreached(r)
+        self.assertEqual(counted, 0)
+        self.assertGreater(left, drive_check.UNREACHED * r['counts']['ends drawn'])
+        self.assertFalse(any('ends were not reached from their start' in n for n in r['notes']), r['notes'])
+        self.assertTrue(any(n.startswith('%d ends left to the parts rule: on the part of 0.10 km at' % left) and 'Eyjavegur' in n
+                            and n.endswith('no way in in the extract') for n in r['notes']), r['notes'])
+
+    def test_a_part_behind_more_track_than_it_has_road_is_left_out_and_printed(self):
+        r, notes = self.judge(chain=6.2)
+        counted, left = self.unreached(r)
+        self.assertEqual(counted, 0)
+        self.assertTrue(any('its way in is 6.2 km of left-out way' in n for n in r['notes']), r['notes'])
+
+    def test_an_island_whose_way_in_the_build_lost_still_fails(self):
+        # Gotland: 254 m of service way at Nynäshamn join 3,174 km to the net in the extract
+        for km, chain in ((3174.0, 0.254), (0.1, 4.9), (23.8, 5.46)):
+            r, notes = self.judge(km=km, chain=chain, named={77: 'named, but within reach'})
+            counted, left = self.unreached(r)
+            self.assertFalse(r['passed'], (km, chain))
+            self.assertEqual(left, 0)
+            self.assertGreater(counted, drive_check.UNREACHED * r['counts']['ends drawn'])
+
+    def test_a_part_over_5_km_counts_until_the_profile_names_it(self):
+        r, notes = self.judge(km=5.3)
+        self.assertEqual(self.unreached(r)[1], 0)
+        self.assertIn('[roads] cut_off_named', notes[0])
+        r, notes = self.judge(km=5.3, named={77: 'no car ferry lands on the island'})
+        self.assertEqual((self.unreached(r)[0], notes), (0, []))
+        r, notes = self.judge(km=5.3, named={78: 'another part'})
+        self.assertEqual(self.unreached(r)[1], 0)
+
+    def test_a_part_with_a_node_off_the_extracts_ways_counts(self):
+        r, notes = self.judge(nodes=2)
+        self.assertEqual(self.unreached(r)[1], 0)
+        self.assertFalse(r['passed'])
+
+    def test_nothing_is_left_out_on_a_card_that_fails_the_parts_rule(self):
+        import types
+        L1, pc = island()
+        card = types.SimpleNamespace(L1=L1, L2={}, lev={4: {}, 5: {}}, origin=None)
+        for limits, owned in (({1: 50.0}, 3), ({1: 0.0}, 0)):
+            g = drive_check.Graph(L1)
+            notes = drive_check.leave_to_parts_rule(g, card, [cut_off_part(g, L1, pc)], limits, {})
+            self.assertEqual(len(g.owned), owned, notes)
+        self.assertIn('the parts rule fails on this card', notes[0])
+
+    def test_metres_off_a_way(self):
+        line_ = [[-18.0, 63.0], [-18.0, 63.01]]
+        self.assertAlmostEqual(drive_check.off_ways((63.005, -18.0), [line_]), 0.0, places=6)
+        self.assertAlmostEqual(drive_check.off_ways((63.02, -18.0), [line_]), 1113.2, places=1)
+        self.assertAlmostEqual(drive_check.off_ways((63.005, -18.001), [line_]), 111.32 * 0.4539, delta=0.1)
+
+
 class TestLevelPath(unittest.TestCase):
     def test_the_fewest_links_between_two(self):
         at = {'a': {1}, 'b': {1, 2}, 'c': {2, 3}, 'd': {3}, 'e': {1, 3}}

@@ -109,6 +109,8 @@ class Profile:
         # km of road a level may have outside its largest connected part, {level: km}; None holds the card to the stock share
         cut = rd.get('cut_off_km')
         self.cut_off_km = {int(k.removeprefix('level_')): float(v) for k, v in cut.items()} if cut else None
+        # {way id: reason} for the parts over 5 km that OSM gives no way in to: drive_check leaves their ends to the parts rule
+        self.cut_off_named = {int(k): str(v) for k, v in rd.get('cut_off_named', {}).items()}
         self.speed_unit = rd.get('speed_unit', 'km/h')      # what the posted-limit signs read in
         if self.speed_unit not in ('km/h', 'mph'):
             raise SystemExit('speed_unit must be km/h or mph, not %r' % self.speed_unit)

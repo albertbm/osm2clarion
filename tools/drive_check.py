@@ -3,7 +3,7 @@
 """Drive a few hundred long routes over a card's own road graph and run the unit's lookups
 for every link they use, at every level that has the link.
 
-    drive_check.py --card A.img [--routes N] [--seed S] [--json]
+    drive_check.py --card A.img [--routes N] [--seed S] [--json] [--cut-off PARTS.json --profile P]
     drive_check.py --tiles TILE ... --lev LEV3456R.DAT [--routes N] [--seed S] [--json]
 
 A route is the quickest path between two level-1 nodes far apart, by the travel times in
@@ -30,9 +30,24 @@ Apart from the routes, every level-2 edge triple must name the far node's own bl
 word, level-1 child), as all 31,826 on the stock QY7 Finland tiles do. Ours named the far
 node's level-2 index wherever a road crossed a tile line, and 300 routes never saw it.
 
+A route that cannot be driven is a miss too. Every start draws 240 ends: those it does not
+reach are counted, and so is a start that reaches no end far enough for a route. A road
+net in pieces shows here as ends not reached, and as fewer routes than asked for.
+
+One kind of unreached end is card_check's to judge and is left out of the count: an end on
+a part of the net that the OSM extract gives no public way to within the road filter's
+reach (osm_roads.within_reach). --cut-off names osm_roads.py's list of every part off the
+net with the way in the extract has for it. The list is used only when card_check's parts
+rule passes on this card under the profile's limits, only for a part of the card made of
+one listed part's ways alone, and for a part over 5 km only when the profile's [roads]
+cut_off_named gives one of its ways and the reason. A part that has a way in within reach
+and is cut off on the card all the same counts as before: the build lost that way. Each
+part left out is printed.
+
 Every miss is listed with its place. Exit status 1 when a driven link is not drawn or does
-not expand, when a tenth of the routes use no link of a level the card has, or when an edge
-triple is wrong.
+not expand, when a tenth of the routes use no link of a level the card has, when fewer
+routes were driven than asked for, when more ends go unreached or more starts drive no
+route than on a stock tile, or when an edge triple is wrong.
 
 No link may fail to expand because every one that did was a fault: our Iceland card had 4
 of 5,595 at level 2 and 5 of 1,505 at level 4, from junctions sharing a level-2 unit,
@@ -55,12 +70,19 @@ import card_check
 import clarion_bg
 import clarion_rd
 import fa_encode
+import osm_roads
 import rd_check
 import rd_encode
 from tile_scan import TileScan
 
 JUNCTION = 3                          # level-1 links a junction may hide from a level; a longer stretch is followed or listed
 OFF_LEVEL = 0.1                       # share of the routes that may use no link of a level the card has
+# Ends drawn that the start does not reach, and starts that reach no end far enough. Ten runs of 300
+# routes on the QY8 stock tile B28R078R (the Canary Islands, ferries and all): 14 to 25 of 6,000 ends,
+# and one start with no route in two of the runs.
+UNREACHED = 25 / 6000
+STRANDED = 1
+ON_WAY_METRES = 10                    # a card node lies this near the way it came from: the grid is 2 m and a node on a parcel line is moved less
 
 
 def layer_of(cls):
@@ -233,6 +255,11 @@ def km(p, q):
     return 111.2 * math.hypot(p[0] - q[0], (p[1] - q[1]) * math.cos(math.radians(p[0])))
 
 
+def by_cell(place):
+    """The south-west corner of the 1/12 by 1/8 degree cell a place is in."""
+    return math.floor(place[0] * 12) / 12, math.floor(place[1] * 8) / 8
+
+
 class Graph:
     """The level-1 graph as arrays: node i sits at place[i], and out[i] lists (node, tenths
     of a second, link key or None for the step over a parcel line, entry left by, entry
@@ -254,6 +281,10 @@ class Graph:
         self.out = [[] for _ in index]
         self.bars = [None] * len(index)
         self.st = collections.Counter()
+        self.unreached = collections.Counter()    # ends no route reached, by cell
+        self.stranded = []                        # starts that reached no far end
+        self.owned = {}                           # node: the part it is on, where the extract has no way in within reach
+        self.excused = collections.Counter()      # ends not reached on such a part, by (km, lat, lon, names, why)
         back = {}
         for pc in L1:
             for k, nd in enumerate(L1[pc]['nodes']):
@@ -339,6 +370,53 @@ class Graph:
             s = prev
         return out[::-1]
 
+    def parts(self):
+        """The nodes of each connected part but the one with the most nodes, whatever way a link may be driven."""
+        up = list(range(len(self.out)))
+
+        def find(a):
+            while up[a] != a:
+                up[a] = a = up[up[a]]
+            return a
+        for i, links in enumerate(self.out):
+            for link in links:
+                up[find(i)] = find(link[0])
+        found = collections.defaultdict(list)
+        for i in range(len(up)):
+            found[find(i)].append(i)
+        return sorted(found.values(), key=len, reverse=True)[1:]
+
+    def accept(self, cut_off, named):
+        """Leave the parts the extract gives no way in to the parts rule; returns notes on those refused.
+
+        cut_off is osm_roads.py's --cut-off list, named the profile's {way id: reason}. A part
+        of the card is one of the list's when every node of it lies on that part's ways."""
+        own = [p for p in cut_off
+               if not osm_roads.within_reach(1000 * p['km'], None if p['chain_km'] is None else 1000 * p['chain_km'])]
+        near = collections.defaultdict(set)       # 0.01 degree square: the parts with a way through it
+        for k, p in enumerate(own):
+            for line in p['lines']:
+                for a, b in zip(line, line[1:]):
+                    for x in range(math.floor(min(a[0], b[0]) * 100) - 1, math.floor(max(a[0], b[0]) * 100) + 2):
+                        for y in range(math.floor(min(a[1], b[1]) * 100) - 1, math.floor(max(a[1], b[1]) * 100) + 2):
+                            near[x, y].add(k)
+        notes = []
+        for nodes in self.parts():
+            lat, lon = self.place[nodes[0]]
+            for k in sorted(near.get((math.floor(lon * 100), math.floor(lat * 100)), ())):
+                p = own[k]
+                if any(off_ways(self.place[i], p['lines']) > ON_WAY_METRES for i in nodes):
+                    continue
+                if p['km'] > card_check.PART_LISTED_KM and not any(named.get(w) for w in p['ways']):
+                    notes.append('the part of %.1f km at %.4f,%.4f has no way in within reach but is over %d km: its ends count until the profile\'s '
+                                 '[roads] cut_off_named gives one of its ways (%s) and the reason'
+                                 % (p['km'], *p['at'], card_check.PART_LISTED_KM, ', '.join(map(str, p['ways'][:3]))))
+                    break
+                why = 'no way in' if p['chain_km'] is None else 'its way in is %.1f km of left-out way' % p['chain_km']
+                self.owned.update((i, (p['km'], *p['at'], ', '.join(p['names']), why)) for i in nodes)
+                break
+        return notes
+
     def routes(self, count, seed=1, per=12):
         """[(start, end, [(node the link is left from, link key)])] for `count` routes, `per` from each start.
 
@@ -361,15 +439,55 @@ class Graph:
             start = pick()
             best, before = self.states(start)
             reach = self.ends(best)
-            ends = [j for j in (pick() for _ in range(20 * per)) if j in reach and km(self.place[start], self.place[j]) >= far]
+            drawn = [pick() for _ in range(20 * per)]
+            lost = [j for j in drawn if j not in reach]
+            ends = [j for j in drawn if j in reach and km(self.place[start], self.place[j]) >= far]
+            self.st['starts'] += 1
+            if ends:
+                mine = [j for j in lost if j in self.owned]
+                self.st['ends drawn'] += len(drawn)
+                self.st['ends on a part the extract has no way in to'] += len(mine)
+                self.st['ends not reached'] += len(lost) - len(mine)
+                self.excused.update(self.owned[j] for j in mine)
+                self.unreached.update(by_cell(self.place[j]) for j in lost if j not in self.owned)
+            else:
+                self.st['starts without a route'] += 1
+                self.stranded.append(self.place[start])
             for end in ends[:min(per, count - len(out))]:
                 out.append((start, end, self.path(before, reach[end])))
         return out
 
 
-def drive(card, count=300, seed=1):
-    """Run the lookups over `count` routes on a card, then check its edge triples."""
-    r = judge(Graph(card.L1), level1_shapes(card), drawn_links(card), walks(card), link_nodes(card), count, seed)
+def off_ways(place, lines):
+    """Metres from a (lat, lon) to the nearest of the polylines of (lon, lat) points."""
+    lat, lon = place
+    kx, ky = 111320 * math.cos(math.radians(lat)), 111320
+    best = math.inf
+    for line in lines:
+        for (x0, y0), (x1, y1) in zip(line, line[1:]):
+            ax, ay, bx, by = (x0 - lon) * kx, (y0 - lat) * ky, (x1 - lon) * kx, (y1 - lat) * ky
+            dx, dy = bx - ax, by - ay
+            t = max(0.0, min(1.0, -(ax * dx + ay * dy) / (dx * dx + dy * dy))) if dx or dy else 0.0
+            best = min(best, math.hypot(ax + t * dx, ay + t * dy))
+    return best
+
+
+def leave_to_parts_rule(graph, card, cut_off, limits, named):
+    """Graph.accept, but only on a card that passes card_check's parts rule; returns the notes."""
+    if card_check.check_parts(card.L1, card.L2, card.lev[4], card.lev[5], card.origin, limits)['passed']:
+        return graph.accept(cut_off, named or {})
+    return ['the parts rule fails on this card, so an end on a cut-off part counts like any other']
+
+
+def drive(card, count=300, seed=1, cut_off=None, limits=None, named=None):
+    """Run the lookups over `count` routes on a card, then check its edge triples.
+
+    cut_off, limits and named are osm_roads.py's --cut-off list and the profile's cut_off_km
+    and cut_off_named: with them an end on a part the extract has no way in to is left to the parts rule."""
+    graph = Graph(card.L1)
+    notes = leave_to_parts_rule(graph, card, cut_off, limits, named) if cut_off is not None else []
+    r = judge(graph, level1_shapes(card), drawn_links(card), walks(card), link_nodes(card), count, seed)
+    r['notes'] = notes + r['notes']
     return add_edge_triples(r, *edge_triples(card.L1, card.L2, card.tile_of))
 
 
@@ -508,7 +626,26 @@ def judge(graph, shapes, drawn, walked, nodes, count=300, seed=1):
         if level > 1:
             st['L%d not expanding' % level] = stuck
             ok = ok and not stuck and st['L%d routes with no link' % level] <= OFF_LEVEL * st['routes']
-    notes.append('pass at every driven link drawn and expanding, and %d%% of the routes using no link of a level' % (100 * OFF_LEVEL))
+    if st['routes'] < count:
+        ok = False
+        notes.append('%d routes driven of the %d asked for' % (st['routes'], count))
+    judged = st['ends drawn'] - st['ends on a part the extract has no way in to']
+    share = st['ends not reached'] / judged if judged else 0.0
+    if share > UNREACHED:
+        ok = False
+        notes.append('%d of %d ends were not reached from their start (%.2f%%, the limit is %.2f%%)'
+                     % (st['ends not reached'], judged, 100 * share, 100 * UNREACHED))
+    if st['starts without a route'] > STRANDED:
+        ok = False
+        notes.append('%d starts drove no route, the limit is %d' % (st['starts without a route'], STRANDED))
+    if graph.unreached:
+        notes.append('ends not reached, by the corner of their cell: ' + ', '.join(
+            '%.3f,%.3f x%d' % (lat, lon, n) for (lat, lon), n in graph.unreached.most_common(12)))
+    notes += ['the start at %.4f,%.4f drove no route' % p for p in graph.stranded[:12]]
+    notes += ['%d ends left to the parts rule: on the part of %.2f km at %.4f,%.4f%s, %s in the extract'
+              % (n, km, lat, lon, ' (%s)' % names if names else '', why) for (km, lat, lon, names, why), n in graph.excused.most_common()]
+    notes.append('pass at every driven link drawn and expanding, %d%% of the routes using no link of a level, every route asked for driven, '
+                 '%.2f%% of the ends not reached and %d start with no route' % (100 * OFF_LEVEL, 100 * UNREACHED, STRANDED))
     return card_check.result('drives', ok, st, notes)
 
 
@@ -520,7 +657,16 @@ def main(argv):
     ap.add_argument('--routes', type=int, default=300)
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--json', action='store_true')
+    ap.add_argument('--cut-off', help='osm_roads.py --cut-off\'s list of the parts off the net')
+    ap.add_argument('--profile', help='the profile the card was built from, for the parts rule\'s limits and the parts it names')
     args = ap.parse_args(argv)
+    cut_off = limits = named = None
+    if args.cut_off:
+        cut_off = json.load(open(args.cut_off))
+        if args.profile:
+            import clarion_profile
+            P = clarion_profile.load(args.profile)
+            limits, named = P.cut_off_km, P.cut_off_named
     if args.card:
         files = card_check.extract_card(args.card)
         names = [k for k in sorted(files) if k.upper().startswith('MAPAL001/') and not k.upper().endswith('LEV3456R.DAT')]
@@ -528,7 +674,7 @@ def main(argv):
         lev = next((v for k, v in files.items() if k.upper().endswith('LEV3456R.DAT')), None)
     else:
         tiles, lev, names = args.tiles, args.lev, None
-    r = drive(Card(tiles, lev, names), args.routes, args.seed)
+    r = drive(Card(tiles, lev, names), args.routes, args.seed, cut_off, limits, named)
     card_check.print_report(os.path.basename(args.card or 'tiles'), [r])
     if args.json:
         print(json.dumps(r, indent=2, default=str))

@@ -55,6 +55,11 @@ speed_unit = "km/h"        # posted limits come from OSM maxspeed in this unit; 
 # farm roads. A level left out here is held to the stock share.
 cut_off_km = { level_1 = 22 }
 
+# A part over 5 km with no way in, by one of its ways: drive_check leaves the ends on such a part
+# to the parts rule only when it is named here with the reason.
+[roads.cut_off_named]
+127093977 = "Holt and Holtsdalur, 5.3 km at 63.77N 18.20W: the road in, way 127093981, is tagged motor_vehicle=no"
+
 [land]
 # Smallest island kept and simplify tolerance per level, in square degrees and degrees.
 # The shipped map shows skerries only close in, so the coarse levels drop them.
