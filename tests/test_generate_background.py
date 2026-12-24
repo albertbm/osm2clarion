@@ -90,6 +90,63 @@ class Chain(unittest.TestCase):
             steps['label']()
         self.assertEqual(calls, ['extract', 'apply', 'assemble', 'label'])
 
+    def background_runs(self, build_opts=None, card=b'in', post=()):
+        """The background step run once on a card whose tiles read `card`; returns what it drew
+        from and what it wrote onto the card."""
+        import json
+        seen = {}
+        mpart = self.out[:-4] + '.manifest.json.partial'
+        Path(mpart).write_text(json.dumps(dict(post_steps=[dict(name=n, image_sha256='') for n in post])))
+
+        def apply(prof, areas, B, pairs):
+            seen['from'] = Path(pairs[0][0]).read_bytes()
+            for _, dest in pairs:
+                Path(dest).write_bytes(b'drawn')
+
+        fake = types.SimpleNamespace(extract=lambda img, path, dest: Path(dest).write_bytes(card),
+                                     assemble=lambda img, exp, g: seen.update(card=next(iter(exp.values()))[0]))
+        with mock.patch.object(build, 'run'), mock.patch.object(build, 'background_extract', lambda *a: 'bg.pickle'), \
+                mock.patch.object(build, 'background_apply', apply), \
+                mock.patch.dict(sys.modules, build_gen_lev=fake), mock.patch.dict(os.environ):
+            self.steps(build_opts)['background']()
+        with open(mpart) as f:
+            seen['post'] = [s['name'] for s in json.load(f)['post_steps']]
+        return seen
+
+    def test_a_second_run_draws_from_the_tiles_before_the_first(self):
+        self.assertEqual(self.background_runs()['from'], b'in')
+        # the card now holds the first run's drawing, and its label
+        seen = self.background_runs(card=b'drawn', post=('build_poicap-addr', 'bg_osm', 'cws_sys', 'version_label'))
+        self.assertEqual((seen['from'], seen['card']), (b'in', b'drawn'))
+        # what the files written over carried is forgotten; the stamp itself is run()'s, mocked here
+        self.assertEqual(seen['post'], ['build_poicap-addr', 'cws_sys'])
+
+    def test_a_run_without_the_setting_puts_the_first_tiles_back(self):
+        self.background_runs()
+        seen = self.background_runs({'background': ''}, card=b'drawn', post=('bg_osm', 'version_label'))
+        self.assertEqual((seen.get('from'), seen['card'], seen['post']), (None, b'in', []))
+
+    def test_a_card_with_a_background_and_no_kept_tiles_is_refused(self):
+        with self.assertRaises(SystemExit) as e:
+            self.background_runs(card=b'drawn', post=('bg_osm',))
+        self.assertIn('run from the cards step', str(e.exception))
+
+    def test_a_new_card_forgets_the_kept_tiles(self):
+        self.background_runs()
+        with mock.patch.object(build, 'run'):
+            try:
+                self.steps()['cards']()
+            except SystemExit:      # run() is mocked, so no card is made
+                pass
+        self.assertEqual(self.background_runs(card=b'new')['from'], b'new')
+
+    def test_poi_refuses_a_card_that_has_its_background(self):
+        import json
+        Path(self.out[:-4] + '.manifest.json.partial').write_text(json.dumps(dict(post_steps=[dict(name='bg_osm')])))
+        with self.assertRaises(SystemExit) as e:
+            self.steps()['poi']()
+        self.assertIn('run from the cards step', str(e.exception))
+
     def test_the_check_holds_the_names_against_the_extract(self):
         tiles = ['B58R080R', 'B60R080R']
         self.assertEqual(build.generate_label_check(self.work, tiles, 'green,water'), [])
