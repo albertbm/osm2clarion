@@ -19,12 +19,26 @@ class FerrySelection(unittest.TestCase):
         self.assertEqual(osm_roads.ferry_hw({'route': 'ferry', 'motorcar': 'yes'}), 'ferry')
         self.assertIsNone(osm_roads.keep({'route': 'ferry', 'motor_vehicle': 'yes'}, 'ferry'))
 
-    def test_route_ferry_without_motor_vehicle_is_dropped(self):
-        # Saefari-Grimsey (w27414062): vehicle=yes but no motor_vehicle/motorcar tag
-        self.assertIsNone(osm_roads.ferry_hw({'route': 'ferry', 'vehicle': 'yes'}))
+    def test_vehicle_yes_is_a_car_ferry(self):
+        # Saefari to Grimsey (w27414062): vehicle=yes, ferry=primary, no motor_vehicle or motorcar tag
+        self.assertEqual(osm_roads.ferry_hw({'route': 'ferry', 'vehicle': 'yes'}), 'ferry')
+        self.assertEqual(osm_roads.ferry_hw({'route': 'ferry', 'vehicle': 'yes', 'ferry': 'primary', 'foot': 'yes'}), 'ferry')
+
+    def test_a_road_class_on_the_ferry_is_a_car_ferry(self):
+        # Dalaro-Orno (w40527724) and Haukkasalon lossi (w263036390), both on the 2014 stock card
+        self.assertEqual(osm_roads.ferry_hw({'route': 'ferry', 'ferry': 'secondary'}), 'ferry')
+        self.assertEqual(osm_roads.ferry_hw({'route': 'ferry', 'ferry': 'unclassified', 'ferry:cable': 'yes'}), 'ferry')
+        self.assertIsNone(osm_roads.ferry_hw({'route': 'ferry', 'ferry': 'footway'}))
+
+    def test_a_ferry_with_no_car_tag_is_dropped(self):
+        self.assertIsNone(osm_roads.ferry_hw({'route': 'ferry', 'foot': 'yes', 'bicycle': 'yes'}))
+        self.assertIsNone(osm_roads.ferry_hw({'route': 'ferry'}))
 
     def test_route_ferry_closed_to_cars_is_dropped(self):
         self.assertIsNone(osm_roads.ferry_hw({'route': 'ferry', 'motor_vehicle': 'no'}))
+        # Hrisey (w256698530): a road class, and every vehicle tag says no
+        self.assertIsNone(osm_roads.ferry_hw({'route': 'ferry', 'ferry': 'primary', 'motor_vehicle': 'no', 'vehicle': 'no'}))
+        self.assertIsNone(osm_roads.ferry_hw({'route': 'ferry', 'vehicle': 'yes', 'motorcar': 'no'}))
 
     def test_seasonal_access_conditional_does_not_block_selection(self):
         # w479138550, Thorlakshofn winter route: access:conditional=no @ (Jun-Sep); the plain

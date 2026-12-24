@@ -7,8 +7,9 @@
                  [--cut-at-border [--ferry-water]]
 
 --public keeps drivable public roads, named service roads included, nothing closed to cars or
-tagged as an area. A route=ferry way open to cars (motor_vehicle=yes or motorcar=yes) is kept
-too, as the synthetic highway class 'ferry'. --relations/--box clip ways to a region, grown by
+tagged as an area. A route=ferry way that takes cars (motor_vehicle, motorcar or vehicle = yes,
+or ferry=<road class>, and no access tag against cars) is kept too, as the synthetic highway
+class 'ferry'. --relations/--box clip ways to a region, grown by
 --buffer, adding a point at each crossing so two ways sharing a point still share it after
 clipping. Only the ends of a way are cut: one that leaves the region and comes back is kept
 whole in between, and so is the pier a ferry lands on. --turns keeps the restrictions of osm_turns.py's output whose ways both survive.
@@ -25,11 +26,17 @@ KEEP = {'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified',
         'living_street', 'service', 'motorway_link', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link'}
 
 
+CAR_FERRY = ('motor_vehicle', 'motorcar', 'vehicle')
+
+
 def ferry_hw(tags):
-    """A route=ferry way open to cars, as the synthetic highway class 'ferry' (not in KEEP,
-    since it carries no highway tag of its own), or None."""
-    if tags.get('route') == 'ferry' and (tags.get('motor_vehicle') == 'yes' or tags.get('motorcar') == 'yes'):
-        return 'ferry'
+    """A route=ferry way that takes cars, as the synthetic highway class 'ferry' (not in KEEP,
+    since it carries no highway tag of its own), or None.
+
+    It takes cars when a vehicle tag says yes or `ferry` gives it a road class, and no access
+    tag shuts cars out."""
+    if tags.get('route') != 'ferry' or closed_to_cars(tags): return None
+    if any(tags.get(k) == 'yes' for k in CAR_FERRY) or tags.get('ferry') in DRIVE: return 'ferry'
     return None
 
 
@@ -79,7 +86,7 @@ def keep(tags, hw=None):
         if not tags.get('name'): return 'service, unnamed'
         if tags.get('service') in SERVICE_NOT: return 'service=' + tags['service']
     elif hw == 'ferry':
-        pass   # already gated on motor_vehicle/motorcar=yes by ferry_hw
+        pass   # ferry_hw has let it through
     elif hw not in DRIVE:
         return 'not a road class'
     if closed_to_cars(tags):
