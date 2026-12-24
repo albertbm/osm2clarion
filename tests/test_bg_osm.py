@@ -1236,7 +1236,17 @@ class TestPlaceSize(unittest.TestCase):
     def test_population_as_osm_writes_it(self):
         self.assertEqual(bg_osm.place_size({'population': '139 875'}), {'population': 139875})
         self.assertEqual(bg_osm.place_size({'population': '12,000', 'capital': 'yes'}), {'population': 12000, 'capital': True})
-        self.assertEqual(bg_osm.place_size({'population': 'about 500', 'capital': '4'}), {})
+        self.assertEqual(bg_osm.place_size({'population': 'about 500', 'capital': '6'}), {})
+
+    def test_a_regions_seat_is_on_level_4_whatever_its_size(self):
+        # stock names VADSØ (capital=4, 4,847 people) at 10 km and leaves Alta (16,382) out
+        seat = bg_osm.place_size({'name': 'Vadsø', 'population': '4847', 'capital': '4'})
+        self.assertEqual(seat, {'population': 4847, 'seat': True})
+        listed = bg_osm.place_size({'name': 'Selfoss', 'population': '11000'}, ('Selfoss', 'Akranes'))
+        self.assertEqual(listed, {'population': 11000, 'seat': True})
+        alta = bg_osm.place_size({'name': 'Alta', 'population': '16382'}, ('Selfoss',))
+        self.assertEqual([bg_osm.owed(4, 'town', size) for size in (seat, listed, alta)], [True, True, False])
+        self.assertEqual([bg_osm.owed(5, 'town', size) for size in (seat, listed)], [False, False])
 
     def test_extract_keeps_the_size_of_a_place(self):
         try:

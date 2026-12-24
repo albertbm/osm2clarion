@@ -52,7 +52,7 @@ A parcel wholly inside the boundary gets OSM's shapes of a class in place of the
 the boundary, cut at it, and gets OSM's inside. A record that does not rebuild byte for byte
 is left as it is.
 
-    bg_osm.py extract PBF OUT.pickle --relation ID[,ID] [--admin 4,6,8] [--border] [--clip]
+    bg_osm.py extract PBF OUT.pickle --relation ID[,ID] [--admin 4,6,8] [--border] [--clip] [--seats NAME,NAME]
     bg_osm.py merge OUT.pickle IN.pickle [IN.pickle ...] [--box LON0,LAT0,LON1,LAT1]
     bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,borders,names] [--levels 5] [--border] [--level6] [--jobs N (default: the cores; 1 draws in this process)] FILE_IN FILE_OUT ...
 
@@ -372,7 +372,15 @@ PLACE_LABEL = 0x68
 # Porvoo, 51,885, and Moss, 50,647, unnamed) and what it goes by is not in OSM; 20,000 is the
 # size below which it names next to none. Level 5 has 9 of the 12 places of 200,000 or more,
 # 2 of the 7 of 100,000 to 200,000 and none smaller. A national capital is on both whatever its
-# size (VADUZ, ANDORRA LA VELLA, SAN MARINO, MONACO). Levels 1 to 3 name every city and town:
+# size (VADUZ, ANDORRA LA VELLA, SAN MARINO, MONACO).
+# Level 4 also names the seat of a region whatever its size: 13 of the 14 places tagged
+# capital=4 (the other is Longyearbyen, off the map), among them VADSØ (4,847 people) and
+# STEINKJER (13,123), and of the towns under 20,000 with no such tag only MARIEHAMN and three
+# old Danish county seats. How far the next bigger place is does not count: Alta (16,382,
+# 168 km), Kuusamo (15,213, 167 km) and Ivalo (3,062, 143 km) are not there. A place_size has
+# 'seat' for those; where OSM has no capital tag the build names the seats (extract --seats,
+# [build] background_seats).
+# Levels 1 to 3 name every city and town:
 # stock has 406 of 477 on level 1, 422 on level 2, 52 of 52 cities and 65 of 77 towns of 20,000
 # on level 3.
 PLACE_FLOOR = {4: 20000, 5: 200000}
@@ -381,7 +389,7 @@ PLACE_KINDS = ('city', 'town', 'village', 'hamlet')
 
 def owed(level, kind, size):
     """Whether a level names a city or town of this size (a place_size dict)."""
-    if level <= 3 or size.get('capital') or (level == 4 and kind == 'city'):
+    if level <= 3 or size.get('capital') or (level == 4 and (kind == 'city' or size.get('seat'))):
         return True
     return size.get('population', 0) >= PLACE_FLOOR[level]
 
@@ -470,14 +478,20 @@ POI_RULES = [
 ]
 
 
-def place_size(tags):
-    """{'population': n, 'capital': True} of a place's tags, each only when the tag gives it."""
+SEAT_TAGS = ('2', '3', '4')         # capital=N: the seat of a unit of that admin_level
+
+
+def place_size(tags, seats=()):
+    """{'population': n, 'capital': True, 'seat': True} of a place's tags, each only when the
+    tags give it. seats: the names of the places that are a region's seat with no tag saying so."""
     out = {}
     digits = re.sub(r'[\s.,\u00a0]', '', tags.get('population', ''))
     if digits.isdigit():
         out['population'] = int(digits)
     if tags.get('capital') == 'yes':
         out['capital'] = True
+    if tags.get('capital') in SEAT_TAGS or tags.get('name') in seats:
+        out['seat'] = True
     return out
 
 
@@ -606,6 +620,9 @@ def extract(argv):
     if clip: argv.remove('--clip')
     if '--relation' in argv:
         i = argv.index('--relation'); rel = {int(v) for v in argv[i + 1].split(',')}; del argv[i:i + 2]
+    seats = ()
+    if '--seats' in argv:
+        i = argv.index('--seats'); seats = tuple(v.strip() for v in argv[i + 1].split(',') if v.strip()); del argv[i:i + 2]
     src, dest = argv
     if not rel:
         raise SystemExit('extract wants --relation ID: the boundary the background is redrawn inside')
@@ -615,7 +632,7 @@ def extract(argv):
 
     def keep(kind, g, tags=None):
         name = (tags or {}).get('name')
-        size = place_size(tags) if kind in PLACES.values() and tags else {}
+        size = place_size(tags, seats if kind in ('city', 'town') else ()) if kind in PLACES.values() and tags else {}
         items.append((kind, g.wkb, name, size) if size else (kind, g.wkb, name) if name else (kind, g.wkb))
         count[kind] = count.get(kind, 0) + 1
 
@@ -681,6 +698,9 @@ def extract(argv):
             | {key for key, _values, _kind in (*AREA_RULES, *ALSO, *POI_RULES)})
     H().apply_file(src, locations=True, idx='flex_mem', filters=[osmium.filter.KeyFilter(*sorted(keys))])
     edge = boundary(rel, inside, src)
+    found = {it[2] for it in items if it[0] in ('city', 'town') and len(it) > 3 and it[3].get('seat')}
+    if set(seats) - found:
+        raise SystemExit('--seats: no city or town named %s in %s' % (', '.join(sorted(set(seats) - found)), src))
     if clip:
         n = len(items)
         items[:] = clip_items(items, edge)

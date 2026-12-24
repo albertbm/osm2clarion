@@ -97,6 +97,10 @@ landuse = "area"           # the box of the building-scale map; the background b
 # the background from OSM (bg_osm.py), the only source of what is drawn under the roads
 background = "green,water,built,rail,sites,borders,names"
 background_border = true   # the country border along OSM's
+# Towns the 10 km scale names whatever their size, as the stock card names a region's seat. OSM
+# tags no Icelandic town capital=4, so they are listed: Suðurland, Vesturland's largest town,
+# Vestfirðir, Austurland.
+background_seats = ["Selfoss", "Akranes", "Ísafjörður", "Egilsstaðir"]
 background_level6 = true   # level 6 from OSM
 version_label = true       # the build's label (IS-NNN-) on the Navigation Version screen
 house = true               # building-scale map (HOUSE001)
