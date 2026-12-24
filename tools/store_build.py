@@ -99,7 +99,7 @@ class Country:
         k['level5'] = store.key(['level5', k['roads'], self.raw.get('roads'), self.Q.level5_share,
                                  self.Q.fmt.name, code('rd_build.py')])
         k['bg'] = store.key(['bg', pbf, rel, B.get('background_admin'), bool(B.get('background_border')),
-                             code('bg_osm.py')])
+                             B.get('background_seats'), code('bg_osm.py')])
         if B.get('cameras'):
             k['cameras'] = store.key(['cameras', pbf, rel, box, code('extract_cameras.py')])
         if B.get('map_icons'):
@@ -145,7 +145,8 @@ class Country:
             out = os.path.join(part, 'bg.pickle')
             run(tool('bg_osm.py'), 'extract', pbf, out, '--relation', rel, '--clip',
                 *(['--admin', B['background_admin']] if B.get('background_admin') else []),
-                *(['--border'] if B.get('background_border') else []))
+                *(['--border'] if B.get('background_border') else []),
+                *(['--seats', ','.join(B['background_seats'])] if B.get('background_seats') else []))
             import pickle
             with open(out, 'rb') as f:
                 inside = pickle.load(f)['inside']

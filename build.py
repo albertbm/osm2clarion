@@ -317,7 +317,8 @@ def background_extract(osm, areas_file, relations, B):
     """bg.pickle, the shapes and boundary of the relations from OSM (bg_osm.py extract)."""
     extract = ['extract', osm, areas_file, '--relation', ','.join(map(str, relations)),
                *(['--admin', B['background_admin']] if B.get('background_admin') else []),
-               *(['--border'] if B.get('background_border') else [])]
+               *(['--border'] if B.get('background_border') else []),
+               *(['--seats', ','.join(B['background_seats'])] if B.get('background_seats') else [])]
     # the shapes read from the extract are the same until the extract, what is asked of it or
     # the tool changes: a resumed or repeated build reads them once
     st = os.stat(osm)
