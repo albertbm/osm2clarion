@@ -1426,7 +1426,8 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
         run(py, tool('card_check.py'), '--card', part, '--cells', ','.join(cfg['road_tiles']), '--profile', prof,
             *(['--roads', ways] if full and os.path.exists(ways) else []),
             *(['--prev', args['prev']] if args.get('prev') else []), env=env)
-        run(py, tool('drive_check.py'), '--card', part, env=env)
+        cut = os.path.join(work, 'roads', 'cut_off.json')
+        run(py, tool('drive_check.py'), '--card', part, '--profile', prof, *(['--cut-off', cut] if full and os.path.exists(cut) else []), env=env)
         labels = generate_label_check(work, cfg['road_tiles'], B.get('background')) if full else []
         if labels:
             shutil.rmtree(os.path.join(work, 'check'), ignore_errors=True)
