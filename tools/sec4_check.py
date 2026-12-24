@@ -629,10 +629,13 @@ def check_pair(fa_plain, sec4_plain, sidecar_subs: Sequence[sec4_write.SubRecord
         J = strings[si]['pts'][k][1:3]
         end = 1 if k == 0 else 2 if k == len(strings[si]['pts']) - 1 else None
         if 'groups' not in s: continue
+        arms = _arms(strings, nodes, base, off) if strict and not on_edge(strings[si]['pts'][k]) else None
         for g in s['groups']:
             out_side = g['hdr'] >> 4 & 3
             if out_side not in (1, 2) or end not in (None, out_side):
                 bad.append('sub L=%d group header %02x: the out link cannot leave on side %d' % (Ls[n], g['hdr'], out_side))
+            if arms is not None and len(arms) == 2:
+                bad.append('sub L=%d: a sign at w%d, where only two links meet' % (Ls[n], off))
             if strict and len(g['entries']) > sec4_write.MAX_ENTRIES:
                 bad.append('sub L=%d group of %d entries, the unit reads %d' % (Ls[n], len(g['entries']), sec4_write.MAX_ENTRIES))
             for e in g['entries']:
