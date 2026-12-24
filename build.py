@@ -1129,13 +1129,23 @@ def generate_label_check(work, tiles, themes):
 
 # the post steps of the full chain, appended to the manifest only when each one succeeds
 CHAIN = ('poi_apply', 'build_poicap-icons', 'build_poicap-addr')
+# the step that writes each record of a manifest's post_steps
+STEP_OF = {'poi_apply': 'poi', 'build_poicap-icons': 'icons', 'build_poicap-addr': 'addr', 'bg_osm': 'background',
+           'me0_consent': 'consent', 'cws_sys': 'cws', 'version_label': 'label'}
 
 
-def chain_problems(m, card_sha, full):
+def chain_needed(full, background, consent, cws, label):
+    """The post steps a card must have had before it is named: the chain's own, and each one
+    the profile and the unit turn on. full: built from OSM, not from another card's map."""
+    return [*(CHAIN if full else ()), *(['bg_osm'] if full and background else []), *(['me0_consent'] if consent else []),
+            *(['cws_sys'] if cws else []), *(['version_label'] if label else [])]
+
+
+def chain_problems(m, card_sha, needed):
     """Why the card in progress is not what the last step of its chain wrote, or []."""
     post = m.get('post_steps', [])
     names = [s['name'] for s in post]
-    bad = ['%s never finished' % n for n in CHAIN if full and n not in names]
+    bad = ['%s never finished (the %s step)' % (n, STEP_OF[n]) for n in needed if n not in names]
     if post and post[-1]['image_sha256'] != card_sha:
         bad.append('the card is not the image %s wrote' % post[-1]['name'])
     return bad
@@ -1324,10 +1334,13 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
         stamp('me0_consent', cfg['units'][unit]['consent_cmd'], part)
         buildstamp.set_fields(mpart, consent='ran')
 
+    def cws_values():
+        u = cfg['units'][unit]
+        return u.get('cws_url', cfg.get('cws_url')), u.get('cws_apn', cfg.get('cws_apn'))
+
     def cws():
         """The server URL (and APN) from the local file, written into CWS_SYS; a unit's own value wins."""
-        u = cfg['units'][unit]
-        url, apn = u.get('cws_url', cfg.get('cws_url')), u.get('cws_apn', cfg.get('cws_apn'))
+        url, apn = cws_values()
         if url is None and apn is None:
             print('no cws_url for %s: CWS_SYS stays as the base has it' % unit)
             return
@@ -1384,7 +1397,8 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
         with open(mpart) as f:
             m = json.load(f)
         full = not (args.get('map-from') or args.get('restamp-from'))
-        bad = chain_problems(m, card_sha, full)
+        bad = chain_problems(m, card_sha, chain_needed(full, B.get('background'), cfg['units'][unit].get('consent_cmd'),
+                                                       any(v is not None for v in cws_values()), B.get('version_label')))
         if consent_required and m.get('consent') != 'ran':
             bad.append('unit %s needs the consent step, which did not run' % unit)
         if bad:

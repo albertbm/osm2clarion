@@ -117,10 +117,27 @@ class TestChain(unittest.TestCase):
         with open(self.out[:-4] + '.manifest.json.partial') as f:
             self.assertEqual(json.load(f)['consent'], 'none')
 
-    def test_the_full_chain_passes_this_test(self):
+    def test_the_chain_needs_every_step_that_is_turned_on(self):
+        need = build.chain_needed
+        self.assertEqual(need(True, '', None, False, False), list(build.CHAIN))
+        self.assertEqual(need(True, 'water', 'patch {img}', True, True),
+                         [*build.CHAIN, 'bg_osm', 'me0_consent', 'cws_sys', 'version_label'])
+        # a card made from another card's map has that card's POI, address and background steps
+        self.assertEqual(need(False, 'water', 'patch {img}', True, True), ['me0_consent', 'cws_sys', 'version_label'])
         m = dict(post_steps=[dict(name=n, image_sha256=self.sha) for n in build.CHAIN])
-        self.assertEqual(build.chain_problems(m, self.sha, True), [])
-        self.assertEqual(build.chain_problems(dict(post_steps=[]), self.sha, False), [])
+        self.assertEqual(build.chain_problems(m, self.sha, build.CHAIN), [])
+        self.assertEqual(build.chain_problems(dict(post_steps=[]), self.sha, []), [])
+        self.assertEqual(build.chain_problems(m, self.sha, [*build.CHAIN, 'bg_osm', 'version_label']),
+                         ['bg_osm never finished (the background step)', 'version_label never finished (the label step)'])
+
+    def test_the_check_needs_the_background_and_the_label_of_the_profile(self):
+        # Iceland sets background and version_label; the test unit has no consent command and no cws_url
+        self.manifest(list(build.CHAIN))
+        with self.assertRaises(SystemExit) as e:
+            self.check()
+        self.assertEqual(str(e.exception), 'check failed: bg_osm never finished (the background step); '
+                                           'version_label never finished (the label step)')
+        self.assertFalse(os.path.exists(self.out))
 
 
 class TestFinish(TestChain):
