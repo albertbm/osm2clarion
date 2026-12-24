@@ -1837,7 +1837,7 @@ def seam_only(x, y, part=None):
 def lev_outside_cells(card, base, squares, redrawn: 'set[int] | frozenset[int]' = frozenset()):
     """Slots of LEV3456R.DAT outside the cells that differ between two read files: [(section, level, row, slot)].
     The levels in `redrawn` are left out: with [build] background_level6 the background step draws
-    level 6, one record for the whole card, from OSM (bg_osm.apply_l6), so it differs on every such card."""
+    level 6, one record for the whole card, from OSM (bg_osm.py --level6), so it differs on every such card."""
     import road_strip
     diff = []
     for sa, sb in zip(card['sections'], base['sections']):

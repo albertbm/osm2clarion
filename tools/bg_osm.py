@@ -145,6 +145,10 @@ FORMAT_PREFIX = {'x08-03': {1: 0xc000}}
 # layer 0 is empty there (class 0x2d, 37 level-1 shapes in the 124 MB Quebec tile), and on level 5 of
 # LEV3456R; level 3 has class 0x2d (2,515 shapes). The EU tiles do draw 0x2b, one fill over each town.
 FORMAT_NO_BUILT = {'x08-03': (1, 2, 5)}
+# The 2017 European QY8 coarse file has airport ground (class 0x26) on level 3 only (160 shapes) and
+# region lines (class 0x08) up to level 4 (1,026 shapes): none of the first on level 4, none of the
+# second on level 5.
+FORMAT_NO_KIND = {'x08-03': {'built': FORMAT_NO_BUILT['x08-03'], 'airport': (4,), 'adm4': (5,)}}
 # Smallest patch in square parcel units. The US park (0x1d) 5th percentile is 435 on level 1 (Orlando,
 # 254 parks; Providence 950, Quebec 1,160) and 81 on level 2 (Orlando; Providence 58, Quebec 83).
 FORMAT_MIN_AREA = {'x08-03': {1: 450, 2: 70}}
@@ -157,12 +161,12 @@ FORMAT_SITES_STAY = ('x08-03',)
 
 def format_specs(specs, name):
     """specs with a format's level changes applied; a format that changes nothing gets them back as they are."""
-    skip = FORMAT_NO_BUILT.get(name, ())
+    skip = FORMAT_NO_KIND.get(name, {})
     if not skip:
         return specs
     out = []
     for s in specs:
-        levels = tuple(v for v in s[5] if not (s[4][0] == 'built' and v in skip))
+        levels = tuple(v for v in s[5] if v not in skip.get(s[4][0], ()))
         if levels:
             out.append(s[:5] + (levels,))
     return out
@@ -1431,41 +1435,53 @@ def tile_parcels(t, fmt):
                 s['body'] = bytes(body)
 
 
-def lev_parcels(lev, fmt):
+def lev_parcels(lev, fmt, level6=False):
     """The same of levels 3, 4 and 5 of LEV3456R.DAT read by lev_file.read. Levels 3 and 4 pair
     a road record with a background record per parcel; a level-5 directory has one record per
     parcel (pairs == cols), 8 degrees wide, read as a background record like the others (2011
     card: layers 0 built-up land, 1, 7 lakes, 8 rivers, 9 canals, 11 borders, 25 town points).
-    Level 6 is left alone."""
+    The format says, per level, what a directory's x is stored less and which third word a
+    background record has. level6: the one raw record of level 6 too, its parcel the
+    directory's box."""
     import clarion_bg
+    import lev_file
     for sec in lev['sections']:
         if sec['id'] != 1:
             continue
         for L in sec['levels']:
             level = L['level']
-            if level not in (3, 4, 5):
+            if level not in (3, 4, 5) and not (level == 6 and level6):
                 continue
+            words, base = fmt.coarse_bg[level], fmt.coarse_x_base[level]
             for D in L['dirs']:
                 step = D['pairs'] // D['cols']
-                assert (level, step) in ((3, 2), (4, 2), (5, 1)), 'level %d directory with %d records a parcel' % (level, step)
+                assert (level, step) in ((3, 2), (4, 2), (5, 1), (6, 1)), 'level %d directory with %d records a parcel' % (level, step)
                 for row, recs in enumerate(D['rows']):
                     for k, r in enumerate(recs or []):
-                        if r is None or k % step != step - 1 or 'plain' not in r:
+                        if r is None or k % step != step - 1:
                             continue
-                        if struct.unpack_from('>H', r['plain'], 4)[0] not in BG_W2:
+                        if level == 6:
+                            y1, y0, x0, x1 = D['box']
+                            geo = (clarion_bg.mesh_to_lon((x0 + base) & 0xffff), clarion_bg.mesh_to_lat(y0),
+                                   float((x1 - x0) & 0xffff), (y1 - y0) / 1.5)
+                            plain, make = b''.join(r.get('raw', ())), lev_file.rawrec
+                        else:
+                            geo = clarion_bg.parcel_geo(level, D['y'], (D['x'] + base) & 0xffff, row, k // step)
+                            plain, make = r.get('plain', b''), lev_file.zrec
+                        if len(plain) < 44 or struct.unpack_from('>H', plain, 4)[0] not in words:
                             continue
 
-                        def store(new, recs=recs, k=k):
-                            recs[k] = dict(plain=new)
-                        yield level, clarion_bg.parcel_geo(level, D['y'], (D['x'] + fmt.x_base) & 0xffff, row, k // step), r['plain'], store
+                        def store(new, recs=recs, k=k, make=make):
+                            recs[k] = make(new + b'\0' * (len(new) % 2))
+                        yield level, geo, plain, store
 
 
-def read_file(d, lev, fmt):
+def read_file(d, lev, fmt, level6=False):
     """(its background records, what writes the file with what they stored)."""
     if lev:
         import lev_file
         coarse = lev_file.read(d)
-        return lev_parcels(coarse, fmt), lambda: lev_file.write(coarse)
+        return lev_parcels(coarse, fmt, level6), lambda: lev_file.write(coarse)
     import clarion_tile
     tile = clarion_tile.read_tile(d)
     return tile_parcels(tile, fmt), lambda: clarion_tile.write_tile(tile)
@@ -1512,18 +1528,37 @@ def drawn_ahead(areas, parcels, jobs):
 
 def apply_file(areas, d, fmt, lev=False, jobs=1):
     """(the file's bytes with its background records redrawn, the stats). A file none of whose
-    records changes comes back as the same bytes."""
-    parcels, write = read_file(d, lev, fmt)
+    records changes comes back as the same bytes. st['levels'] counts the records read per level."""
+    level6 = lev and areas.level6 and (areas.levels is None or 6 in areas.levels)
+    parcels, write = read_file(d, lev, fmt, level6)
     # the records read once more for the processes that draw ahead: `parcels` writes back as it goes
-    ahead = [rec[:3] for rec in read_file(d, lev, fmt)[0]] if jobs > 1 else []
-    st, changed = new_stats(), 0
+    ahead = [rec[:3] for rec in read_file(d, lev, fmt, level6)[0]] if jobs > 1 else []
+    st, changed, seen = new_stats(), 0, {}
     for (level, geo, plain, store), drawn in zip(parcels, drawn_ahead(areas, ahead, jobs) if ahead else iter(lambda: None, 0)):
         st['records'] += 1
+        seen[level] = seen.get(level, 0) + 1
+        if level == 6 and (abs(geo[2] - PARCEL[6][0]) > 1e-9 or abs(geo[3] - PARCEL[6][1]) > 1e-9):
+            raise SystemExit('level 6 is %g by %g degrees, not the %g by %g its floors are set for (L6_AREA, L6_RIVER); '
+                             'leave --level6 out' % (*geo[2:], *PARCEL[6]))
         new = redraw(areas, plain, level, *geo, st, drawn)
         if new is not None:
             store(new)
             changed += 1
+    if lev:
+        check_levels(areas, seen, level6)
     return (write() if changed else d), st
+
+
+def check_levels(areas, seen, level6):
+    """Stop when a coarse level that was asked for gave no background record: its directory
+    or its records are in a form this does not read, and the level would stay as it was."""
+    want = {3, 4, 5} | ({6} if level6 else set())
+    if areas.levels:
+        want &= set(areas.levels)
+    missing = sorted(want - set(seen))
+    if missing:
+        raise SystemExit('no background record read on level %s of the coarse file (read: %s); nothing is written'
+                         % (', '.join(map(str, missing)), ', '.join('level %d %d' % kv for kv in sorted(seen.items())) or 'none'))
 
 
 def apply_tile(areas, d, fmt):
@@ -1531,45 +1566,7 @@ def apply_tile(areas, d, fmt):
 
 
 def apply_lev(areas, d, fmt, jobs=1):
-    d, st = apply_file(areas, d, fmt, True, jobs)
-    if areas.level6 and (areas.levels is None or 6 in areas.levels):
-        d = apply_l6(areas, d, fmt, st)
-    return d, st
-
-
-L6_DIR = 0x1300                         # the level-6 directory of LEV3456R.DAT (lev_l6.py)
-
-
-def apply_l6(areas, d, fmt, st):
-    """LEV3456R.DAT with its one level-6 record redrawn (lakes, large rivers), the new record
-    written at the end of the file; the same bytes where nothing changes."""
-    import clarion_bg
-    from clarion_tile import addr_of, enc_addr, pad256
-    nw = struct.unpack_from('>H', d, 0x1000)[0]
-    w = struct.unpack_from('>%dH' % nw, d, 0x1000)
-    o = w[1]
-    y1, y0, x0, x1, z, t = w[o + 2:o + 8]
-    a = addr_of((z << 16) | t)
-    if a != L6_DIR or d[a + 10:a + 12] != b'\x00\x80':
-        return d
-    tag, ln = struct.unpack_from('>II', d, a + 12)
-    plain = bytes(d[addr_of(tag):addr_of(tag) + 2 * ln])
-    lon0 = clarion_bg.mesh_to_lon((x0 + fmt.x_base) & 0xffff)
-    w6, h6 = float((x1 - x0) & 0xffff), (y1 - y0) / 1.5
-    if abs(w6 - PARCEL[6][0]) > 1e-9 or abs(h6 - PARCEL[6][1]) > 1e-9:
-        return d                        # another card's box: the level's floors were set for this one
-    st['records'] += 1
-    new = redraw(areas, plain, 6, lon0, clarion_bg.mesh_to_lat(y0), w6, h6, st)
-    if new is None:
-        return d
-    if len(new) % 2:
-        new += b'\0'
-    out = bytearray(d)
-    pos = pad256(len(out))
-    out += b'\0' * (pos - len(out)) + new
-    out += b'\0' * (pad256(len(out)) - len(out))
-    struct.pack_into('>II', out, a + 12, enc_addr(pos), len(new) // 2)
-    return bytes(out)
+    return apply_file(areas, d, fmt, True, jobs)
 
 
 def main(argv):

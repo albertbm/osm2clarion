@@ -196,7 +196,7 @@ class Format:
                  level_count=True, refer_v5=False, style_every_link=False, colon_names=False, slip_code=0x3000,
                  class_flag=0x80, class_plain=10, reg_exit=0, oneway_end_words=True, pairing_by_child=False, next_across=False,
                  sign_sep='\x1f', sign_sorted=False, sign_bare=False, sec4_pad=2, lane_dist=0, lane_tail=(0x8000, 1), lane_one_exit=False,
-                 bg_by_type=True):
+                 bg_by_type=True, coarse_x_base=None, coarse_bg=None):
         self.name, self.unit = name, unit
         self.ident = ident              # UTF-16BE strings by offset
         self.consts = consts            # raw hex by offset, outside the 0xff fill
@@ -240,6 +240,9 @@ class Format:
         self.lane_tail = lane_tail      # last word of a lane exit, and the zero words that end a lane list
         self.lane_one_exit = lane_one_exit  # a lane entry may have a single exit: none of 19,286 on QY8, 7,972 of 17,078 on QY7
         self.bg_by_type = bg_by_type    # a polygon or line layer opens a subgroup per shape type; else one with types mixed
+        # per coarse level: what its directory's x is stored less, and the third word of its background records
+        self.coarse_x_base = coarse_x_base or dict.fromkeys((3, 4, 5, 6), x_base)
+        self.coarse_bg = coarse_bg or dict.fromkeys((3, 4, 5, 6), (0xfa,))
 
     def text(self, s, list_name=True):
         """Label bytes. A letter outside Latin-1 takes the factory's spelling (NAME_FOLD), or
@@ -287,7 +290,11 @@ X08_03 = Format(
     zero=((0x4ac, 0x4ed), (0x52c, 0x5cc), (0x5d6, 0x800), (0x800 + 6 * 300, 0x1000)),
     table_fill=0xff, sect_slots=300,
     levels={1: _SEC1, 2: [(5, 0x81), (4, 0x81), (2, 0x81), (1, 0x90)], 4: _SEC4},
-    zmagic=b'\x58\x85', wbits=13, pad=2, x_base=0, codec='utf-8', shape_w19=0x8104, ends_by_link=False)
+    zmagic=b'\x58\x85', wbits=13, pad=2, x_base=0, codec='utf-8', shape_w19=0x8104, ends_by_link=False,
+    # the 2017 European card: level 3 dirs at x 904 to 968 and level 6 at 904, levels 4 and 5 at 65416;
+    # 8,901 level-3 records with 0x19, 751 level-4 with 0x3e8, 121 level-5 with 0xfa (60) or 0xfa0 (61)
+    coarse_x_base={3: 0, 4: 1024, 5: 1024, 6: 0},
+    coarse_bg={3: (0x19,), 4: (0x3e8,), 5: (0xfa, 0xfa0), 6: (0xfa0,)})
 
 # All 46 tile and LEV headers on the QY7 card rebuild from these.
 X08_02 = Format(
