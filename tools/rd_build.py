@@ -564,9 +564,10 @@ def near_cell(ways, cell):
     x0 -= CELL_MARGIN; y0 -= CELL_MARGIN; x1 += CELL_MARGIN; y1 += CELL_MARGIN
     return [w for w in ways if any(x0 <= p[0] <= x1 and y0 <= p[1] <= y1 for p in w['nodes'])]
 
-def whole_set(rpath, skip, coarse, P, report):
-    """The road set, with what only the whole of it can say: which links end a carriageway
-    and, for the coarse levels, which routes level 5 takes."""
+def whole_set(rpath, skip, coarse, P, report, l2=None):
+    """The road set, with what only the whole of it can say: which links end a carriageway,
+    which minor ways level 2 needs to be one net (l2 is its road kinds) and, for the coarse
+    levels, which routes level 5 takes."""
     if not rpath:
         raise SystemExit('no road set: set source.roads in the profile or pass roads.json')
     ways = [w for w in json.load(open(rpath)) if w['hw'] not in skip]
@@ -579,7 +580,36 @@ def whole_set(rpath, skip, coarse, P, report):
         km5, km4 = fa_encode.pick_level5(ways, *([P.level5_share] if P.level5_share is not None else []))
         report.append(f'level 5: {len(fa_encode.LEVEL5_ROUTES)} routes, {km5:.0f} of {km4:.0f} level-4 km; '
                       f'{len(fa_encode.PIECES)} unnumbered pieces between numbered roads')
+    if l2:
+        lifted, joined, left = lift_ways(ways, l2)
+        report.append('level 2: %d minor ways lifted to join %d parts to its net; %d parts still apart, %.1f km'
+                      % (lifted, joined, len(left), sum(p[0] for p in left) / 1000))
     return ways
+
+def lift_ways(ways, l2):
+    """Mark the ways below level 2 that join a part of the level-2 net to the rest of it
+    (w['lift']); returns (ways marked, parts joined, the parts left as osm_roads.joiners gives them).
+
+    Level 2 takes roads by class, so a ferry that lands on a harbour road, or a main road
+    that reaches the next one over a short street, is a piece of its own there and no route
+    planned on level 2 gets to it. The factory's level 2 is one net: no ferry end of the QY7
+    tiles B50R058R and B50R060R is loose on it, and the road at the landing is class 7 at 85
+    of 179. The chain is the shortest by osm_roads.joiners, a ferry counted as road so that
+    a line landing on minor roads at both ends is joined too."""
+    l2 = set(l2) | {fa_encode.UNNUMBERED[h] for h in l2 if h in fa_encode.UNNUMBERED}
+    rings = ring_kinds(ways, l2)
+    fa_encode.RING_LEVELS.clear()           # main() fills it again, cell by cell
+    ids = {}
+    upper, lower, which = [], [], []
+    for w in ways:
+        refs = [ids.setdefault(tuple(p), len(ids)) for p in w['nodes']]
+        if rings.get(w['id'], 'ring7') != 'ring9' and (w['id'] in rings or w['hw'] in l2):
+            upper.append((refs, 1000 * fa_encode.way_km(w['nodes']), True))
+        else:
+            lower.append((refs, osm_roads._along(w['nodes']))); which.append(w)
+    picked, joined, left = osm_roads.joiners(upper, lower)
+    for k in {k for k, _, _ in picked}: which[k]['lift'] = True
+    return len({k for k, _, _ in picked}), joined, left
 
 def carriageway_links(ways):
     """Give a motorway_link that is the road itself its road's class and number, and return the
@@ -671,7 +701,7 @@ def ring_kinds(ways, l2):
         on = None
         for p in map(tuple, w['nodes']):
             if p not in first: continue
-            if on is None: on = set(levels(w)) | ({2} if w['hw'] in l2 else set())
+            if on is None: on = set(levels(w)) | ({2} if w['hw'] in l2 or w.get('lift') else set())
             arms[p] |= on
     parts = collections.defaultdict(list)
     for w in rings: parts[find(w['id'])].append(w)
@@ -684,7 +714,7 @@ def ring_kinds(ways, l2):
         if len(had) > 1:
             coarse = tuple(lv for lv in (5, 4) if joined(lv))
             for w in part: fa_encode.RING_LEVELS[w['id']] = coarse
-        kind = 'ring6' if coarse else 'ring7' if joined(2) or any(w['hw'] in l2 for w in part) else 'ring9'
+        kind = 'ring6' if coarse else 'ring7' if joined(2) or any(w['hw'] in l2 or w.get('lift') for w in part) else 'ring9'
         for w in part: out[w['id']] = kind
     return out
 
@@ -1873,7 +1903,7 @@ def main():
     if '--level5-out' in argv:
         # one country's level-5 pick, per way: rd_build.py --level5-out PICK.json roads.json
         i = argv.index('--level5-out'); dest = argv[i + 1]; del argv[i:i + 2]
-        ways = whole_set(argv[0] if argv else P.roads, skip, True, P, report)
+        ways = whole_set(argv[0] if argv else P.roads, skip, True, P, report, l2)
         pick = fa_encode.way_levels(ways)
         with open(dest + '.tmp', 'w') as f:
             json.dump(dict(country=COUNTRY, ways=pick), f)
@@ -1889,7 +1919,7 @@ def main():
         # the part that reads every way of the road set, once for all the cells of a build:
         # rd_build.py --split DIR CELL,CELL roads.json writes DIR/<cell>.ways.json for each
         i = argv.index('--split'); out, cells = argv[i + 1], argv[i + 2].split(','); del argv[i:i + 3]
-        ways = whole_set(argv[0] if argv else P.roads, skip, coarse and not picks, P, report)
+        ways = whole_set(argv[0] if argv else P.roads, skip, coarse and not picks, P, report, l2)
         if coarse and picks:
             fa_encode.WAY_LEVELS = fa_encode.joined_way_levels(json.load(open(p))['ways'] for p in picks)
             report.append(f'level 5: the picks of {len(picks)} countries, {len(fa_encode.WAY_LEVELS)} ways on the coarse levels')
@@ -1907,7 +1937,7 @@ def main():
         ways, n = blob['ways'], blob['of']; report += blob['report']
         fa_encode.level5_state(blob['level5'])
     else:
-        ways = whole_set(rpath, skip, coarse, P, report)
+        ways = whole_set(rpath, skip, coarse, P, report, l2)
         # what follows is decided by what is near: a way far from the cell has no say in it
         n = len(ways); ways = near_cell(ways, cell)
     report.append(f'{len(ways)} of {n} ways are in the cell or within {CELL_MARGIN} degrees of it')
@@ -1926,8 +1956,9 @@ def main():
     hws = {w['hw'] for w in ways}
     for w in ways:
         if w['id'] in kinds: w['hw'] = kinds[w['id']] + ':' + w['hw']
+        elif w.get('lift'): w['hw'] = 'lift:' + w['hw']
     l2 |= {k + ':' + h for h in l2 if h.endswith('_link') for k in ('slip', 'slip6', 'connector')}   # a loop is a level-1 road: 11,206 of 11,209
-    l2 |= {k + ':' + h for h in hws for k in ('ring6', 'ring7')}   # a ring's kind says whether level 2 has it
+    l2 |= {k + ':' + h for h in hws for k in ('ring6', 'ring7', 'lift')}   # a ring's kind says whether level 2 has it
     tally = collections.Counter(kinds.values())
     report.append('ramps: %d slips on level 4, %d below it, %d connectors, %d loops' % (tally['slip6'], tally['slip'], tally['connector'], tally['loop']))
     report.append('rings: %d ways on level 4, %d on level 2, %d on level 1; %d ways of rings whose ways disagreed about a level' % (

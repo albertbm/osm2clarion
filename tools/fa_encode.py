@@ -80,6 +80,8 @@ DEFAULT = ((5, 8), 7, 7)
 RAMPS = {'slip6': ((6, 6), 6, 6), 'slip': ((6, 7), 7, 7), 'connector': ((7, 2), 2, 3), 'loop': ((7, 2), 2, 3)}
 # A ring's class is its level's, not its road's: 6 on level 4, 7 on level 2 only, 9 on level 1 only (82,244 of 82,244 factory rings have one class).
 RAMPS.update(ring6=((6, 6), 6, 6), ring7=((6, 7), 7, 7), ring9=((4, 9), 7, 7))
+# A minor way level 2 needs to be one net (rd_build.lift_ways) is class 7 on both levels, as a level-2 road must be.
+RAMPS.update(lift=((6, 7), 7, 7))
 
 def highway(kind):
     """The highway value of a road kind, without the ramp kind in front."""
