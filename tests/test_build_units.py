@@ -157,6 +157,44 @@ class TestModeFlags(unittest.TestCase):
                 self.run_main('--profile', 'iceland', '--base', 'b.img', '--out', 'o.img', flag, 'x')
             self.assertIn(flag, str(e.exception))
 
+    def test_settings_a_build_kind_does_not_read_are_listed(self):
+        ice, fin = clarion_profile.load('iceland'), clarion_profile.load('finland')
+        self.assertEqual(build.unread_settings('generate', ice.raw, {'data': {'pbf': 'x'}, 'roads': {'speed_unit': 'mph'}}), [])
+        self.assertEqual(build.unread_settings('generate', ice.raw, {'grid': {}, 'roads': {'speed_unit': 'mph', 'coarse_classes': []},
+                                                                    'build': {'keep_names': True, 'map_letters': 'pl'}}),
+                         ["the local file's [grid], [roads] coarse_classes, [build] map_letters: not read in generate mode, "
+                          'which takes them from the profile file alone',
+                          '[build] keep_names: read in area mode only; this generate build does nothing with it'])
+        self.assertEqual(build.unread_settings('area', fin.raw, {'cws_url': 'x', 'build': {'background': 'water'}}), [])
+        self.assertEqual(build.unread_settings('area', fin.raw, {'addr': {'source': 'osm'}, 'build': {'house': True},
+                                                                 'units': {'ME0': {'consent_cmd': 'x'}}}),
+                         ["the local file's [addr]: not read in area mode, which takes it from the profile file alone",
+                          '[build] house: read in generate mode only; this area build does nothing with it',
+                          '[units.ME0] consent: area mode has no consent step'])
+
+    def test_the_shipped_profiles_set_nothing_their_kind_ignores(self):
+        for name in ('iceland', 'finland', 'sweden', 'norway', 'denmark', 'poland'):
+            P = clarion_profile.load(name)
+            self.assertEqual(build.unread_settings(build.build_mode(P), P.raw, {}), [], name)
+
+    def test_a_joined_country_is_told_whose_settings_its_cells_get(self):
+        notes = build.lead_settings(('finland', {'keep_names': True, 'sec4': True}),
+                                    [('sweden', {'keep_names': False, 'sec4': True, 'background': 'water', 'jobs': 4})])
+        self.assertEqual(notes, ["sweden sets [build] keep_names to false; the cells are built with finland's, true",
+                                 "sweden sets [build] background to \"water\"; the cells are built with finland's, nothing"])
+
+    def test_a_missing_local_file_of_the_profile_is_said(self):
+        import contextlib, io
+        P = clarion_profile.load('iceland')
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), unittest.mock.patch.object(os.path, 'exists', lambda p: False):
+            build.setting_notes('generate', P, {}, None)
+        self.assertEqual(buf.getvalue(), "note: the profile's local file local/iceland.toml is not there; the build goes on without it\n")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), unittest.mock.patch.object(os.path, 'exists', lambda p: False):
+            build.setting_notes('generate', P, {}, 'given.toml')
+        self.assertEqual(buf.getvalue(), '')
+
     def test_replace_is_for_area_mode(self):
         for extra in ((), ('--units', 'ZE1')):
             with self.assertRaises(SystemExit) as e:
