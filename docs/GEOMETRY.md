@@ -411,6 +411,25 @@ the rule gives the factory's set on 3,489 (42%); every arm that can arrive is si
 turns onto the road on 683 of 725. So the factory signs some approaches of a junction and
 not others, by a rule the geometry does not show, and ours signs more of them.
 
+An entry's `(flag, ref)` pairs are its in-link list: the links walked back from the junction,
+each ref the node record at a link's far end. Flag `0x0040` marks a node record and `0x0100`
+the last pair. Bits 10-9 say where the next ref lies in this ref's string, `0x0200` later and
+`0x0400` earlier; with neither, the walk changes string and the next pair names the same node
+on the new one. The unit keeps the list with the crossing and hands the sign back to the
+crossing at the list's far end (Navi.exe `0x54cd64`, `0x55afe4`, read in the code and not yet
+seen on a screen), so a list of one link carries a sign one node back.
+
+A road that leaves a roundabout is signed from the last ring link, on 1,852 of 1,852 such
+exits of `B50R058R.DAT`. The lists there run back round the ring and up a road that enters it,
+a median of 129 m past the ring: 1,540 of 1,824 signed exits have such a list (809 of 892 on
+`B58R058R.DAT`, 4,463 of 5,618 on `B48R058R.DAT`), 1.9 entries an exit. The first list that is
+longer than one link runs from a road of the highest class on 530 of 598 exits whose roads
+differ in class, and never from the other carriageway of the signed road (0 of 160).
+`rd_build.ring_lists` writes one entry per road in that order, three at most, each 130 m up
+its road. All have one `dir`, so the reader returns the first; the others are written as the
+factory writes them. `sec4_check.py` counts the exits with a list from a road and fails a tile
+under the factory's lowest share, 79%.
+
 Lanes hang on the in link's node record instead. Its sub-record has `0x4000` in word 12
 and, after the key, the offset E of an extended record. Two zero words sit between the
 last sub-record and the first extended record. At E come five (offset, count) pairs, of

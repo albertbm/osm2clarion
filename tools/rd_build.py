@@ -1280,6 +1280,54 @@ def next_point(l, node, idx):
     return inner[-1] if inner else l[0]
 
 SECOND_ARM_MAX = 110   # degrees: under it the factory signs a second approach on 2 exits in 3, past 120 on 1 in 70
+RING = ('roundabout', 'circular')
+LIST_PAST_RING = 130   # metres up the road that enters: the factory's median on 763 first lists of one tile
+LIST_LINKS_PAST = 4    # 748 of 840 such factory lists stop within four links of the ring
+LIST_STRAIGHT = 45     # degrees: past it the road behind is another road
+UNIT_M = 1.25 * 1852 / 2048   # metres in a level-1 parcel's y unit
+
+def ring_lists(L, nodes, idx, inc, pos, k, J, kk, kx):
+    """In-link lists for the sign of link k, which leaves a roundabout at node J over ring
+    link kk: one per road that enters the ring before J, as [(chain, near occurrence, far
+    occurrence)] per link walking back from J. Each runs back round the ring to its road
+    and LIST_PAST_RING metres up it. The road of the highest class goes first and the
+    nearest of a class before the others, as on 530 of 598 factory exits whose roads differ
+    in class. The other carriageway of the signed road, which enters at the ring node after
+    J, gets none (0 of 160). Without a road in, the one ring link."""
+    def arrives(q, n): return L[q][10] == 0 or idx[L[q][1] if L[q][10] > 0 else L[q][0]] == n
+    def far(q, n): a, b = idx[L[q][0]], idx[L[q][1]]; return a if b == n else b
+    def step(q, n):
+        i, m = pos[q]
+        return (i, m + 1, m) if idx[L[q][1]] == n else (i, m, m + 1)
+    def metres(q):
+        pts = [L[q][0]] + list(L[q][8]) + [L[q][1]]
+        return UNIT_M * sum(math.hypot((b[0] - a[0]) * kx, b[1] - a[1]) for a, b in zip(pts, pts[1:]))
+    def back_of(q, n):
+        """The link the road of q runs on from behind node n, when one arrives nearly straight."""
+        h = heading(nodes[n], next_point(L[q], n, idx), kx)
+        arms = [(abs(turn_deg(heading(next_point(L[a], n, idx), nodes[n], kx), h)), a) for a in inc[n]
+                if a != q and arrives(a, n) and L[a][11] not in RING]
+        return min(arms)[1] if arms and min(arms)[0] <= LIST_STRAIGHT else None
+    twin = (L[k][4], L[k][6]) if L[k][10] and (L[k][4] or L[k][6]) else None
+    ring, n, q, roads = [], J, kk, []
+    for _ in range(12):
+        ring.append(step(q, n)); n = far(q, n)
+        if n == J:
+            roads = [r for r in roads if not (r[1] == len(ring) - 1 and r[3])]
+            break
+        for a in inc[n]:
+            if L[a][11] in RING or not arrives(a, n): continue
+            path, m, at, b = list(ring), 0.0, n, a
+            while b is not None and len(path) - len(ring) < LIST_LINKS_PAST:
+                path.append(step(b, at)); m += metres(b); at = far(b, at)
+                if m >= LIST_PAST_RING: break
+                b = back_of(b, at)
+            roads.append((fa_encode.layer_class(L[a][5], 1)[1], len(ring), path, bool(twin and L[a][10] and (L[a][4], L[a][6]) == twin)))
+        on = [a for a in inc[n] if a != q and L[a][11] in RING and arrives(a, n)]
+        if len(on) != 1: break
+        q = on[0]
+    roads.sort(key=lambda r: r[:2])
+    return [r[2] for r in roads[:sec4_write.MAX_ENTRIES]] or [ring[:1]]
 
 def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0, roads=None, geo=None):
     """Signposts of one level-1 parcel, before the record is laid out.
@@ -1297,10 +1345,12 @@ def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0, roads=None
     geo the parcel's nodes. The approaches follow the same angles, and a ramp that arrives
     counts: the factory signs a slip that turns onto a plain road on 683 of 725 such arms.
     Returns [dict(exit=(chain, occurrence),
-    approach=(chain, occurrence), in_occ=(chain, occurrence), side, heading, bits, text)],
+    approach=(chain, occurrence), in_occ=(chain, occurrence), side, heading, bits, text, path)],
     where occurrence n of a chain is the start node of its link n and len(chain) its last
     node (fa_encode.shape_words). approach is the node before the junction, in_occ the
-    junction on the approach's own chain. kx is the parcel's x unit over its y unit."""
+    junction on the approach's own chain. path is the in-link list, [(chain, near occurrence,
+    far occurrence)] per link walking back: the approach alone, or ring_lists' where the
+    road leaves a roundabout, one sign per list. kx is the parcel's x unit over its y unit."""
     pos = {k: (i, n) for i, g in enumerate(groups) for n, k in enumerate(g)}
     inc = collections.defaultdict(list)
     for k, l in enumerate(L):
@@ -1369,10 +1419,14 @@ def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0, roads=None
         for kk in arms[:1] + ([] if fork else [kk for kk in arms[1:] if turn[kk] <= SECOND_ARM_MAX]):
             into_fwd = idx[L[kk][1]] == J           # travelling the approach in storage order ends at J
             ia, na = pos[kk]
-            out.append(dict(exit=(ie, ne if fwd else ne + 1), approach=(ia, na if into_fwd else na + 1),
-                            in_occ=(ia, na + 1 if into_fwd else na), side=1 if fwd else 2,
-                            heading=round(h_out / (math.pi / 8)) % 16,
-                            bits=sec4_write.APPROACH_FWD if into_fwd else sec4_write.APPROACH_BWD, text=text))
+            near, far = (na + 1, na) if into_fwd else (na, na + 1)
+            sign = dict(exit=(ie, ne if fwd else ne + 1), approach=(ia, far), in_occ=(ia, near), side=1 if fwd else 2,
+                        heading=round(h_out / (math.pi / 8)) % 16,
+                        bits=sec4_write.APPROACH_FWD if into_fwd else sec4_write.APPROACH_BWD, text=text)
+            if L[kk][11] in RING and l[11] not in RING:
+                out += [dict(sign, path=path) for path in ring_lists(L, nodes, idx, inc, pos, k, J, kk, kx)]
+            else:
+                out.append(dict(sign, path=[(ia, near, far)]))
     return out
 
 def ring_hops(plain):
@@ -1390,28 +1444,51 @@ def ring_hops(plain):
         return None
     return hops
 
+def list_pairs(path, occ_words):
+    """The (flag, ref) pairs of an in-link list from find_signposts' path. Each ref is the
+    node record at the far end of a link; where the walk changes string the node is listed
+    again on the new one. Bits 10-9 say which way along its string the next ref lies.
+    A walk that comes to a node its own string passes twice ends there: none of 33,677
+    factory changes of string stays on its own."""
+    def side(near, far): return sec4_write.LIST_AFTER if far > near else sec4_write.LIST_BEFORE
+    for n in range(1, len(path)):
+        if path[n][0] == path[n - 1][0] and path[n][1] != path[n - 1][2]: path = path[:n]; break
+    pairs = []
+    for n, (i, near, far) in enumerate(path):
+        if n and path[n - 1][::2] != (i, near):
+            pairs.append((sec4_write.LIST_NODE | side(near, far), occ_words[i][near] - 22))
+        nxt = path[n + 1] if n + 1 < len(path) else None
+        flag = sec4_write.FLAG if nxt is None else sec4_write.LIST_NODE | (side(*nxt[1:]) if nxt[:2] == (i, far) else 0)
+        pairs.append((flag, occ_words[i][far] - 22))
+    return pairs
+
 def signpost_subs(found, occ_words, hops):
     """Section-4 sub-records from find_signposts' list once the record is laid out: one per
     exit node occurrence, in node-key order, and in it one group per side the exit leaves
     on. An entry's dir names the in link by its ring distance from the exit's node record;
     hops is ring_hops of the record. The unit returns the first entry of a group whose dir
     fits and reads three entries at most, so a later sign with the same dir is dropped and
-    counted in STATE.signpost_dropped, as is one whose in link is not on the ring."""
+    counted in STATE.signpost_dropped, as is one whose in link is not on the ring. A later
+    entry with the same text and another list stays, as the factory writes a roundabout exit."""
     per_node = collections.defaultdict(list)
     for s in found: per_node[s['exit']].append(s)
     subs = []
     for (ie, ne), lst in per_node.items():
         groups = {}
         for s in lst:
-            ia, na = s['approach']
             h = hops(occ_words[ie][ne], occ_words[s['in_occ'][0]][s['in_occ'][1]])
             if h is None: STATE.signpost_dropped['in link not on the ring'] += 1; continue
             g = groups.setdefault(s['side'], dict(hdr=sec4_write.group_hdr(s['side'], s['heading']), entries=[]))
             d = sec4_write.dir_word(h, s['bits'])
-            if any(e['dir'] == d for e in g['entries']): STATE.signpost_dropped['second sign for one in link'] += 1; continue
+            pairs = list_pairs(s['path'], occ_words)
+            for cut in range(1, len(s['path'])):
+                if len(pairs) <= sec4_write.MAX_PAIRS: break
+                pairs = list_pairs(s['path'][:-cut], occ_words)   # a big ring: the list ends short of the road
+            # the unit returns the first entry for an in link, so a second one may differ in its list only
+            if any(e['dir'] == d and (e['text'] != s['text'] or len(pairs) < 2 or e['pairs'] == pairs) for e in g['entries']):
+                STATE.signpost_dropped['second sign for one in link'] += 1; continue
             if len(g['entries']) == sec4_write.MAX_ENTRIES: STATE.signpost_dropped['fourth sign of a group'] += 1; continue
-            g['entries'].append(dict(dir=d, text=s['text'],
-                                     pairs=[] if FMT.sign_bare else [(sec4_write.FLAG, occ_words[ia][na] - 22)]))
+            g['entries'].append(dict(dir=d, text=s['text'], pairs=[] if FMT.sign_bare and len(pairs) == 1 else pairs))
         if groups:
             subs.append(dict(key=occ_words[ie][ne] - 22, exit=(ie, ne), groups=[groups[k] for k in sorted(groups)]))
     subs.sort(key=lambda s: s['key'])
