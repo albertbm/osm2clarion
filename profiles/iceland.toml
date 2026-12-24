@@ -47,6 +47,13 @@ lift_routes = []           # route numbers that go on level 4 whatever their cla
 coarse_classes = ["motorway", "trunk", "primary", "motorway_link", "trunk_link", "primary_link"]
 coarse_simplify_metres = 20
 speed_unit = "km/h"        # posted limits come from OSM maxspeed in this unit; "mph" for the UK
+# km of road a level may have outside its main net (card_check's parts rule). No stock card covers
+# Iceland, so the stock share cannot be the limit. Level 1: 21 km in 28 parts have no way in that
+# the road filter may take. 16 of them (15 km) have none in OSM: Holt below, Siglunes (3 km, reached
+# on foot), Flatey on Skjálfandi (2 km, no car ferry), roads behind a private road or a path. The
+# other 12 (6 km) lie behind more track than they have road, 5.2 to 22 km of it: highland huts and
+# farm roads. A level left out here is held to the stock share.
+cut_off_km = { level_1 = 22 }
 
 [land]
 # Smallest island kept and simplify tolerance per level, in square degrees and degrees.

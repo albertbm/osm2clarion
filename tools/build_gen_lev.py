@@ -131,7 +131,8 @@ def road_steps(B, also, to=None, by=None, area=None, coarse_graph=False, signpos
     if area:
         relations, road_sec4, _ = area_values(area)
         sel = [sys.executable, t + '/osm_roads.py', PBF, roads,
-               '--public', '--relations', ','.join(map(str, relations)), '--turns', turns_all, turns, '--ramp-names']
+               '--public', '--relations', ','.join(map(str, relations)), '--turns', turns_all, turns, '--ramp-names',
+               '--cut-off', B + '/roads/cut_off.json']
         seltool = t + '/osm_roads.py'
     else:
         road_sec4 = SEC4_CELLS
