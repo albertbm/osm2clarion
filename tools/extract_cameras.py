@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Speed and red-light cameras from OSM tags, as GeoJSON-free cameras.json for
-camera_write.py: highway=speed_camera nodes and enforcement=* relations, merged - a
-relation's own device node is the same physical camera as a standalone tagged node, not a
+"""Speed cameras from OSM tags, as GeoJSON-free cameras.json for
+camera_write.py: highway=speed_camera nodes and enforcement=maxspeed or average_speed
+relations, merged - a relation's own device node is the same physical camera as a standalone tagged node, not a
 second one. Every device of a relation is a camera, so an average-speed section gives one
 at each end. Direction comes from the node's own `direction` tag in degrees, or failing
 that from the relation: from-node -> device, or device -> to-node when the from-node is the
 device itself. Relations that put the same heading on one device give one camera; opposite
 headings give one camera each way. A relation whose from and to are one point gives no
-heading.
+heading. A relation that enforces something else (a red light, a weight) is left out and
+counted: the card's record is a speed camera's, and the unit would warn of one.
 
     extract_cameras.py PBF OUT.json [--bbox lon0,lat0,lon1,lat1 ...] [--relations ID,ID]
 
@@ -20,6 +21,14 @@ Needs osmium.
 import json
 import math
 import sys
+
+
+SPEED = {'maxspeed', 'average_speed'}
+
+
+def speed_enforcement(tags):
+    """Whether an enforcement relation is a speed camera's."""
+    return bool(SPEED & {v.strip() for v in (tags.get('enforcement') or '').split(';')})
 
 
 def in_boxes(lon, lat, boxes):
@@ -70,12 +79,16 @@ def main(argv):
 
     nodes: dict[int, tuple[float, float, dict[str, str]]] = {}       # id -> (lon, lat, tags)
     relations = []   # (id, tags, [(ref, role)])
+    other: dict[str, int] = {}   # enforcement value -> relations left out
 
     # two passes, so only the nodes a camera needs are kept: a whole country's nodes do
     # not fit in memory (Poland ran out of 16 GB)
     class R(osmium.SimpleHandler):
         def relation(self, r):
             if 'enforcement' not in r.tags:
+                return
+            if not speed_enforcement(r.tags):
+                other[r.tags['enforcement']] = other.get(r.tags['enforcement'], 0) + 1
                 return
             relations.append((r.id, dict(r.tags), [(m.ref, m.role) for m in r.members if m.type == 'n']))
 
@@ -147,6 +160,8 @@ def main(argv):
         print('outside the relations, left out:', outside)
     with open(dest, 'w') as f:
         json.dump(cams, f, indent=1, ensure_ascii=False)
+    if other:
+        print('enforcement relations that are no speed camera, left out:', ', '.join('%s %d' % kv for kv in sorted(other.items())))
     print('cameras', len(cams), 'with direction', sum(1 for c in cams if c['direction_bearing_deg'] is not None),
           'with speed limit', sum(1 for c in cams if c['speed_limit_kmh'] is not None))
 
