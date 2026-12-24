@@ -1536,6 +1536,75 @@ def start_checks(profile, args):
         raise SystemExit('stopped by the checks above; fix them, or pass --no-doctor to build anyway')
 
 
+# What each build kind reads of the local file: generate through make_config, area its [build]
+# table, the CWS values and the unit tables of --units. Every other table comes from the profile
+# file alone, which is the one the tools are given.
+LOCAL_READ = {'generate': ('build', 'data', 'units', 'areas', 'dealer', 'poicap', 'roads_poc', 'addr', 'card_naming',
+                           'cws_url', 'cws_apn'),
+              'area': ('build', 'units', 'card_naming', 'cws_url', 'cws_apn')}
+# [build] keys that only one kind's steps read
+KIND_KEYS = {'generate': ('landuse', 'house', 'write', 'road_tiles', 'sec4_cells', 'cards_log', 'allow_leftovers'),
+             'area': ('inter', 'point', 'ev', 'frway', 'map_icons', 'sec4', 'keep_names', 'turn_restrictions', 'map_year')}
+PROFILE_ONLY = ('map_letters', 'plain_letters', 'list_letters')     # read with the format, from the profile file
+# [build] keys a joined cell takes from the first country, whatever the others' profiles say
+LEAD_KEYS = ('keep_names', 'upper_names', 'turn_restrictions', 'coarse_graph', 'sec4', 'signposts', 'background',
+             'background_border', 'background_level6', 'map_year')
+
+
+def unread_settings(mode, raw, local):
+    """One line for each group of settings that this build kind does not read."""
+    other = 'generate' if mode == 'area' else 'area'
+    notes = []
+    lost = ['[%s]' % k if isinstance(v, dict) else k for k, v in sorted(local.items())
+            if k not in LOCAL_READ[mode] and k != 'roads']
+    # generate mode takes the speed unit from a local [roads], and nothing else of it
+    lost += ['[roads] ' + k for k in sorted(local.get('roads', {})) if mode == 'area' or k != 'speed_unit']
+    lost += ['[build] ' + k for k in PROFILE_ONLY if k in local.get('build', {})]
+    if lost:
+        notes.append('the local file\'s %s: not read in %s mode, which takes %s from the profile file alone'
+                     % (', '.join(lost), mode, 'it' if len(lost) == 1 else 'them'))
+    merged = merge(raw, local)
+    keys = [k for k in KIND_KEYS[other] if k in merged.get('build', {})]
+    if keys:
+        notes.append('[build] %s: read in %s mode only; this %s build does nothing with %s'
+                     % (', '.join(keys), other, mode, 'it' if len(keys) == 1 else 'them'))
+    units = sorted(u for u, c in merged.get('units', {}).items() if 'consent' in c or 'consent_cmd' in c)
+    if mode == 'area' and units:
+        notes.append('[units.%s] consent: area mode has no consent step' % ', '.join(units))
+    return notes
+
+
+def as_toml(v):
+    return 'nothing' if v is None else json.dumps(v, ensure_ascii=False)
+
+
+def lead_settings(lead, others):
+    """One line for each [build] key a joined country sets otherwise than the first: the cells
+    are built with the first country's. lead, others: (name, [build] table)."""
+    notes = []
+    for name, B in others:
+        for k in LEAD_KEYS:
+            if B.get(k) != lead[1].get(k):
+                notes.append('%s sets [build] %s to %s; the cells are built with %s\'s, %s'
+                             % (name, k, as_toml(B.get(k)), lead[0], as_toml(lead[1].get(k))))
+    return notes
+
+
+def setting_notes(mode, P, local, path, partners=()):
+    """Print what of the profile and the local file this build does not use."""
+    named = P.build.get('local')
+    notes = []
+    if not path and named and not os.path.exists(P.resolve(expand(named))):
+        notes.append('the profile\'s local file %s is not there; the build goes on without it' % named)
+    notes += unread_settings(mode, P.raw, local)
+    for Q, _prof, _osm, _addr, qlocal in partners:
+        notes += ['%s: %s' % (Q.name, n) for n in unread_settings(mode, Q.raw, qlocal)]
+    notes += lead_settings((P.name, merge(P.raw, local).get('build', {})),
+                           [(Q.name, merge(Q.raw, qlocal).get('build', {})) for Q, _prof, _osm, _addr, qlocal in partners])
+    for n in notes:
+        print('note:', n)
+
+
 def untested_note(P):
     """Say so when the profile is marked untested, as a generated QY8 country update is."""
     if P.build.get('untested'):
@@ -1712,13 +1781,16 @@ def main():
     os.makedirs(work, exist_ok=True)
     P, prof = profile_with_cells(P, P.path or 'default', base, work)
     before = None
+    local = load_local(P, args.get('local'))
     if mode == 'area':
+        partners = join_partners(args.get('join'), base, work)
+        setting_notes(mode, P, local, args.get('local'), partners)
         plan = area_steps(P, prof, base, out, work, args.get('area'), args.get('osm'),
                           args.get('addresses') and os.path.abspath(expand(args['addresses'])),
-                          args.get('addr-area'), cws=area_cws(P, args), local=load_local(P, args.get('local')),
-                          partners=join_partners(args.get('join'), base, work), replace=replace)
+                          args.get('addr-area'), cws=area_cws(P, args), local=local,
+                          partners=partners, replace=replace)
     else:
-        local = load_local(P, args.get('local'))
+        setting_notes(mode, P, local, args.get('local'))
         plan, before = generate_steps(P, prof, base, out, work, args.get('area'), args.get('osm'), local, args)
     run_plan(plan, args, out, before)
 
@@ -1786,6 +1858,8 @@ def build_recipe(argv, skip_doctor=False, replace=False):
         if not skip_doctor:
             start_checks(P.name, dict(base=base, out=out, work=work, **({'osm': osm} if osm else {})))
     raw = merge(P.raw, local)
+    if not listing:
+        setting_notes('area', P, local, True, [e[:5] for e in entries[1:]])
     plan = area_steps(P, prof, base, out, work, area, osm, addresses, None, cws=(raw.get('cws_url'), raw.get('cws_apn')),
                       local=local, partners=[e[:5] for e in entries[1:]], recipe=(root, [e[5] for e in entries]),
                       replace=replace)

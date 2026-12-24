@@ -215,8 +215,9 @@ stays at `.partial`.
 
 Paths and values that belong to one machine go in a local file, merged over the profile table
 by table. The profile's `[build] local` names it (`local/NAME.toml`, ignored by git), and
-`--local FILE` overrides that. Relative data paths are read from the repository root. Only
-generate mode reads it; area mode reads the profile alone.
+`--local FILE` overrides that. Relative data paths are read from the repository root. Generate
+mode reads its data, unit, area, dealer, POI and address tables; area mode reads `[build]`,
+`cws_url` and `cws_apn`. The build prints a note for anything in the file it does not read.
 
 ### Iceland (QY8, generate mode)
 
