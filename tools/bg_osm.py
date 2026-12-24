@@ -232,16 +232,27 @@ LABELS = [
     (('p_cemetery',), 0x95, 0x100, 0x4800, (1,), None, None, 0x2c00),
 ]
 ICON_LAYER = 25
-# A label is left out where its text would run into one the record already has: the unit
-# draws every label it is given. A character is taken as CHAR_W x CHAR_H parcel units around
-# the label's point (measured at the middle scale of a level on the 2011 QY7 screen; the
-# levels scale alike), and the kinds are tried in this order, places first. The labels given
-# to the parcels around count too (Areas.placed), so a name is not written twice across a
-# parcel line.
+# A label is left out where its text would run into another: the unit draws every label it is
+# given. A character is taken as CHAR_W x CHAR_H parcel units around the label's point (measured
+# at the middle scale of a level on the 2011 QY7 screen; the levels scale alike). A level's
+# names are decided together (plan_labels): the kinds in the order of RANK, within a kind the
+# biggest first, each against the names given before it in its own parcel and the eight around.
+# So a town keeps its name beside a museum's whichever record is redrawn first, and of two
+# towns too close for both the bigger is named.
 CHAR_W, CHAR_H = 80, 130
 BESIDE = 0x2c00             # this offset word: the text starts beside its icon; others are centred on the point
 RANK = ('city', 'village', 'lake', 'river', 'natpark', 'park', 'suburb', 'hamlet', 'p_airport', 'p_castle', 'p_stadium',
         'p_museum', 'p_university', 'p_mall', 'p_fun', 'p_golf', 'p_townhall', 'p_airfield', 'p_cemetery', 'canal', 'stream')
+SEA_LABEL = 0x89            # the cards step writes the sea's name on a grid of its own; it gives way to every name
+
+
+def code_rank(code):
+    """Where a label the record already has stands in RANK, by its code: a place label as a
+    city, the sea's name last, a code of the card's own that is not written here just below a
+    village, so a city, town or village does not give way to it."""
+    if code == SEA_LABEL:
+        return len(RANK)
+    return min((RANK.index(r[0][0]) for r in LABELS if r[1] == code), default=RANK.index('village') + 0.5)
 
 
 PLACE_LABEL = 0x68
@@ -268,8 +279,19 @@ def place_order(kind, name, size):
     return not size.get('capital'), -size.get('population', 0), PLACE_KINDS.index(kind), name
 
 
-def label_box(x, y, text, off=None):
-    wide = len(text) * CHAR_W
+def parcel_key(level, lon, lat):
+    """(level, column, row) of the parcel a point lies in, counted from mesh 0; a parcel's own
+    south-west corner gives its own. Not round(lon / w): level-5 parcels start at 4 degrees
+    in 8 (20 W, 12 W), and both of those round to the same column."""
+    import math
+    w, h = PARCEL[level]
+    return level, math.floor((lon + 924) / w + 1e-6), math.floor(lat / h + 1e-6)
+
+
+def label_box(x, y, text, off=None, unicode=False):
+    """The space a label's text takes, in parcel units. unicode: the text is UTF-8, where
+    a letter may be two bytes (QY8)."""
+    wide = (len(text.decode('utf-8', 'replace')) if unicode else len(text)) * CHAR_W
     x0 = x if off == BESIDE else x - wide / 2
     return x0, y - CHAR_H / 2, x0 + wide, y + CHAR_H / 2
 
@@ -626,8 +648,13 @@ class Areas:
         self.max_plain: dict[int, int] = {}  # a level's largest record where the format's differs (FORMAT_MAX_PLAIN)
         self.sites_stay = False              # a record too large is thinned without its site kinds (FORMAT_SITES_STAY)
         self.unicode = False                 # names keep every letter, as a UTF-8 format writes them (QY8)
-        self.placed = {}                # (level, parcel column, row) -> boxes of the labels given there, in degrees
+        # parcel_key -> boxes of the labels given there, in degrees: (x0, y0, x1, y1, text, rank)
+        self.placed = {}
         self.had = {}                   # the same of the labels the card's records carry (note_labels)
+        self.texts = {}                 # parcel_key -> (texts, lake_key of the lake names) the record carries
+        self.cands = {}                 # level -> the names its parcels could carry (note_file), for plan_labels
+        self.plan = None                # parcel_key -> [(label, icon or None)] once plan_labels has run
+        self.sizes = {}                 # id of a place's point -> its place_size
         self.middles = {}               # id of a named shape -> (the shape, its representative point), see middle()
         from shapely.strtree import STRtree
         with open(path, 'rb') as f:
@@ -662,7 +689,10 @@ class Areas:
             if kind == 'river' and kind in wanted and len(it) > 2:
                 rivers.append((g, it[2]))
             if kind in label_kinds and len(it) > 2:
-                named.setdefault(kind, []).append((g if g is not None else wkb.loads(b), it[2]))
+                g = g if g is not None else wkb.loads(b)
+                named.setdefault(kind, []).append((g, it[2]))
+                if len(it) > 3 and kind in PLACE_KINDS:
+                    self.sizes[id(g)] = it[3]
         self.base = {k: (v, STRtree(v)) for k, v in self.geoms.items()}
         named = {k: whole_lengths(v) for k, v in named.items()}
         self.named = {k: (v, STRtree([i[0] for i in v])) for k, v in named.items()}
@@ -945,63 +975,122 @@ def lake_key(text):
     return text
 
 
-def new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes=(), taken=()):
-    """(labels, icons) of the OSM names the record lacks: [(type, flags, x, y, text bytes,
-    offset word)] and [(icon class, x, y)]. have: the texts the record carries, lakes:
-    lake_key of its lake labels, taken: label_box of the labels it has."""
+def label_row(kind, level):
+    """The LABELS row a kind is written by on a level, or None where the level does not name it."""
+    return next((r for r in LABELS if kind in r[0] and level in r[4]), None)
+
+
+def candidate(row, order, key, lon0, lat0, pt, name):
+    """A name a parcel could carry: (rank, order within its kind, parcel_key, the parcel's lon0
+    and lat0, label code, type bits, flags, point, name, icon class or None, offset word)."""
+    return (RANK.index(row[0][0]), order, key, lon0, lat0, row[1], row[2], row[3], pt, name, row[6], row[7])
+
+
+def parcel_candidates(areas, level, rect, land, lon0, lat0, w, h, places=True):
+    """The OSM names a parcel could carry, each a candidate(): a waterway where its longest
+    piece in the parcel has its middle, an area where its own middle is, so one parcel carries
+    it. Within a kind the order is a place's place_order, the longest waterway and the largest
+    area first.
+    places: cities, towns, villages and hamlets too; plan_labels takes those from the whole extract."""
     from shapely.ops import linemerge, unary_union
-    boxes = list(taken)
-    key = (level, round(lon0 / w), round(lat0 / h))
-    placed = areas.placed.setdefault(key, [])
-    around = [g for i in (-1, 0, 1) for j in (-1, 0, 1) if (i, j) != (0, 0)
-              for held in (areas.placed, areas.had) for g in held.get((level, key[1] + i, key[2] + j), ())]
     unit2 = (w / UNITS) * (h / UNITS)
-    out, icons, seen = [], [], set(have)
+    key, out = parcel_key(level, lon0, lat0), []
 
-    def put(code, bits, flags, pt, name, icon=None, off=None):
-        text = fold(name, areas.unicode)
-        if not text or text in seen or not rect.contains(pt) or not land.contains(pt):
-            return
-        if code == LAKE_LABEL and lake_key(text) in lakes:
-            return
-        x = max(0, min(UNITS - 1, round((pt.x - lon0) / w * UNITS)))
-        y = max(0, min(UNITS - 1, round((pt.y - lat0) / h * UNITS)))
-        b = label_box(x, y, text, off)
-        geo = (lon0 + b[0] / UNITS * w, lat0 + b[1] / UNITS * h, lon0 + b[2] / UNITS * w, lat0 + b[3] / UNITS * h, text)
-        if any(boxes_meet(b, o) for o in boxes) or any(boxes_meet(geo, o) or (o[4] == text and code != 0x68) for o in around):
-            return
-        boxes.append(b)
-        placed.append(geo)
-        seen.add(text)
-        out.append((LABEL_BANDS[level] | bits | code, flags, x, y, text, off))
-        if icon is not None:
-            icons.append((icon, x, y))
+    def add(row, order, pt, name):
+        if rect.contains(pt) and land.contains(pt):
+            out.append(candidate(row, order, key, lon0, lat0, pt, name))
 
-    for kinds, code, bits, flags, levels, floor, icon, off in sorted(LABELS, key=lambda r: RANK.index(r[0][0])):
-        if level not in levels:
+    for row in LABELS:
+        kinds, floor = row[0], row[5]
+        if level not in row[4]:
             continue
         by_name = {}
         for kind in kinds:
             for g, name, km in areas.named_near(kind, rect):
-                if km is None or km >= WATER_KM[level]:
-                    by_name.setdefault(name, []).append(g)
-        for name in sorted(by_name):
-            gs = by_name[name]
+                if kind in PLACE_KINDS:
+                    if places:
+                        add(row, place_order(kind, name, areas.sizes.get(id(g), {})), g, name)
+                elif km is None or km >= WATER_KM[level]:
+                    by_name.setdefault(name, []).append((g, km))
+        for name, found in by_name.items():
+            gs = [g for g, _ in found]
             kind = gs[0].geom_type
             if kind == 'Point':
-                put(code, bits, flags, gs[0], name, icon, off)
+                add(row, (0,), gs[0], name)
             elif kind in ('LineString', 'MultiLineString'):
                 g = overlay('intersection', unary_union(gs), rect)
                 parts = sorted(lines(linemerge(cast(Any, list(lines(g)))) if g.geom_type != 'LineString' else g),
                                key=lambda l: -l.length)
                 if parts and parts[0].length >= floor * w / UNITS:
-                    put(code, bits, flags, parts[0].interpolate(0.5, normalized=True), name)
+                    add(row, (-max(km or 0 for _, km in found),), parts[0].interpolate(0.5, normalized=True), name)
             else:
-                # the name goes where the shape's own middle is, so one parcel carries it
                 big = max(gs, key=lambda g: g.area)
                 if big.area >= floor * unit2:
-                    put(code, bits, flags, areas.middle(big), name, icon, off)
-    return out, icons
+                    add(row, (-big.area,), areas.middle(big), name)
+    return out
+
+
+def place_labels(areas, level, cands, own=None):
+    """Give the candidates of one level their labels, the most important first, each kept
+    clear of the labels given before it in its own parcel and the eight around, and of the
+    labels the card's records have there that are of its own rank or a higher one. A name other
+    than a place's is not written twice in that neighbourhood. Returns parcel_key ->
+    [(label, icon or None)]: label (type, flags, x, y, text bytes, offset word), icon
+    (icon class, x, y). own: parcel_key -> (texts, lake keys, boxes) of the labels a record has,
+    where note_labels has not been told of them."""
+    w, h = PARCEL[level]
+    out = {}
+    for rank, _order, key, lon0, lat0, code, bits, flags, pt, name, icon, off in sorted(cands, key=lambda c: (c[0], c[1], c[9], c[2])):
+        text = fold(name, areas.unicode)
+        have, lakes, boxes = (own or {}).get(key) or (*areas.texts.get(key, ((), ())), ())
+        if not text or text in have or (code == LAKE_LABEL and lake_key(text) in lakes):
+            continue
+        x = max(0, min(UNITS - 1, round((pt.x - lon0) / w * UNITS)))
+        y = max(0, min(UNITS - 1, round((pt.y - lat0) / h * UNITS)))
+        b = label_box(x, y, text, off, areas.unicode)
+        geo = (lon0 + b[0] / UNITS * w, lat0 + b[1] / UNITS * h, lon0 + b[2] / UNITS * w, lat0 + b[3] / UNITS * h, text, rank)
+        near = [(level, key[1] + i, key[2] + j) for i in (-1, 0, 1) for j in (-1, 0, 1)]
+        given = [o for k in near for o in areas.placed.get(k, ())]
+        card = [o for k in near for o in areas.had.get(k, ())] + list(boxes)
+        if any(boxes_meet(geo, o) for o in given) or any(boxes_meet(geo, o) and o[5] <= rank for o in card):
+            continue
+        if code != PLACE_LABEL and any(o[4] == text for o in given + card):
+            continue
+        areas.placed.setdefault(key, []).append(geo)
+        out.setdefault(key, []).append(((LABEL_BANDS[level] | bits | code, flags, x, y, text, off),
+                                        None if icon is None else (icon, x, y)))
+    return out
+
+
+def plan_labels(areas):
+    """Decide every level's labels in one pass over all its parcels, so that what a place
+    gets does not hang on which record is redrawn first. The places come from the whole
+    extract, whatever files were given: two runs on two cells agree on them at the cells' edge."""
+    areas.plan = {}
+    for level in sorted(areas.cands):
+        w, h = PARCEL[level]
+        cands = list(areas.cands[level])
+        for kind in PLACE_KINDS:
+            row = label_row(kind, level)
+            for pt, name, _km in areas.named.get(kind, ((), None))[0] if row else ():
+                if areas.inside.contains(pt):
+                    key = parcel_key(level, pt.x, pt.y)
+                    order = place_order(kind, name, areas.sizes.get(id(pt), {}))
+                    cands.append(candidate(row, order, key, key[1] * w - 924, key[2] * h, pt, name))
+        areas.plan.update(place_labels(areas, level, cands))
+
+
+def new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes=(), taken=()):
+    """(labels, icons) of the OSM names one record lacks, decided for this parcel alone:
+    [(type, flags, x, y, text bytes, offset word)] and [(icon class, x, y)]. have: the texts
+    the record carries, lakes: lake_key of its lake labels, taken: label_box of the labels it
+    has, each with its code_rank after it or else taken for a place's."""
+    key = parcel_key(level, lon0, lat0)
+    boxes = [(lon0 + b[0] / UNITS * w, lat0 + b[1] / UNITS * h, lon0 + b[2] / UNITS * w, lat0 + b[3] / UNITS * h,
+              None, b[4] if len(b) > 4 else 0) for b in taken]
+    cands = parcel_candidates(areas, level, rect, land, lon0, lat0, w, h)
+    got = place_labels(areas, level, cands, {key: (set(have), set(lakes), boxes)}).get(key, [])
+    return [label for label, _ in got], [icon for _, icon in got if icon is not None]
 
 
 def record_labels(plain):
@@ -1018,21 +1107,24 @@ def record_labels(plain):
     return [(*e[:5], e[5].rstrip(b'\0')) for e in got[0] if e[0] != ROAD_LABEL]
 
 
-def card_labels(plain):
-    """record_labels without the type and flags: [(x, y, offset word or None, text)]."""
-    return [e[2:] for e in record_labels(plain)]
-
-
-def note_labels(areas, plain, level, lon0, lat0, w, h):
+def note_labels(areas, plain, level, lon0, lat0, w, h, gone=None):
     """Tell areas the labels this record carries, so that a name given to a parcel beside it
-    keeps clear of them whichever of the two is redrawn first."""
-    boxes = []
-    for x, y, off, text in card_labels(plain):
-        b = label_box(x, y, text, off)
+    keeps clear of them whichever of the two is redrawn first. gone(x, y): the labels redraw
+    will take out of this record (tombstone_labels), which are left out here too."""
+    boxes, texts, lakes = [], set(), set()
+    for typ, _flags, x, y, off, text in record_labels(plain):
+        if gone is not None and gone(x, y):
+            continue
+        b = label_box(x, y, text, off, areas.unicode)
         boxes.append((lon0 + b[0] / UNITS * w, lat0 + b[1] / UNITS * h, lon0 + b[2] / UNITS * w,
-                      lat0 + b[3] / UNITS * h, text))
+                      lat0 + b[3] / UNITS * h, text, code_rank(typ & 0xff)))
+        texts.add(text)
+        if typ & 0xff == LAKE_LABEL:
+            lakes.add(lake_key(text))
+    key = parcel_key(level, lon0, lat0)
     if boxes:
-        areas.had[(level, round(lon0 / w), round(lat0 / h))] = boxes
+        areas.had[key] = boxes
+    areas.texts[key] = (texts, lakes)
 
 
 COUNTRY = 0x07                          # layer 11 line class of a country border
@@ -1347,13 +1439,18 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
             if got is None:
                 st['names_odd'] += 1
             else:
-                have = {e[5].rstrip(b'\0') for e in got[0] if e[0] != ROAD_LABEL}
-                lakes = {lake_key(e[5].rstrip(b'\0')) for e in got[0] if e[0] != ROAD_LABEL and e[0] & 0xff == LAKE_LABEL}
-                taken = [label_box(e[2], e[3], e[5].rstrip(b'\0'), e[4]) for e in got[0] if e[0] != ROAD_LABEL]
-                key = (level, round(lon0 / w), round(lat0 / h))
-                placed = areas.placed.setdefault(key, [])
-                nplaced = len(placed)
-                labels, icons = new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes, taken)
+                key = parcel_key(level, lon0, lat0)
+                if areas.plan is not None:
+                    planned = areas.plan.get(key, ())
+                    labels, icons = [l for l, _ in planned], [i for _, i in planned if i is not None]
+                else:
+                    have = {e[5].rstrip(b'\0') for e in got[0] if e[0] != ROAD_LABEL}
+                    lakes = {lake_key(e[5].rstrip(b'\0')) for e in got[0] if e[0] != ROAD_LABEL and e[0] & 0xff == LAKE_LABEL}
+                    taken = [(*label_box(e[2], e[3], e[5].rstrip(b'\0'), e[4], areas.unicode), code_rank(e[0] & 0xff))
+                             for e in got[0] if e[0] != ROAD_LABEL]
+                    placed = areas.placed.setdefault(key, [])
+                    nplaced = len(placed)
+                    labels, icons = new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes, taken)
                 added = add_names(sec, labels) if labels else None
                 if added is not None:
                     new_rec['sections'] = {**rec['sections'], 'names': added}
@@ -1488,10 +1585,28 @@ def read_file(d, lev, fmt, level6=False):
 
 
 def note_file(areas, d, fmt, lev=False):
-    """note_labels of every background record of a tile or of LEV3456R.DAT."""
+    """note_labels of every background record of a tile or of LEV3456R.DAT, and for plan_labels
+    the names each record inside the boundary could carry."""
+    from shapely.geometry import box, Point
     parcels, _write = read_file(d, lev, fmt)
     for level, geo, plain, _store in parcels:
-        note_labels(areas, plain, level, *geo)
+        lon0, lat0, w, h = geo
+        rect = box(lon0, lat0, lon0 + w, lat0 + h)
+        land = None
+        if not (areas.levels and level not in areas.levels):
+            if areas.inside.contains(rect):
+                land = rect
+            elif areas.inside.intersects(rect):
+                land = areas.land(rect)
+                if land.is_empty or land.area < 1e-4 * rect.area:      # redraw leaves such a record as it is
+                    land = None
+        gone = None
+        if land is not None and level >= 3:
+            # redraw takes the card's own names inside the boundary out of a coarse record
+            gone = lambda x, y, land=land: land is rect or land.contains(Point(lon0 + x / UNITS * w, lat0 + y / UNITS * h))
+        note_labels(areas, plain, level, *geo, gone)
+        if land is not None:
+            areas.cands.setdefault(level, []).extend(parcel_candidates(areas, level, rect, land, *geo, places=False))
 
 
 _AHEAD = None     # (areas, parcels) of the file in hand, for the processes drawn_ahead forks
@@ -1608,11 +1723,12 @@ def main(argv):
     areas.unicode = P.fmt.codec == 'utf-8'
     is_lev = lambda path: os.path.basename(path).upper().startswith('LEV')
     if 'names' in areas.themes:
-        # every file's own labels first, so that a new name near a parcel line keeps clear of the
-        # label the next parcel has, also where that parcel is in another file or comes later
+        # every file's own labels and candidates first: a level's names are decided together,
+        # across parcel and file edges, before any record is redrawn
         for src in argv[1::2]:
             with open(src, 'rb') as f:
                 note_file(areas, f.read(), P.fmt, is_lev(src))
+        plan_labels(areas)
     for src, dest in zip(argv[1::2], argv[2::2]):
         Failures.count = 0
         with open(src, 'rb') as f:

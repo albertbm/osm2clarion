@@ -33,7 +33,6 @@ Exit status: 0 when all three pass, 1 otherwise.
 import argparse
 import collections
 import json
-import math
 import os
 import pickle
 import sys
@@ -80,23 +79,17 @@ def plain(text):
     return ''.join(c for c in unicodedata.normalize('NFKD', text.upper()) if c.isascii() and c.isalnum())
 
 
-def parcel_key(level, lon, lat):
-    """(level, column, row) of the parcel a point lies in; a parcel's own corner gives its own."""
-    w, h = bg_osm.PARCEL[level]
-    return level, math.floor((lon + 924) / w + 1e-6), math.floor(lat / h + 1e-6)
-
-
 def card_labels(path, lev=False):
     """(format, labels, parcels) of a tile's or the coarse file's background records: the labels
     as (level, lon, lat, text bytes, type, flags, offset word or None), road labels left out,
-    and the parcel_key of every record."""
+    and bg_osm.parcel_key of every record."""
     with TileScan(path) as t:
         fmt = t.fmt
     with open(path, 'rb') as f:
         d = f.read()
     out, parcels = [], set()
     for level, (lon0, lat0, w, h), rec, _store in bg_osm.read_file(d, lev, fmt)[0]:
-        parcels.add(parcel_key(level, lon0, lat0))
+        parcels.add(bg_osm.parcel_key(level, lon0, lat0))
         for typ, flags, x, y, off, text in bg_osm.record_labels(rec):
             out.append((level, lon0 + x / bg_osm.UNITS * w, lat0 + y / bg_osm.UNITS * h, text, typ, flags, off))
     return fmt, out, parcels
@@ -200,7 +193,7 @@ def check_places(labels, parcels, names, codec, levels, slots=()):
                 st['named'] += 1
                 continue
             people = size.get('population')
-            if parcel_key(level, lon, lat) not in parcels:
+            if bg_osm.parcel_key(level, lon, lat) not in parcels:
                 bad.append((level, kind, name, lon, lat, people, 'no background record read there'))
                 continue
             # wherever either text starts, the two would meet

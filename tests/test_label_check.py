@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools'))
 
+import bg_osm
 import card_check
 import label_check
 
@@ -89,7 +90,7 @@ class TestPlaces(unittest.TestCase):
 
     def run_check(self, labels, levels, items=None):
         items = items or [self.BIG, self.NEXT, self.FAR, self.SMALL]
-        parcels = {label_check.parcel_key(level, it[1].x, it[1].y) for it in items for level in levels}
+        parcels = {bg_osm.parcel_key(level, it[1].x, it[1].y) for it in items for level in levels}
         return label_check.check_places(labels, parcels, self.names(items), 'utf-8', levels)
 
     def test_every_city_and_town_named_passes(self):

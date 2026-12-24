@@ -185,6 +185,74 @@ class TestWholeFile(unittest.TestCase):
         self.assertEqual(out, self.d)
 
 
+@unittest.skipUnless(HAVE, 'needs shapely')
+class TestLabelOrder(unittest.TestCase):
+    """Parcel (3, 4) is redrawn before (3, 5); a level's names are decided before either."""
+    setUp = TestWholeFile.setUp
+
+    def at(self, col, x, y):
+        from shapely.geometry import Point
+        lon0, lat0, w, h = self.geo[col]
+        return Point(lon0 + x / 2048 * w, lat0 + y / 2048 * h)
+
+    def added(self, items, d=None):
+        """{parcel column: the texts the record has after the run}."""
+        d = d or self.d
+        a = areas_of(self, items, themes=('names',))
+        bg_osm.note_file(a, d, self.fmt)
+        bg_osm.plan_labels(a)
+        out, _st = bg_osm.apply_file(a, d, self.fmt)
+        import clarion_tile
+        got = {round((geo[0] - self.geo[4][0]) / W) + 4: [e[5] for e in bg_osm.record_labels(plain)]
+               for _level, geo, plain, _store in bg_osm.tile_parcels(clarion_tile.read_tile(out), self.fmt)}
+        return {col: [t for t in texts if t != b'STARE MIASTO'] for col, texts in got.items()}
+
+    def test_a_town_is_named_before_the_museum_of_the_parcel_redrawn_first(self):
+        # the museum's text runs over the parcel line onto the town's
+        items = [('p_museum', self.at(4, 1990, 400), 'Muzeum Miasta'), ('town', self.at(5, 60, 400), 'Akureyri', {})]
+        self.assertEqual(self.added(items), {4: [], 5: [b'AKUREYRI']})
+        self.assertEqual(self.added(items[:1]), {4: [b'MUZEUM MIASTA'], 5: []})
+
+    def test_the_place_with_more_people_is_named(self):
+        small = ('town', self.at(5, 1000, 1500), 'Abakow', dict(population=500))
+        big = ('town', self.at(5, 1050, 1520), 'Zabrze', dict(population=40000))
+        self.assertEqual(self.added([small, big]), {4: [], 5: [b'ZABRZE']})
+        # a capital before any size, and a town before the village beside it whatever their sizes
+        capital = ('town', self.at(5, 1000, 1500), 'Abakow', dict(population=500, capital=True))
+        self.assertEqual(self.added([capital, big]), {4: [], 5: [b'ABAKOW']})
+        village = ('village', self.at(5, 1050, 1520), 'Zabrze', dict(population=40000))
+        self.assertEqual(self.added([small, village]), {4: [], 5: [b'ABAKOW']})
+
+    def test_a_place_gives_way_to_no_lower_kind_and_not_to_the_sea(self):
+        # the cards step's sea name, and a lake name the record kept
+        d = tile({(3, 5): record({}, [(0xc189, 0x2800, 1000, 1000, b'BALTYK'), (0xc188, 0x2800, 1000, 500, b'WIELKIE')], col=5)})
+        towns = [('town', self.at(5, 1000, 1000), 'Hel', {}), ('village', self.at(5, 1000, 500), 'Lipa', {})]
+        self.assertEqual(self.added(towns, d)[5], [b'BALTYK', b'WIELKIE', b'HEL', b'LIPA'])
+        # a museum gives way to the lake's name, and to the sea's it does not
+        museums = [('p_museum', self.at(5, 1000, 1000), 'Muzeum Morza'), ('p_museum', self.at(5, 1000, 500), 'Muzeum Wsi')]
+        self.assertEqual(self.added(museums, d)[5], [b'BALTYK', b'WIELKIE', b'MUZEUM MORZA'])
+
+    def test_a_place_of_another_file_counts(self):
+        # only parcel (3, 4) is in the file; the town across the line is planned all the same
+        d = tile({(3, 4): record({})})
+        near = ('town', self.at(4, 1990, 400), 'Mala', dict(population=100))
+        across = ('town', self.at(5, 60, 400), 'Wielka', dict(population=50000))
+        self.assertEqual(self.added([near, across], d), {4: []})
+        self.assertEqual(self.added([near, ('town', across[1], 'Wielka', dict(population=50))], d), {4: [b'MALA']})
+
+    def test_level_5_parcels_side_by_side_have_their_own_key(self):
+        # 8 degrees wide from 20 W and from 12 W: round(lon / 8) gave both -2
+        west, east = bg_osm.parcel_key(5, -20.0, 64.0), bg_osm.parcel_key(5, -12.0, 64.0)
+        self.assertEqual((east[1] - west[1], east[2] - west[2]), (1, 0))
+        self.assertEqual(bg_osm.parcel_key(5, -12.5, 66.0), west)
+
+    def test_a_utf8_label_is_as_wide_as_its_letters(self):
+        text = 'HAFNARFJÖRÐUR'.encode()
+        box8 = bg_osm.label_box(1000, 1000, text, None, True)
+        self.assertEqual(box8[2] - box8[0], 13 * bg_osm.CHAR_W)
+        self.assertEqual(bg_osm.label_box(1000, 1000, 'HAFNARFJÖRÐUR'.encode('latin-1')), box8)
+
+
 class TestBoundary(unittest.TestCase):
     @unittest.skipUnless(HAVE, 'needs shapely')
     def test_every_relation_asked_for_must_assemble(self):
