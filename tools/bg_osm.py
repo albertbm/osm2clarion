@@ -152,10 +152,15 @@ FORMAT_NO_KIND = {'x08-03': {'built': FORMAT_NO_BUILT['x08-03'], 'airport': (4,)
 # Smallest patch in square parcel units. The US park (0x1d) 5th percentile is 435 on level 1 (Orlando,
 # 254 parks; Providence 950, Quebec 1,160) and 81 on level 2 (Orlando; Providence 58, Quebec 83).
 FORMAT_MIN_AREA = {'x08-03': {1: 450, 2: 70}}
-# The largest level-1 and level-2 background record on the US tiles, in bytes plain: 81,888 (Providence)
-# and 169,624 (Providence; Orlando 62,268, Quebec 88,172; EU Koeln 147,840). A record too large is thinned
-# smallest patches first, and a site kind (mall, school, hospital, sports, cemetery, airport) is not thinned.
-FORMAT_MAX_PLAIN = {'x08-03': {1: 82000, 2: 170000}}
+# The largest background record a level may have, in bytes plain, where the stock cards show more or
+# less room than MAX_PLAIN. QY8 levels 1 and 2: the US tiles' largest, 81,888 (Providence) and 169,624
+# (Providence; Orlando 62,268, Quebec 88,172; EU Koeln 147,840). The coarse levels: the largest record
+# of the 2017 European QY8 file (level 3: 249,272, 4: 317,860, 5: 181,200, 6: 43,380) and of the 2014
+# European QY7 file (3: 216,520, 4: 256,380, 5: 178,560). Level 4 on QY8 stays under 262,140, the
+# furthest a 16-bit offset in 4-byte units reaches. A record too large is thinned smallest patches
+# first, and a site kind (mall, school, hospital, sports, cemetery, airport) is not thinned.
+FORMAT_MAX_PLAIN = {'x08-03': {1: 82000, 2: 170000, 3: 249000, 4: 262000, 5: 181000, 6: 43000},
+                    'x08-02': {3: 216000, 4: 256000, 5: 178000}}
 FORMAT_SITES_STAY = ('x08-03',)
 
 
@@ -193,7 +198,10 @@ CLOSE_DEG = {'built': 1.2e-4}
 MIN_LINE = 12                          # shortest line piece drawn, in parcel units
 SIMPLIFY = 1.5e-5                      # extract: about one level-1 parcel unit
 NLAYERS = 26                           # the layer table of every shipped record that has one
-MAX_PLAIN = 150000                     # a record larger than this is thinned out
+MAX_PLAIN = 150000                     # a record larger than this is thinned out (FORMAT_MAX_PLAIN: per format and level)
+# What goes first from a record that is too large: wood, then lakes and rivers, then built-up
+# land, and only then the rest. The names stay through all of it.
+THIN_ORDER = ('green', 'water', 'built', 'rail', 'sites', 'borders')
 BG_W2 = (0x19, 0xfa)
 
 # Names (theme 'names'): (OSM kinds, label code, type bits, flags, levels, smallest size in
@@ -214,8 +222,7 @@ LABELS = [
     (('canal',), 0x85, 0x100, 0x2800, (1, 2), 900, None, None),
     (('natpark',), 0x8d, 0x100, 0x2800, (1, 2), None, None, None),
     (('park',), 0xce, 0, 0x4800, (1, 2), 5000, 0x76, 0x0c00),
-    (('city', 'town'), 0x68, 0, 0x4800, (1, 2, 3), None, 0x0c, 0x0c00),
-    (('city',), 0x68, 0, 0x4800, (4, 5), None, 0x0c, 0x0c00),
+    (('city', 'town'), 0x68, 0, 0x4800, (1, 2, 3, 4, 5), None, 0x0c, 0x0c00),    # on levels 4 and 5 those owed() names
     (('village',), 0x68, 0, 0x4800, (1, 2), None, 0x0c, 0x0c00),
     (('hamlet',), 0x68, 0, 0x4800, (1,), None, 0x0c, 0x0c00),
     (('suburb',), 0x69, 0x100, 0x4800, (1,), None, None, 0x2c00),
@@ -257,12 +264,14 @@ def code_rank(code):
 
 PLACE_LABEL = 0x68
 # The smallest town a coarse level names. Stock QY8 (2017 European card) against the OSM places
-# of Finland, Norway and Denmark: level 4 has 45 of 52 cities, 17 of 73 towns of 20,000 or more
-# (the others lie beside a bigger place) and 4 of 99 of 10,000 to 20,000; level 5 has 9 of 12
-# places of 200,000 or more and 2 of 7 of 100,000 to 200,000. A national capital is on both
-# whatever its size (VADUZ, ANDORRA LA VELLA, SAN MARINO, MONACO). Levels 1 to 3 name every
-# city and town: 406 of 477 on level 1, 422 on level 2, 52 of 52 cities and 65 of 77 towns of
-# 20,000 on level 3.
+# of Finland, Norway and Denmark. Level 4 has 45 of the 52 cities and, of the towns, 17 of the
+# 77 of 20,000 people or more and 6 of the 645 below. Stock is choosier than a floor (it leaves
+# Porvoo, 51,885, and Moss, 50,647, unnamed) and what it goes by is not in OSM; 20,000 is the
+# size below which it names next to none. Level 5 has 9 of the 12 places of 200,000 or more,
+# 2 of the 7 of 100,000 to 200,000 and none smaller. A national capital is on both whatever its
+# size (VADUZ, ANDORRA LA VELLA, SAN MARINO, MONACO). Levels 1 to 3 name every city and town:
+# stock has 406 of 477 on level 1, 422 on level 2, 52 of 52 cities and 65 of 77 towns of 20,000
+# on level 3.
 PLACE_FLOOR = {4: 20000, 5: 200000}
 PLACE_KINDS = ('city', 'town', 'village', 'hamlet')
 
@@ -1008,8 +1017,9 @@ def parcel_candidates(areas, level, rect, land, lon0, lat0, w, h, places=True):
         for kind in kinds:
             for g, name, km in areas.named_near(kind, rect):
                 if kind in PLACE_KINDS:
-                    if places:
-                        add(row, place_order(kind, name, areas.sizes.get(id(g), {})), g, name)
+                    size = areas.sizes.get(id(g), {})
+                    if places and owed(level, kind, size):
+                        add(row, place_order(kind, name, size), g, name)
                 elif km is None or km >= WATER_KM[level]:
                     by_name.setdefault(name, []).append((g, km))
         for name, found in by_name.items():
@@ -1073,10 +1083,10 @@ def plan_labels(areas):
         for kind in PLACE_KINDS:
             row = label_row(kind, level)
             for pt, name, _km in areas.named.get(kind, ((), None))[0] if row else ():
-                if areas.inside.contains(pt):
+                size = areas.sizes.get(id(pt), {})
+                if owed(level, kind, size) and areas.inside.contains(pt):
                     key = parcel_key(level, pt.x, pt.y)
-                    order = place_order(kind, name, areas.sizes.get(id(pt), {}))
-                    cands.append(candidate(row, order, key, key[1] * w - 924, key[2] * h, pt, name))
+                    cands.append(candidate(row, place_order(kind, name, size), key, key[1] * w - 924, key[2] * h, pt, name))
         areas.plan.update(place_labels(areas, level, cands))
 
 
@@ -1312,9 +1322,11 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
     if any('raw' in rec['layers'][li] for li in by_layer if li in rec['layers']):
         st['kept_odd'] += 1
         return None
-    def draw(scale):
+    def draw(scales):
+        """The layers with each theme's smallest shapes left out by its factor in scales."""
         layers = dict(rec['layers'])
         nin = nout = 0
+        by_theme = {}
         for li, lspecs in by_layer.items():
             old = rec['layers'].get(li)
             groups = {POLY: [], LINE: []}
@@ -1348,6 +1360,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
             taken = None
             for theme, _, kind, cls, kinds, _ in lspecs:
                 typ = areas.prefix[level] | cls
+                scale = 1.0 if theme == 'sites' and areas.sites_stay else scales.get(theme, 1.0)
                 if kind == POLY:
                     near = [valid(p) for k in kinds for p in areas.near(k, level, rect)]
                     if not near:
@@ -1360,7 +1373,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                     if taken is not None:
                         g = only_polygons(overlay('difference', g, taken))   # an overlap is drawn once, as the first class
                     taken = g if taken is None else unary_union([taken, g])
-                    floor = areas.min_area[level] * AREA_FACTOR.get(kinds[0], 1) * (1.0 if theme == 'sites' and areas.sites_stay else scale)
+                    floor = areas.min_area[level] * AREA_FACTOR.get(kinds[0], 1) * scale
                     new = poly_shapes(g, typ, lon0, lat0, w, h, floor, 2 * floor)
                 else:
                     near = [p for k in kinds if level in LINE_LEVELS.get(k, (1, 2, 3, 4, 5, 6))
@@ -1383,6 +1396,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                 new.sort(key=lambda s: s['pts'])
                 groups[kind] += new
                 nout += len(new)
+                by_theme[theme] = by_theme.get(theme, 0) + len(new)
             subs = [Sub(kind=k, shapes=groups[k]) for k in sorted(groups) if groups[k]]   # lines, then polygons
             if not subs:
                 layers.pop(li, None)
@@ -1390,7 +1404,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                 if len(subs) > 1:
                     subs[0]['more'] = subs[1:]
                 layers[li] = subs[0]
-        return layers, nin, nout
+        return layers, nin, nout, by_theme
 
     def border_of(layers):
         if areas.border and 'borders' in areas.themes and 11 in layers:
@@ -1399,9 +1413,9 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
 
     if draw_only:
         before = Failures.count
-        layers, nin, nout = draw(1.0)
+        layers, nin, nout, by_theme = draw({})
         got11 = border_of(layers)       # no label placed before changes it
-        return layers, nin, nout, Failures.count - before, got11
+        return layers, nin, nout, Failures.count - before, got11, by_theme
     stoned = 0
     if 'names' in areas.themes and fix is None and level >= 3 and rec['sections'].get('names'):
         # the card's own names on the coarse levels go inside the boundary; OSM's take their place.
@@ -1414,43 +1428,45 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
         if stoned and sec2 is not None:
             rec = rec.copy()
             rec['sections'] = {**rec['sections'], 'names': sec2}
-    scale = 1.0
+    scales, names = {}, None
+    placed, nplaced = None, 0
     while True:
         names_added = icons_added = 0
-        placed, nplaced = None, 0
-        if drawn is not None and scale == 1.0:
-            layers, nin, nout, failed, got11 = drawn
+        if drawn is not None and not scales:
+            layers, nin, nout, failed, got11, by_theme = drawn
             Failures.count += failed
         else:
-            layers, nin, nout = draw(scale)
+            layers, nin, nout, by_theme = draw(scales)
             got11 = border_of(layers)
         new_rec = rec.copy()
         new_rec['layers'] = layers
-        thin = nout                          # what a larger scale can thin: not the country border
         bordered = False
         if got11 is not None:
             layers = dict(layers)
             layers[11] = got11[0]
             new_rec['layers'] = layers
             nin += got11[1]; nout += got11[2]; bordered = True
-        if 'names' in areas.themes and fix is None and scale == 1.0:
+        if 'names' in areas.themes and fix is None:
             sec = rec['sections'].get('names')
             got = read_names(sec) if sec is not None else ([], 0, None)
             if got is None:
-                st['names_odd'] += 1
+                st['names_odd'] += not scales
             else:
-                key = parcel_key(level, lon0, lat0)
-                if areas.plan is not None:
-                    planned = areas.plan.get(key, ())
-                    labels, icons = [l for l, _ in planned], [i for _, i in planned if i is not None]
-                else:
-                    have = {e[5].rstrip(b'\0') for e in got[0] if e[0] != ROAD_LABEL}
-                    lakes = {lake_key(e[5].rstrip(b'\0')) for e in got[0] if e[0] != ROAD_LABEL and e[0] & 0xff == LAKE_LABEL}
-                    taken = [(*label_box(e[2], e[3], e[5].rstrip(b'\0'), e[4], areas.unicode), code_rank(e[0] & 0xff))
-                             for e in got[0] if e[0] != ROAD_LABEL]
-                    placed = areas.placed.setdefault(key, [])
-                    nplaced = len(placed)
-                    labels, icons = new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes, taken)
+                if names is None:
+                    # decided once: a thinning retry redraws the shapes and keeps the names
+                    key = parcel_key(level, lon0, lat0)
+                    if areas.plan is not None:
+                        planned = areas.plan.get(key, ())
+                        names = [l for l, _ in planned], [i for _, i in planned if i is not None]
+                    else:
+                        have = {e[5].rstrip(b'\0') for e in got[0] if e[0] != ROAD_LABEL}
+                        lakes = {lake_key(e[5].rstrip(b'\0')) for e in got[0] if e[0] != ROAD_LABEL and e[0] & 0xff == LAKE_LABEL}
+                        taken = [(*label_box(e[2], e[3], e[5].rstrip(b'\0'), e[4], areas.unicode), code_rank(e[0] & 0xff))
+                                 for e in got[0] if e[0] != ROAD_LABEL]
+                        placed = areas.placed.setdefault(key, [])
+                        nplaced = len(placed)
+                        names = new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes, taken)
+                labels, icons = names
                 added = add_names(sec, labels) if labels else None
                 if added is not None:
                     new_rec['sections'] = {**rec['sections'], 'names': added}
@@ -1467,7 +1483,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                     got25 = with_icons(layers.get(ICON_LAYER), icons, level, drop, lambda x, y: (x, y) not in named and (
                         whole or land.contains(Point(lon0 + x / UNITS * w, lat0 + y / UNITS * h))))
                     if got25 is None or 0 < rec['nlayers'] <= ICON_LAYER:
-                        st['icons_odd'] += 1
+                        st['icons_odd'] += not scales
                     else:
                         layers = dict(layers)
                         if got25['shapes']:
@@ -1482,15 +1498,17 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
         # a record the card already has above the limit may stay as large as it was
         if len(new) <= max(areas.max_plain.get(level, MAX_PLAIN), len(plain)):
             break
-        # A retry starts from the original record, without these names or icons.
-        if placed is not None:
-            del placed[nplaced:]
-        if thin == 0 or scale > 1e6:
-            # nothing of ours is left to thin and what must stay is still too much (the
-            # card's record stays, its country border included)
+        # the country border is not thinned, nor a site kind where the format keeps them
+        theme = next((t for t in THIN_ORDER if by_theme.get(t) and scales.get(t, 1.0) <= 1e6
+                      and not (t == 'sites' and areas.sites_stay)), None)
+        if theme is None:
+            # nothing of ours is left to thin and what must stay is still too much: the card's
+            # record stays, its country border included, and the names meant for it are free again
+            if placed is not None:
+                del placed[nplaced:]
             st['kept_big'] += 1
             return None
-        scale *= 2; st['thinned'] += 1
+        scales[theme] = scales.get(theme, 1.0) * 2; st['thinned'] += 1
     st['border'] += bordered               # once a record, not once a thinning retry
     st['names_added'] += names_added
     st['names_dropped'] += stoned
