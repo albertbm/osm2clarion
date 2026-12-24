@@ -161,6 +161,28 @@ class Chain(unittest.TestCase):
                                '--lev', at('check', 'LEV3456R.DAT'), '--before-tiles', at('bg', 'in', 'B58R080R.DAT'),
                                at('bg', 'in', 'B60R080R.DAT'), '--before-lev', at('bg', 'in', 'LEV3456R.DAT')])
 
+    def test_a_name_that_gives_no_label_stops_the_build_at_the_start(self):
+        P = clarion_profile.load('iceland')
+        out = self.out.replace('IS-150', 'ISL-150')
+        naming = dict(P.raw['card_naming'], prefix='ISL')
+        for label, stops in ((True, True), (False, False)):
+            local = dict(LOCAL, card_naming=naming, build={'version_label': label})
+            if stops:
+                with self.assertRaises(SystemExit) as e:
+                    build.generate_steps(P, P.path, '/b.img', out, self.work, None, self.osm, local, {})
+                self.assertIn('no label to derive', str(e.exception))
+            else:
+                build.generate_steps(P, P.path, '/b.img', out, self.work, None, self.osm, local, {})
+
+    def test_an_area_card_with_a_label_needs_a_name_for_it(self):
+        P = clarion_profile.load('finland')
+        with self.assertRaises(SystemExit) as e:
+            build.area_steps(P, P.path, '/b.img', str(self.d / 'finland.img'), self.work, 'finland', None,
+                             local={'build': {'version_label': True}})
+        self.assertIn('no label to derive', str(e.exception))
+        build.area_steps(P, P.path, '/b.img', str(self.d / 'FI-031-x.img'), self.work, 'finland', None,
+                         local={'build': {'version_label': True}})
+
     def test_label_off_writes_nothing(self):
         with mock.patch.object(build, 'label_card') as lab:
             self.steps({'version_label': False})['label']()
