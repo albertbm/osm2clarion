@@ -916,3 +916,32 @@ def bg_encode_line(typ, pts):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestPlaceSize(unittest.TestCase):
+    def test_population_as_osm_writes_it(self):
+        self.assertEqual(bg_osm.place_size({'population': '139 875'}), {'population': 139875})
+        self.assertEqual(bg_osm.place_size({'population': '12,000', 'capital': 'yes'}), {'population': 12000, 'capital': True})
+        self.assertEqual(bg_osm.place_size({'population': 'about 500', 'capital': '4'}), {})
+
+    def test_extract_keeps_the_size_of_a_place(self):
+        try:
+            import osmium
+        except ImportError:
+            self.skipTest('needs pyosmium')
+        node, way, rel = osmium.osm.mutable.Node, osmium.osm.mutable.Way, osmium.osm.mutable.Relation
+        with tempfile.TemporaryDirectory() as d:
+            src, dest = os.path.join(d, 'a.osm.pbf'), os.path.join(d, 'a.pickle')
+            with osmium.SimpleWriter(src) as w:
+                for i, (x, y) in enumerate(((16, 50), (16, 52), (18, 52), (18, 50)), 1):
+                    w.add_node(node(id=i, location=(x, y)))
+                w.add_node(node(id=5, location=(17.0, 51.0), tags={'place': 'city', 'name': 'Wrocław', 'population': '672 929'}))
+                w.add_node(node(id=6, location=(17.2, 51.2), tags={'place': 'town', 'name': 'Oleśnica'}))
+                w.add_way(way(id=1, nodes=[1, 2, 3, 4, 1]))
+                w.add_relation(rel(id=1, members=[('w', 1, 'outer')], tags={'type': 'boundary', 'boundary': 'administrative'}))
+            with mock.patch('builtins.print'):
+                bg_osm.extract([src, dest, '--relation', '1'])
+            with open(dest, 'rb') as f:
+                items = pickle.load(f)['items']
+            places = {it[2]: it[3:] for it in items if it[0] in ('city', 'town')}
+            self.assertEqual(places, {'Wrocław': ({'population': 672929},), 'Oleśnica': ()})

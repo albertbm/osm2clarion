@@ -66,6 +66,7 @@ in farmland they would paint whole parcels green. Needs osmium and shapely.
 """
 import os
 import pickle
+import re
 import struct
 import sys
 from typing import Any, TypedDict, cast
@@ -280,6 +281,17 @@ POI_RULES = [
 ]
 
 
+def place_size(tags):
+    """{'population': n, 'capital': True} of a place's tags, each only when the tag gives it."""
+    out = {}
+    digits = re.sub(r'[\s.,\u00a0]', '', tags.get('population', ''))
+    if digits.isdigit():
+        out['population'] = int(digits)
+    if tags.get('capital') == 'yes':
+        out['capital'] = True
+    return out
+
+
 def poi_kind(tags):
     """The kind of a named OSM object that gets a label of its own (and most an icon), or None."""
     if not tags.get('name'):
@@ -414,16 +426,18 @@ def extract(argv):
 
     def keep(kind, g, tags=None):
         name = (tags or {}).get('name')
-        items.append((kind, g.wkb, name) if name else (kind, g.wkb))
+        size = place_size(tags) if kind in PLACES.values() and tags else {}
+        items.append((kind, g.wkb, name, size) if size else (kind, g.wkb, name) if name else (kind, g.wkb))
         count[kind] = count.get(kind, 0) + 1
 
     class H(osmium.SimpleHandler):
         def node(self, n):
             if not n.tags.get('name'):
                 return
-            kind = PLACES.get(n.tags.get('place')) or poi_kind({t.k: t.v for t in n.tags})
+            tags = {t.k: t.v for t in n.tags}
+            kind = PLACES.get(tags.get('place', '')) or poi_kind(tags)
             if kind:
-                keep(kind, Point(n.location.lon, n.location.lat), {'name': n.tags['name']})
+                keep(kind, Point(n.location.lon, n.location.lat), tags)
 
         def way(self, w):
             tags = {t.k: t.v for t in w.tags}
