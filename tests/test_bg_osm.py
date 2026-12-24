@@ -264,6 +264,11 @@ class TestBoundary(unittest.TestCase):
 
 
 class TestClassify(unittest.TestCase):
+    def test_a_glacier_is_not_drawn(self):
+        # stock draws no shape and no name on the ice of Norway or the Alps
+        tags = {'natural': 'glacier', 'name': 'Vatnajökull'}
+        self.assertEqual((bg_osm.classify(tags), bg_osm.poi_kind(tags), bg_osm.classify_way(tags)), ((), None, None))
+
     def test_areas(self):
         c = bg_osm.classify
         self.assertEqual(c({'landuse': 'forest'}), ('forest',))
