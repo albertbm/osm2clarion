@@ -157,6 +157,12 @@ class TestModeFlags(unittest.TestCase):
                 self.run_main('--profile', 'iceland', '--base', 'b.img', '--out', 'o.img', flag, 'x')
             self.assertIn(flag, str(e.exception))
 
+    def test_replace_is_for_area_mode(self):
+        for extra in ((), ('--units', 'ZE1')):
+            with self.assertRaises(SystemExit) as e:
+                self.run_main('--profile', 'iceland', '--base', 'b.img', '--out', 'o.img', '--replace', *extra)
+            self.assertIn('--replace', str(e.exception))
+
     def test_flags_both_modes_read_pass(self):
         build.check_flags('area', {'base': 'b', 'out': 'o', 'work': 'w', 'osm': 'x', 'area': 'a', 'local': 'l',
                                    'addresses': 'c', 'addr-area': 't', 'from': 's', 'only': 's'})

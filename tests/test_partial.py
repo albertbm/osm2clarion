@@ -198,6 +198,36 @@ class TestPointSkip(unittest.TestCase):
             self.assertIn('keeps the card', buf.getvalue())
 
 
+class TestAreaFinished(unittest.TestCase):
+    def steps(self, d, **kw):
+        P = clarion_profile.load('finland')
+        out = os.path.join(d, 'o.img')
+        Path(out).write_bytes(b'done')
+        Path(out + '.partial').write_bytes(b'new')
+        return dict(build.area_steps(P, P.path, os.path.join(d, 'b.img'), out, d, 'finland', None, **kw)), out
+
+    def test_the_check_does_not_write_over_a_finished_card(self):
+        with tempfile.TemporaryDirectory() as d:
+            plan, out = self.steps(d)
+            for step in ('card', 'check'):
+                Path(d, 'b.img').write_bytes(b'x')
+                with self.assertRaises(SystemExit) as e:
+                    plan[step]()
+                self.assertIn('already exists; pass --replace', str(e.exception))
+            self.assertEqual(Path(out).read_bytes(), b'done')
+
+    def test_replace_lets_the_steps_go_on(self):
+        with tempfile.TemporaryDirectory() as d:
+            plan, out = self.steps(d, replace=True)
+            for step in ('card', 'check'):
+                Path(d, 'b.img').write_bytes(b'x')
+                Path(out + '.partial').write_bytes(b'new')
+                # stopped further on, by the files no step of this test made
+                with self.assertRaises((SystemExit, OSError)) as e:
+                    plan[step]()
+                self.assertNotIn('already exists', str(e.exception))
+
+
 class TestAreaStripScope(unittest.TestCase):
     def test_tiles_outside_the_cells_are_copied_untouched(self):
         with tempfile.TemporaryDirectory() as d:
