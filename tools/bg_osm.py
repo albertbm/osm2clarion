@@ -76,6 +76,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 POLY, LINE = 0x80, 0x40
 
 
+import clarion_bg  # noqa: E402
 import clarion_format  # noqa: E402
 from clarion_bg import Group, Record, Shape, Sub  # noqa: E402
 
@@ -253,8 +254,8 @@ ICON_LAYER = 25
 # (stock's labels start to meet at the same letter width on both bands once the near band's
 # is halved), and tries under and over the icon before it gives a name up. A letter is as wide
 # on the screen at every latitude, so it takes more parcel units in the north (stretch).
-CHAR_W, CHAR_H = 80, 130
-CHAR_LAT = 52               # where CHAR_W was measured: a parcel unit is narrower on the ground further north
+CHAR_W, CHAR_H = clarion_bg.LETTER
+CHAR_LAT = clarion_bg.LETTER_LAT    # where CHAR_W was measured: a parcel unit is narrower on the ground further north
 MAX_LETTERS = 36            # the longest name on the stock QY8 tiles; a longer one is left out there
 BESIDE = 0x2c00             # QY7, this offset word: the text starts beside its icon; others are centred on the point
 # How a format writes a label (label_entries). The 2011 QY7 card gave LABELS its type bits and
@@ -1279,6 +1280,18 @@ def record_icons(plain):
     except AssertionError:
         return []
     return [(sh['type'], *sh['pts'][0]) for g in subs_of(rec['layers'].get(ICON_LAYER)) if 'raw' not in g for sh in g['shapes']]
+
+
+def record_sea(plain):
+    """The sea polygons of a background record as lists of points, None where it has none, [] where it is not in a form this reads."""
+    try:
+        rec, _fix = parse_whole(split_extra(plain)[0])
+    except AssertionError:
+        return []
+    g = rec['layers'].get(1)
+    if g is None:
+        return None
+    return [sh['pts'] for sub in subs_of(g) if 'raw' not in sub for sh in sub['shapes']]
 
 
 def note_labels(areas, plain, level, lon0, lat0, w, h, gone=None):

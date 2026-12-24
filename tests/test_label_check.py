@@ -164,6 +164,42 @@ class TestAirports(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE, 'needs shapely')
+class TestSea(unittest.TestCase):
+    SQUARE = [(0, 0), (0, 2047), (2047, 2047), (2047, 0), (0, 0)]
+    EAST = [(1024, 0), (1024, 2047), (2047, 2047), (2047, 0), (1024, 0)]        # the west half is land
+
+    def name(self, x, y, typ=0x8089):
+        return (x, y, typ, 0.0, 0.0, b'HAF')
+
+    def test_names_clear_of_land_and_no_more_than_stock_pass(self):
+        seas = {(4, 0, 0): ([self.EAST], [self.name(1024 + 115, 1000)]), (4, 1, 0): ([self.SQUARE], []),
+                (4, 2, 0): ([self.SQUARE], []), (4, 3, 0): ([self.SQUARE], [])}
+        st, bad = label_check.check_sea(seas)
+        self.assertEqual((bad, st['level 4 names'], st['level 4 parcels with water']), ([], 1, 4))
+
+    def test_a_name_at_the_coast_fails(self):
+        seas = {(4, 0, 0): ([self.EAST], [self.name(1024 + 100, 1000)]), (4, 1, 0): ([self.SQUARE], [])}
+        st, bad = label_check.check_sea(seas)
+        self.assertEqual(len(bad), 1)
+        self.assertIn('under 115 units from land', bad[0])
+        # land in the parcel beside it counts too, and a parcel with no sea polygon is all land
+        seas = {(3, 0, 0): ([self.SQUARE], [self.name(30, 1000)]), (3, -1, 0): (None, [])}
+        self.assertIn('under 40 units', label_check.check_sea(seas)[1][0])
+        # the wider band keeps twice as far off
+        seas = {(3, 0, 0): ([self.EAST], [self.name(1024 + 60, 1000), self.name(1024 + 60, 1000, 0x2089)])}
+        self.assertEqual(['2089' in b for b in label_check.check_sea(seas)[1]], [True])
+
+    def test_a_name_in_every_parcel_fails(self):
+        seas = {(4, col, 0): ([self.SQUARE], [self.name(1000, 1000)]) for col in range(8)}
+        st, bad = label_check.check_sea(seas)
+        self.assertEqual(bad, ['level 4: 8 names on band 8000 in 8 parcels with water, stock has 3 at the most'])
+
+    def test_the_base_cards_own_names_are_left_out(self):
+        seas = {(4, 0, 0): ([self.EAST], [self.name(1024 + 10, 1000)])}
+        self.assertEqual(label_check.check_sea(seas, [(4, 0.0, 0.0, b'HAF')])[1], [])
+
+
+@unittest.skipUnless(HAVE, 'needs shapely')
 class TestForms(unittest.TestCase):
     STOCK = {1: ({(0x8068, 0x4800), (0x4068, 0x4800), (0x8088, 0x2800)}, {0x34d9}), 3: ({(0x8083, 0x2800)}, set())}
 

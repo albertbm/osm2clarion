@@ -101,7 +101,9 @@ def main():
         cell = box(bg_encode.mesh_to_lon(xb), bg_encode.mesh_to_lat(yb),
                    bg_encode.mesh_to_lon(xb + 8), bg_encode.mesh_to_lat(yb + 8))
         land_local = land.intersection(cell) if land.intersects(cell) else box(0, 0, 0, 0).buffer(0)
-        recs = bg_tiles.encode_level_fast(3, yb, xb, land_local, coast, tree, cell)
+        edge = cell.buffer(bg_tiles.EDGE * (cell.bounds[2] - cell.bounds[0]))
+        recs = bg_tiles.encode_level_fast(3, yb, xb, land_local, coast, tree, cell,
+                                          around=land.intersection(edge) if land.intersects(edge) else land_local)
         D = bg_encode.make_dir(3, yb, xb, recs)
         print(name, 'level 3 parcels', sum(len(c) for c in recs.values()))
         dirs.append(D)

@@ -670,23 +670,41 @@ class TestLabelBands(unittest.TestCase):
             self.assertTrue(all((x, y) in spots for t, _, x, y, *_ in ents if t == 0x1089),
                             'the wider band takes every other point of the closer one')
             close += types.count(0x4089); wide += types.count(0x1089)
-        self.assertAlmostEqual(close / len(records), 1 / (0.8 * 0.64), delta=0.3)
-        self.assertAlmostEqual(wide / len(records), 1 / (1.6 * 1.28), delta=0.2)
+        self.assertAlmostEqual(close / len(records), 1 / (0.74 * 0.64), delta=0.3)
+        self.assertAlmostEqual(wide / len(records), 1 / (1.48 * 1.28), delta=0.2)
 
-    def test_coarse_levels_keep_one_sea_entry(self):
-        from shapely.geometry import box
+    def test_coarse_levels_name_the_sea_off_a_coast_and_far_apart(self):
+        import math
+
+        from shapely.geometry import LineString, box
         from shapely.strtree import STRtree
 
         import bg_tiles
-        import lev_build
         for level in (5, 4):
-            lon0, lat0, w, h = clarion_bg.parcel_geo(level, 32, 904, 3, 2)
-            recs = bg_tiles.encode_level_fast(level, 32, 904, box(0, 0, 0, 0), [], STRtree([]),
-                                              box(lon0, lat0, lon0 + w, lat0 + h).buffer(-w / 10), sea='HAF')
-            D = lev_build.directory(level, 32, 904, recs)
-            kept = [r for row in D['rows'] if row for r in row if r]
-            self.assertEqual(len(kept), 1)
-            self.assertEqual([(t, f) for t, f, *_ in self.entries(kept[0]['plain'])], [(0x8089, 0x2800)])
+            w, h = bg_encode.COARSE_PARCEL[level]
+            c = bg_encode.SEA_COARSE[level]
+            land = box(-20, 64, -20 + 3 * w, 64 + h)                 # an island three parcels long
+            cover = box(-20 - 4 * w, 64 - 4 * h, -20 + 7 * w, 64 + 5 * h)
+            pts = bg_encode.coarse_sea_points(level, land, cover, 'ATLANTSHAF')
+            self.assertGreater(len(pts), 1)
+            for lon, lat in pts:
+                # in parcel units from the island: no nearer than stock's nearest, no further than its 90th percentile
+                dx = max(-20 - lon, 0, lon - (-20 + 3 * w)) / w * 2048
+                dy = max(64 - lat, 0, lat - (64 + h)) / h * 2048
+                self.assertTrue(c['clear'] <= math.hypot(dx, dy) <= c['reach'], (level, lon, lat))
+            for i, (a, b) in enumerate(pts):
+                for lon, lat in pts[:i]:
+                    self.assertGreaterEqual(math.hypot((a - lon) / w, (b - lat) / h), c['apart'])
+            # far fewer names than parcels with water, and none with no coast near
+            self.assertLess(len(pts), 12)
+            self.assertEqual(bg_encode.coarse_sea_points(level, box(0, 0, 0, 0), cover, 'ATLANTSHAF'), [])
+            # a record carries the names that lie in it, one entry each
+            coast = LineString(list(land.exterior.coords))
+            lon0, lat0, _, _ = clarion_bg.parcel_geo(level, 32, 904, 0, 0)
+            recs = bg_tiles.encode_level_fast(level, 32, 904, land, [coast], STRtree([coast]), cover, sea='ATLANTSHAF')
+            got = [(t, f) for cols in recs.values() for plain, _ in cols.values() for t, f, *_ in self.entries(plain)]
+            self.assertEqual(got, [(0x8089, 0x2800)] * len(got))
+            self.assertTrue(0 < len(got) <= len(pts))
 
     def lake_entries(self, level, lake, y0=96, x0=898):
         import json
@@ -945,8 +963,8 @@ class TestLabelBands(unittest.TestCase):
             self.assertLessEqual(types.count(0x4089), 1)
             self.assertTrue(all(f == 0x2800 and text == 'HAF' for _, f, _, _, _, text in ents))
             close += types.count(0x8089); wide += types.count(0x4089)
-        self.assertAlmostEqual(close / len(records), 1 / (0.8 * 0.64), delta=0.2)
-        self.assertAlmostEqual(wide / len(records), 1 / (1.6 * 1.28), delta=0.1)
+        self.assertAlmostEqual(close / len(records), 1 / (0.74 * 0.64), delta=0.2)
+        self.assertAlmostEqual(wide / len(records), 1 / (1.48 * 1.28), delta=0.1)
 
     def test_grid_keeps_off_the_land(self):
         from shapely.geometry import LineString, box
@@ -959,10 +977,38 @@ class TestLabelBands(unittest.TestCase):
         coast = LineString(list(land.exterior.coords))
         recs = bg_tiles.encode_level_fast(level, y0, x0, land, [coast], STRtree([coast]),
                                           box(lon0, lat0, lon0 + w, lat0 + h), sea='HAF')
-        ents = self.entries(recs[row][col][0])
-        self.assertTrue(any(t == 0x8089 for t, *_ in ents), 'a sea parcel always has the closer band')
-        for _, _, x, _, _, _ in ents:
-            self.assertGreaterEqual(x, bg_encode.quant(lon0 + w * 0.9, lon0, w))
+        shore = bg_encode.quant(lon0 + w * 0.9, lon0, w)
+        for t, _, x, _, _, _ in self.entries(recs[row][col][0]):
+            self.assertGreaterEqual(x, shore + bg_encode.SEA_CLEAR[t == 0x4089])
+
+    def test_grid_keeps_off_land_past_the_directorys_edge(self):
+        from shapely.geometry import box
+        from shapely.strtree import STRtree
+
+        import bg_tiles
+        level, y0, x0, row, col = 1, 96, 898, 7, 9
+        lon0, lat0, w, h = clarion_bg.parcel_geo(level, y0, x0, row, col)
+        rect, none = box(lon0, lat0, lon0 + w, lat0 + h), box(0, 0, 0, 0)
+        # land the directory's own cut of it leaves out
+        beside = box(lon0 + w * 0.85, lat0 - h, lon0 + 2 * w, lat0 + 2 * h)
+        shore = bg_encode.quant(lon0 + w * 0.85, lon0, w)
+        free = bg_tiles.encode_level_fast(level, y0, x0, none, [], STRtree([]), rect, sea='HAF')
+        kept = bg_tiles.encode_level_fast(level, y0, x0, none, [], STRtree([]), rect, sea='HAF', around=beside)
+        xs = [x for t, _, x, _, _, _ in self.entries(kept[row][col][0])]
+        self.assertTrue(xs)
+        self.assertLessEqual(max(xs), shore - bg_encode.SEA_CLEAR[0])
+        self.assertGreater(max(x for t, _, x, _, _, _ in self.entries(free[row][col][0])), shore - bg_encode.SEA_CLEAR[0])
+
+    def test_a_strip_of_water_gets_no_sea_name(self):
+        # stock: 32 of 722 level-1 parcels under a tenth water have one; no name is under 42 units from land
+        from shapely.geometry import box
+        clear = bg_encode.clear_of(box(0, 0, 1, 1))
+        w = h = 0.01
+        self.assertEqual(bg_encode.sea_labels(1, 1.0, 0.5, w, h, 'HAF', lambda *a: False), [])
+        near = bg_encode.sea_labels(1, 1.0, 0.5, w, h, 'HAF', clear)
+        self.assertTrue(near)
+        for t, _, x, _, _ in near:
+            self.assertGreaterEqual(x, bg_encode.SEA_CLEAR[t == 0x4089])
 
 
 class TestRoadGraph(unittest.TestCase):

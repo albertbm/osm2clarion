@@ -171,8 +171,13 @@ Level-1 records with roads carry further sub-blocks here that are not decoded.
 
 The flags' top three bits give the entry's form. 0x2000 is the plain form above, drawn
 centred on x, y. 0x4000 has one more word before the length: two signed bytes, the text's x
-and y offset from the point in parcel units. Place labels (0x68) use it, with about 0x34d9
-on the closer band and 0x69b1 on the wider. 0x6000 has two more words, the second an angle.
+and y offset from the point. Place and landmark labels use it. On the 2017 QY8 card a letter
+is 26.3 of its x units wide and a line 79 of its y units high, and negative y is south. A name
+with an icon has 0x34d9 (the text beside the icon; 0x33da on levels 4 and 5), or 0xe68a (under
+it) or 0xe627 (over it) where beside is taken; the two bands of a level choose apart. A name
+without an icon has its text centred: minus 13.15 a letter and -39. Bits 12 to 14 of the x word
+hold k, and both bytes are the offset divided by k + 1: a centred name of ten letters or more
+does not fit a signed byte otherwise. 0x6000 has two more words, the second an angle.
 `len` is even and counts the padding byte.
 
 The type's low byte is the label code and its high byte a set of band bits. The unit draws
@@ -194,11 +199,14 @@ scales or more, so a name is written once per band:
 Measured on the shipped QY8 tiles: level 1 carries water and place names as 0x80cc and
 0x40cc, level 2 as 0x40cc and 0x10cc, level 3 as 0x80cc and 0x20cc, levels 4 and 5 as
 0x80cc alone. Sea, bay and lake names repeat on a grid inside their own polygon at levels 1
-to 3. The grid step is the same in parcel units at every level: about 0.8 parcel east-west
-and 0.64 north-south on the closer band (one to four entries a parcel), and every other point
-both ways on the wider band (at most one). Water too small to hold a grid point gets one
-entry at a single point of its polygon, the same point at every level and band where it is
-big enough. On the Leeds tile the North Sea has 1,101 level-2 entries on 0x4089 in 524
+to 3. The step in parcel units is 0.74 east-west and 0.64 north-south on the closer band of
+levels 1 and 2, 1.0 and 0.68 on level 3, and every other point both ways on the wider band.
+No sea name is nearer to land than 42 units on the closer band and 88 on the wider, and a
+parcel with a strip of sea has none. Levels 4 and 5 have no grid: level 4 names the sea in 131
+of its 528 parcels with water, 817 units off a coast at the median, the next name of the same
+sea 1.3 to 1.6 parcels away, and open sea far from land is mostly unnamed. A lake or bay too
+small to hold a grid point gets one entry at a single point of its polygon, the same point at
+every level and band where it is big enough. On the Leeds tile the North Sea has 1,101 level-2 entries on 0x4089 in 524
 parcels and 217 on 0x1089, so most level-2 parcels carry no sea name on the 1 km band. Codes
 0x82 to 0x89 (river, canal, island, bay, lake, sea) and 0x68, 0x69, 0xc8 to 0xd2 (places
 and landmarks) draw. Codes 0x8c to 0x95 (forest, park, reserve, golf, airport) are on the

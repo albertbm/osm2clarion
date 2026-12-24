@@ -17,6 +17,8 @@ MAGIC = b'\x00\x01\x00\x03'
 # Mesh coordinates: y = lat * 1.5, x = lon + 924 (a mesh is 1 deg x 40').
 MESH_W, MESH_H = 1.0, 2/3
 UNITS = 2048
+# A letter of a label in parcel units, on the wider scale of a level at LETTER_LAT north.
+LETTER, LETTER_LAT = (80, 130), 52
 LEVELS = {5: dict(cols=11, rows=11, dir_meshes=88, typ=0x90, seatype=0x8012, coasttype=0x8007, areatype=0x802b, w34=(0xffff, 0xffff),
                   kind=0x0200, ab=(0xb, 0xb), body=88, slots=11),
           4: dict(cols=44, rows=44, dir_meshes=88, typ=0x91, seatype=0x8012, coasttype=0x8007, areatype=0x802b, w34=(0xffff, 0xffff),

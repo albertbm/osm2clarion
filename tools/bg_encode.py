@@ -24,8 +24,25 @@ def quant(v, v0, span):
 LABEL_BANDS = {1: (0x8000, 0x4000), 2: (0x4000, 0x1000), 3: (0x8000, 0x2000), 4: (0x8000,), 5: (0x8000,), 6: (0x8000,)}
 POINT_OFFSETS = (0x34d9, 0x69b1)   # text offset of a point label (dx, dy bytes), closer band then wider
 POINT_CODES = {0x68, 0x69} | set(range(0xc8, 0xd3))   # point label codes the unit draws
-SEA_GRID = (0.8, 0.64)             # spacing of repeated sea labels in parcels; the wider band doubles it
-SEA_GRID_LEVELS = (1, 2, 3)        # the coarse levels carry one entry per band
+# The sea's name on the stock QY8 card (2017, coarse file and five tiles). Levels 1 to 3 repeat
+# it on a grid, the wider band at twice the spacing and on the near band's points. The next
+# name east and north, in parcels: 0.74 and 0.64 on levels 1 and 2 (1.48 and 1.28 on the wider
+# band), 1.0 and 0.68 on level 3 (2.0 and 1.36).
+SEA_GRID = {1: (0.74, 0.64), 2: (0.74, 0.64), 3: (1.0, 0.68)}
+SEA_GRID_LEVELS = tuple(SEA_GRID)
+# No stock name stands nearer to land than this, in parcel units: 42 to 44 on the near band of
+# levels 1 to 3 (26,188 names), 88 to 96 on the wider band (6,642). A parcel with a strip of
+# water gets no name: of the level-1 parcels under a tenth water 32 of 722 have one.
+SEA_CLEAR = (45, 90)
+# Levels 4 and 5 have no grid. Level 4 names the sea in 131 of its 528 parcels with water (156
+# names), level 5 in 14 of 112, nearly all along a coast: 48 of the 229 level-4 parcels of open
+# sea have one. A level-4 name is 117 units from land at the least, 817 at the median and 2,318
+# at the 90th percentile, and the next name of the same sea is 1.33 parcels off (10th percentile;
+# median 1.57). Level 5: 300 units at the median, 561 at the 90th percentile, 2.3 parcels apart;
+# its nearest are on land by the record's own coarse outline, so clear is level 4's.
+# clear, aim and reach are units from land, apart is parcels.
+SEA_COARSE = {4: dict(clear=120, aim=820, reach=2300, apart=1.33), 5: dict(clear=120, aim=300, reach=560, apart=2.3)}
+COARSE_PARCEL = {4: (2.0, 4 / 3), 5: (8.0, 16 / 3)}      # degrees
 
 def band_labels(level, code, x, y, text, flags=0x2800, offsets=None):
     """One names entry per scale band of the level: [(type, flags, x, y, text[, offset])]."""
@@ -48,23 +65,58 @@ def grid_points(lon0, lat0, w, h, sx, sy):
     ys = range(math.ceil(lat0 / sy - eps), math.ceil((lat0 + h) / sy - eps))
     return [(i * sx, j * sy) for j in ys for i in xs]
 
-def sea_labels(level, lon0, lat0, w, h, text, at, inside=None):
+def sea_labels(level, lon0, lat0, w, h, text, clear=None, points=()):
     """Sea name entries for a parcel. Levels 1 to 3 repeat the name on a grid, as the shipped
-    tiles do (one to four entries on the closer band, at most one on the wider); `at` (lon, lat)
-    is used where the grid gives none. `inside(lon, lat)` keeps the grid off the land."""
-    if level not in SEA_GRID_LEVELS:
-        return band_labels(level, 0x89, quant(at[0], lon0, w), quant(at[1], lat0, h), text)
+    tiles do; clear(lon, lat, dx, dy) says whether a box that far around a point holds no land.
+    Levels 4 and 5 take the points of coarse_sea_points that lie in the parcel."""
+    if level not in SEA_GRID:
+        return [lab for lon, lat in points if lon0 <= lon < lon0 + w and lat0 <= lat < lat0 + h
+                for lab in band_labels(level, 0x89, quant(lon, lon0, w), quant(lat, lat0, h), text)]
     out = []
+    sx, sy = SEA_GRID[level]
     for i, band in enumerate(LABEL_BANDS[level]):
-        pts = [p for p in grid_points(lon0, lat0, w, h, SEA_GRID[0] * w * 2 ** i, SEA_GRID[1] * h * 2 ** i)
-               if inside is None or inside(*p)]
-        if not pts and i == 0: pts = [at]
+        dx, dy = SEA_CLEAR[i] * w / UNITS, SEA_CLEAR[i] * h / UNITS
+        pts = [p for p in grid_points(lon0, lat0, w, h, sx * w * 2 ** i, sy * h * 2 ** i)
+               if clear is None or clear(*p, dx, dy)]
         out += [(band | 0x89, 0x2800, quant(lon, lon0, w), quant(lat, lat0, h), text) for lon, lat in pts]
     return out
 
-def within(polys):
-    """A point test over a parcel's water polygons, for sea_labels."""
-    return lambda lon, lat: any(p.contains(Point(lon, lat)) for p in polys)
+def clear_of(land):
+    """A test for sea_labels: no land within a box around a point."""
+    from shapely.prepared import prep
+    pl = prep(land)
+    return lambda lon, lat, dx, dy: not pl.intersects(box(lon - dx, lat - dy, lon + dx, lat + dy))
+
+def coarse_sea_points(level, land, cover, text):
+    """[(lon, lat)] where level 4 or 5 names the sea inside cover: off a coast at the distance
+    stock keeps (SEA_COARSE), the names apart as stock's are, and where there is a choice with
+    the whole text over water."""
+    import numpy, shapely
+    c, (w, h) = SEA_COARSE[level], COARSE_PARCEL[level]
+    if not text or land.is_empty:
+        return []
+    x0, y0, x1, y1 = cover.bounds
+    sx, sy = w / 4, h / 6
+    cand = numpy.array([(i * sx, j * sy) for j in range(math.ceil(y0 / sy), math.ceil(y1 / sy))
+                        for i in range(math.ceil(x0 / sx), math.ceil(x1 / sx))])
+    if not len(cand):
+        return []
+    unit = numpy.array([w / UNITS, h / UNITS])
+    land_u = shapely.transform(land, lambda a: a / unit)
+    shapely.prepare(land_u)
+    pts = cand / unit
+    d = shapely.distance(shapely.points(pts), land_u)
+    stretch = math.cos(math.radians(clarion_bg.LETTER_LAT)) / numpy.cos(numpy.radians(numpy.minimum(numpy.abs(cand[:, 1]), 80)))
+    half = len(text) * clarion_bg.LETTER[0] / 2 * stretch
+    high = clarion_bg.LETTER[1] / 2
+    on_land = shapely.intersects(shapely.box(pts[:, 0] - half, pts[:, 1] - high, pts[:, 0] + half, pts[:, 1] + high), land_u)
+    order = sorted((i for i in range(len(cand)) if c['clear'] <= d[i] <= c['reach']),
+                   key=lambda i: (bool(on_land[i]), abs(d[i] - c['aim']), cand[i][1], cand[i][0]))
+    out = []
+    for i in order:
+        if all(math.hypot((cand[i][0] - lon) / w, (cand[i][1] - lat) / h) >= c['apart'] for lon, lat in out):
+            out.append((float(cand[i][0]), float(cand[i][1])))
+    return out
 
 def solid(p):
     """p without the holes clipping noise leaves (1e-29 deg^2 on a 1e-08 polygon): a cut can
@@ -226,6 +278,7 @@ def encode_level(level, y0, x0, land, coast_lines, coverage, sea_name) -> dict[i
     """Records for one directory. Returns {row: {col: (plain, comp)}}."""
     L = LEVELS[level]
     out: dict[int, dict[int, tuple[bytes, bytes]]] = {}
+    clear = clear_of(land)
     for row in range(L['rows']):
         for col in range(L['cols']):
             lon0, lat0, w, h = parcel_geo(level, y0, x0, row, col)
@@ -245,10 +298,7 @@ def encode_level(level, y0, x0, land, coast_lines, coverage, sea_name) -> dict[i
                     coast += line_shapes(way.intersection(rect), lon0, lat0, w, h, L['coasttype'])
             labels = []
             if sea_polys and sea_name:
-                big = max((p for p in polys if isinstance(p, Polygon)), key=lambda p: p.area)
-                rp = big.representative_point()
-                labels = sea_labels(level, lon0, lat0, w, h, sea_name, (rp.x, rp.y),
-                                    within([p for p in polys if isinstance(p, Polygon)]))
+                labels = sea_labels(level, lon0, lat0, w, h, sea_name, clear)
             if not sea_polys and not coast: continue
             out.setdefault(row, {})[col] = build_parcel_record(level, y0, x0, row, col, sea_polys, coast, labels)
     return out

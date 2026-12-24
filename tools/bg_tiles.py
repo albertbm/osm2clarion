@@ -184,9 +184,10 @@ def water_labels(level, rect, lon0, lat0, w, h, sea=None):
             floor = NAME_MIN.get((level, band))
             if floor is None or poly.area < floor * L1_PARCEL:
                 continue
-            step = (bg_encode.SEA_GRID[0] * w * 2 ** k, bg_encode.SEA_GRID[1] * h * 2 ** k)
+            sx, sy = bg_encode.SEA_GRID.get(level, (1.0, 1.0))
+            step = (sx * w * 2 ** k, sy * h * 2 ** k)
             x0, y0, x1, y1 = poly.bounds
-            if level in bg_encode.SEA_GRID_LEVELS and any(
+            if level in bg_encode.SEA_GRID and any(
                     poly.contains(Point(p)) for p in bg_encode.grid_points(x0, y0, x1 - x0, y1 - y0, *step)):
                 pts = [p for p in bg_encode.grid_points(lon0, lat0, w, h, *step) if poly.contains(Point(p))]
             else:
@@ -212,13 +213,18 @@ def clean_land(land, level):
     return land2, coast2, STRtree(coast2)
 
 
-def encode_level_fast(level, y0, x0, land_local, coast, tree, coverage, sea=None):
-    """Background records for every parcel of one directory that the coverage touches."""
+def encode_level_fast(level, y0, x0, land_local, coast, tree, coverage, sea=None, around=None):
+    """Background records for every parcel of one directory that the coverage touches.
+    around: the land with what lies just past the directory's edge, where land_local stops there."""
     if sea is None:
         sea = SEA
     L = LEVELS[level]
     out = {}
     pl = prep(land_local)
+    # a sea name at the directory's edge keeps off the land of the next one too
+    near = land_local if around is None else around
+    clear = bg_encode.clear_of(near)
+    named = bg_encode.coarse_sea_points(level, land_local, coverage, sea) if level in bg_encode.SEA_COARSE else ()
     for row in range(L['rows']):
         for col in range(L['cols']):
             lon0, lat0, w, h = parcel_geo(level, y0, x0, row, col)
@@ -256,10 +262,12 @@ def encode_level_fast(level, y0, x0, land_local, coast, tree, coverage, sea=None
                 extra = landuse_layers(level, rect, lon0, lat0, w, h, land_local.intersection(rect), wet)
             extra_labels += water_labels(level, rect, lon0, lat0, w, h, wet)
             bays = bays_in(rect)
+            # a bay has its own name, so the sea's keeps as clear of it as of land
+            off = clear if bays is None else bg_encode.clear_of(unary_union([near.intersection(rect.buffer(w)), bays]))
             if not pl.intersects(rect) and bays is None:          # open sea
                 sea_polys = [clarion_bg.Shape(type=L['seatype'], ref=0xffff,
                                               pts=bg_encode.densify([(0, 0), (0, 2047), (2047, 2047), (2047, 0), (0, 0)]))]
-                labels = bg_encode.sea_labels(level, lon0, lat0, w, h, sea, (lon0 + w / 2, lat0 + h / 2))
+                labels = bg_encode.sea_labels(level, lon0, lat0, w, h, sea, off, named)
                 if not sea: DROPPED['empty_sea_label'] += 1
             elif pl.contains(rect):
                 # all land: header-only record, so every parcel exists
@@ -294,15 +302,15 @@ def encode_level_fast(level, y0, x0, land_local, coast, tree, coverage, sea=None
                 sea_polys = sorted(sea_polys, key=lambda s: -len(s['pts']))[:255]
                 coastl = sorted(coastl, key=lambda s: -len(s['pts']))[:255]
                 if polys:
-                    big = max(polys, key=lambda p: p.area)
-                    rp = big.representative_point()
-                    labels = bg_encode.sea_labels(level, lon0, lat0, w, h, sea, (rp.x, rp.y),
-                                                  bg_encode.within(polys))
+                    labels = bg_encode.sea_labels(level, lon0, lat0, w, h, sea, off, named)
                     if not sea: DROPPED['empty_sea_label'] += 1
             out.setdefault(row, {})[col] = bg_encode.build_parcel_record(
                 level, y0, x0, row, col, sea_polys, coastl + extra_lines,
                 labels + extra_labels, area_polys=area_polys, extra_layers=extra, icons=icons)
     return out
+
+
+EDGE = 0.1      # of a directory's width: more than a sea name keeps off land
 
 
 def build_cell(name, land, coast, tree, template, bounds=None, data_version=None, road_section=True):
@@ -317,7 +325,9 @@ def build_cell(name, land, coast, tree, template, bounds=None, data_version=None
             for x0 in range(xb, xb + 8, n):
                 area = box(mesh_to_lon(x0), mesh_to_lat(y0), mesh_to_lon(x0 + n), mesh_to_lat(y0 + n))
                 land_local = land.intersection(area) if pland.intersects(area) else box(0, 0, 0, 0).buffer(0)
-                recs = encode_level_fast(level, y0, x0, land_local, coast, tree, cell)
+                edge = area.buffer(EDGE * (area.bounds[2] - area.bounds[0]))
+                around = land.intersection(edge) if pland.intersects(edge) else land_local
+                recs = encode_level_fast(level, y0, x0, land_local, coast, tree, cell, around=around)
                 if not recs:
                     continue
                 D = bg_encode.make_dir(level, y0, x0, recs)

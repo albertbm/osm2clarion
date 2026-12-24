@@ -33,7 +33,12 @@ point, on the near band of each level that names airports (levels 1 to 3 on the 
 One that is not on a level's wide band is counted, and passes: stock has 64% of its level-2
 airport names there.
 
-Exit status: 0 when all four pass, 1 otherwise.
+label_sea: the sea's name as the stock cards have it. No name stands nearer to land than stock's
+nearest (SEA_CLEAR, in parcel units, land being what the record's own sea polygons leave), and a
+level has no more names for each parcel with water than stock (SEA_MOST). The base card's own
+names are left out.
+
+Exit status: 0 when all five pass, 1 otherwise.
 """
 import argparse
 import collections
@@ -52,6 +57,15 @@ from tile_scan import TileScan
 # the level's unit (a level-5 parcel is 8 degrees over 2048 units).
 MARGIN = {1: 0.002, 2: 0.002, 3: 0.003, 4: 0.005, 5: 0.02}
 AIRPORT = 'p_airport'
+# Stock QY8 (2017 European card), sea names (code 0x89). Nearest to land in parcel units: 42 and
+# 44 on the near band of levels 1 to 3, 88 and 96 on the wider band, 117 on level 4; level 5's
+# nearest are on land by its own coarse outline, so it has no limit. Names for each parcel with
+# water: the grid of levels 1 and 2 is 0.70 by 0.64 parcels at its tightest (2.23 a parcel, a
+# quarter on the wider band), level 3's 0.96 by 0.64 (1.63); level 4 has 156 names in 528
+# parcels with water, level 5 has 20 in 112.
+SEA_LABEL = 0x89
+SEA_CLEAR = {1: (40, 85), 2: (40, 85), 3: (40, 85), 4: (115,), 5: (0,)}
+SEA_MOST = {1: (2.23, 0.56), 2: (2.23, 0.56), 3: (1.63, 0.41), 4: (0.30,), 5: (0.18,)}
 AIRPORT_ICONS = (0x26,)
 
 
@@ -87,23 +101,31 @@ def plain(text):
 
 
 def card_labels(path, lev=False):
-    """(format, labels, parcels, icons) of a tile's or the coarse file's background records: the
-    labels as (level, lon, lat, text bytes, type, flags, offset word or None), road labels left
-    out, bg_osm.parcel_key of every record, and the icon points as (level, lon, lat, type)."""
+    """(format, labels, parcels, icons, seas) of a tile's or the coarse file's background
+    records: the labels as (level, lon, lat, text bytes, type, flags, offset word or None), road
+    labels left out, bg_osm.parcel_key of every record, the icon points as (level, lon, lat,
+    type), and seas: parcel_key -> (sea polygons or None, [(x, y, type, lon, lat, text)] of
+    its sea names)."""
     with TileScan(path) as t:
         fmt = t.fmt
     with open(path, 'rb') as f:
         d = f.read()
-    out, parcels, icons = [], set(), []
+    out, parcels, icons, seas = [], set(), [], {}
     for level, (lon0, lat0, w, h), rec, _store in bg_osm.read_file(d, lev, fmt)[0]:
-        parcels.add(bg_osm.parcel_key(level, lon0, lat0))
+        key = bg_osm.parcel_key(level, lon0, lat0)
+        parcels.add(key)
+        named = []
         for typ, flags, x, y, off, text in bg_osm.record_labels(rec):
             x &= bg_osm.X_BITS
             out.append((level, lon0 + x / bg_osm.UNITS * w, lat0 + y / bg_osm.UNITS * h, text, typ, flags, off))
+            if typ & 0xff == SEA_LABEL:
+                named.append((x, y, typ, *out[-1][1:4]))
+        if level in SEA_CLEAR:
+            seas[key] = (bg_osm.record_sea(rec), named)
         for typ, x, y in bg_osm.record_icons(rec):
             if typ & 0xff in AIRPORT_ICONS:
                 icons.append((level, lon0 + x / bg_osm.UNITS * w, lat0 + y / bg_osm.UNITS * h, typ))
-    return fmt, out, parcels, icons
+    return fmt, out, parcels, icons, seas
 
 
 class Names:
@@ -222,6 +244,56 @@ def check_places(labels, parcels, names, codec, levels, slots=()):
     return st, bad, gave
 
 
+def check_sea(seas, base=()):
+    """(counts, [what is wrong]) of the sea names against SEA_CLEAR and SEA_MOST. seas: as
+    card_labels gives them; base: the base card's labels."""
+    import math
+    import numpy
+    import shapely
+    from shapely.geometry import Polygon, box
+    st, bad = collections.Counter(), []
+    base = {b[:4] for b in base}
+    rect = box(0, 0, bg_osm.UNITS - 1, bg_osm.UNITS - 1)
+    for level in sorted({k[0] for k in seas}):
+        lands, wet, names = [], 0, []
+        for (lv, col, row), (rings, named) in seas.items():
+            if lv != level:
+                continue
+            land = rect
+            if rings:
+                wet += 1
+                ps = [Polygon(r) for r in rings if len(r) >= 4]
+                sea = shapely.union_all([p if p.is_valid else p.buffer(0) for p in ps])
+                # the buffer closes the hairlines between a record's sea polygons
+                land = rect.difference(sea.buffer(1.5)) if sea.area < rect.area - 1 else None
+            if land is not None and not land.is_empty:
+                lands.append(shapely.affinity.translate(land, col * bg_osm.UNITS, row * bg_osm.UNITS))
+            names += [(col * bg_osm.UNITS + x, row * bg_osm.UNITS + y, typ, lon, lat, text) for x, y, typ, lon, lat, text in named
+                      if (level, lon, lat, text) not in base]
+        if not names:
+            continue
+        near, far = bg_osm.LABEL_BANDS[level]
+        dist = numpy.full(len(names), numpy.inf)
+        if lands:
+            tree = shapely.STRtree(lands)
+            pts = shapely.points([(x, y) for x, y, *_ in names])
+            dist = shapely.distance(pts, numpy.array(lands)[tree.nearest(pts)])
+        for i, band in enumerate(b for b in (near, far) if b is not None):
+            mine = [(d, n) for d, n in zip(dist, names) if n[2] & 0xff00 == band]
+            st['level %d names' % level] += len(mine)
+            close = sorted((float(d), n) for d, n in mine if d < SEA_CLEAR[level][i])
+            most = math.ceil(SEA_MOST[level][i] * wet)
+            if close:
+                d, (_x, _y, typ, lon, lat, text) = close[0]
+                bad.append('level %d: %d names of type %04x under %d units from land, the nearest %s at %.4f,%.4f (%d units)' % (
+                    level, len(close), typ, SEA_CLEAR[level][i], text.decode('utf-8', 'replace'), lat, lon, d))
+            if len(mine) > most:
+                bad.append('level %d: %d names on band %04x in %d parcels with water, stock has %d at the most' % (level, len(mine), band, wet, most))
+        st['level %d parcels with water' % level] = wet
+    st['wrong'] = len(bad)
+    return st, bad
+
+
 def check_airports(labels, icons, parcels, names, codec, levels, slots=()):
     """(counts, missing) of the airports inside the outlines against the levels that name them:
     [(level, name, lon, lat, why)]. levels: the levels the files given hold."""
@@ -323,11 +395,12 @@ def main(argv):
     ap.add_argument('--scan', action='store_true', help='print the label_forms.json table of stock files')
     ap.add_argument('--json', action='store_true')
     args = ap.parse_args(argv)
-    labels, base, before, parcels, levels, fmt, icons = [], [], [], set(), set(), None, []
+    labels, base, before, parcels, levels, fmt, icons, seas = [], [], [], set(), set(), None, [], {}
     for path, lev in [(p, False) for p in args.tiles] + [(args.lev, True)] * bool(args.lev):
-        fmt, got, cells, marks = card_labels(path, lev)
+        fmt, got, cells, marks, water = card_labels(path, lev)
         labels += got
         icons += marks
+        seas.update(water)
         parcels |= cells
         levels |= {3, 4, 5} if lev else {1, 2}
     if fmt is None:
@@ -380,10 +453,14 @@ def main(argv):
         print('    level %d %.4f,%.4f: %s: %s' % (level, lat, lon, name, why))
     if len(lacking) > 60:
         print('    ... and %d more' % (len(lacking) - 60))
-    ok = ok and not missing and not odd and not lacking
+    sst, wrong = check_sea(seas, base)
+    print('[%s] label_sea      %s' % ('FAIL' if wrong else 'PASS', counts(sst)))
+    for line in wrong:
+        print('    ' + line)
+    ok = ok and not missing and not odd and not lacking and not wrong
     if args.json:
         print(json.dumps(dict(passed=ok, counts=st, bad=bad[:1000], places=pst, missing=missing[:1000], gave_way=gave[:1000], forms=fst,
-                              odd=[[level, what, n] for (level, what), (n, _) in sorted(odd.items())], airports=ast, airports_missing=lacking[:1000]),
+                              odd=[[level, what, n] for (level, what), (n, _) in sorted(odd.items())], airports=ast, airports_missing=lacking[:1000], sea=sst, sea_wrong=wrong),
                          ensure_ascii=False))
     return 0 if ok else 1
 
