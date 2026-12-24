@@ -96,6 +96,13 @@ Finland), 9,328 of 9,588 (QY7 Germany) and 9,327 of 9,552 (QY8 Germany). Code 6 
 link (202 of 202, 11,206 of 11,209). A short or two-way `trunk_link` and the like keeps its
 road's class with code 0.
 
+A one-way local street does not keep class 8. No class-8 link of the factory cards is one-way:
+0 of 4,991,469 point-to-point steps on QY8 B50R058R, where 55,335 of 306,627 class-9 steps are,
+and 0 of 10.5 million link ends on the Nordic QY7 tiles. In Helsinki the factory has 49 of 69
+one-way OSM streets as class 9, and 36 of 305 two-way ones. `rd_build.street_kinds` gives a
+one-way `unclassified`, `residential` or `living_street` way the kind `oneway9`, class 9 in
+layer 4 on level 1, unless level 2 carries it. Its speed stays the street's.
+
 A roundabout does not keep its road's class either. The factory has link code 7 on classes 6, 7
 and 9: 0 of 4,485 ring links on QY7 B58R050R and 0 of 148,880 on QY8 B40R060R are class 3, 4, 5
 or 8. `rd_build.ring_kinds` gives every ring one kind, from the levels that carry it:

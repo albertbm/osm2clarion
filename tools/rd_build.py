@@ -678,6 +678,18 @@ def ramp_kinds(ways, slips):
             out[w['id']] = 'slip6' if fa_encode.coarse_levels(w['hw'], w.get('ref'), w.get('junction'), w['id']) else 'slip'
     return out
 
+def street_kinds(ways, l2):
+    """Give the one-way streets of class 8 the kind 'oneway9', and count them. The factory
+    writes a one-way local street as class 9: in Helsinki 49 of 69 against 36 of 305 two-way
+    ones, and no class-8 link of its cards is one-way. A way with a kind already, or one
+    level 2 carries, keeps its class."""
+    n = 0
+    for w in ways:
+        if ':' in w['hw'] or not w.get('dir') or w['hw'] in l2: continue
+        if fa_encode.layer_class(w['hw'], 1) == (5, 8): w['hw'] = 'oneway9:' + w['hw']; n += 1
+    return n
+
+
 def ring_kinds(ways, l2):
     """{way id: kind} for the ways of a roundabout (fa_encode.RAMPS): 'ring6' where level 4
     has the ring, 'ring7' where only level 2 does, 'ring9' for a level-1 ring. A factory ring
@@ -2005,6 +2017,7 @@ def main():
     for w in ways:
         if w['id'] in kinds: w['hw'] = kinds[w['id']] + ':' + w['hw']
         elif w.get('lift'): w['hw'] = 'lift:' + w['hw']
+    report.append('one-way streets written as class 9: %d' % street_kinds(ways, l2))
     l2 |= {k + ':' + h for h in l2 if h.endswith('_link') for k in ('slip', 'slip6', 'connector')}   # a loop is a level-1 road: 11,206 of 11,209
     l2 |= {k + ':' + h for h in hws for k in ('ring6', 'ring7', 'lift')}   # a ring's kind says whether level 2 has it
     tally = collections.Counter(kinds.values())

@@ -82,6 +82,8 @@ RAMPS = {'slip6': ((6, 6), 6, 6), 'slip': ((6, 7), 7, 7), 'connector': ((7, 2), 
 RAMPS.update(ring6=((6, 6), 6, 6), ring7=((6, 7), 7, 7), ring9=((4, 9), 7, 7))
 # A minor way level 2 needs to be one net (rd_build.lift_ways) is class 7 on both levels, as a level-2 road must be.
 RAMPS.update(lift=((6, 7), 7, 7))
+# a one-way street: the factory has no one-way class-8 link, 0 of 4,991,469 steps on QY8 B50R058R, 18% of class 9
+RAMPS.update(oneway9=((4, 9), 7, 7))
 
 def highway(kind):
     """The highway value of a road kind, without the ramp kind in front."""
