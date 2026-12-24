@@ -550,16 +550,16 @@ class TestParcelInvariants(unittest.TestCase):
     def test_two_way_ramp_of_two_links_signs_only_the_entrance(self):
         # Way 20 is split into two links by node M. L1 leaves Grove; L2's far end only
         # reaches Vesturlandsvegur, the road the ramp is signed for, and must stay unsigned.
-        nodes = [(-1000, 1000), (0, 1000), (500, 1000), (1000, 1000), (1500, 1000)]
+        nodes = [(-1000, 1000), (0, 1000), (500, 1000), (1000, 1000), (1500, 1000), (0, 2000)]
         idx = {n: i for i, n in enumerate(nodes)}
         L = [(nodes[0], nodes[1], 1000, 1, 'Grove', 'secondary', None, None, [], 10, 0, None),
              (nodes[1], nodes[2], 500, 20, None, 'trunk_link', None, None, [], 11, 0, None),
              (nodes[2], nodes[3], 500, 20, None, 'trunk_link', None, None, [], 11, 0, None),
-             (nodes[3], nodes[4], 500, 2, 'Vesturlandsvegur', 'trunk', None, None, [], 12, 0, None)]
+             (nodes[3], nodes[4], 500, 2, 'Vesturlandsvegur', 'trunk', None, None, [], 12, 0, None),
+             (nodes[5], nodes[1], 1000, 3, 'Grove', 'secondary', None, None, [], 13, 0, None)]
         groups = rd_build.link_groups(L, True)
         found = rd_build.find_signposts(L, nodes, idx, groups, {20: {'destination': 'Vesturlandsvegur'}}, upper=True)
-        self.assertEqual(len(found), 1)
-        self.assertEqual(found[0]['exit'], (1, 0), 'signed where the ramp leaves Grove')
+        self.assertEqual({s['exit'] for s in found}, {(1, 0)}, 'signed where the ramp leaves Grove')
         self.assertEqual(found[0]['approach'], (0, 0), 'the approach is Grove, not the ramp\'s own destination road')
 
     def test_a_wrong_dir_or_header_is_caught(self):
@@ -644,8 +644,8 @@ class TestApproachInTrueAngles(unittest.TestCase):
         self.assertEqual([x['approach'][0] for x in f], [2, 1], 'the arm from the north turns less; the other is under 110 and signed too')
 
     def test_no_departure_limit(self):
-        # Fífuhvammsvegur: the ramp's one approach turns 100.2 degrees on the ground
-        args = (1957, 1702), [((1949, 1708), 1)], (1968, 1711)
+        # Fífuhvammsvegur: the ramp's one approach turns 100.2 degrees on the ground; the road runs on one-way
+        args = (1957, 1702), [((1949, 1708), 1), ((1965, 1696), -1)], (1968, 1711)
         self.assertEqual(len(self.found(*args, self.KX)[1]), 1)
 
 

@@ -1280,6 +1280,38 @@ def next_point(l, node, idx):
     return inner[-1] if inner else l[0]
 
 SECOND_ARM_MAX = 110   # degrees: under it the factory signs a second approach on 2 exits in 3, past 120 on 1 in 70
+def sign_starts(ways):
+    """{way id: {along the way or against it: nodes}} for ordinary roads whose destination
+    tags begin where only two links meet: the first junction on from there, where the
+    sign goes instead. The walk follows the tags on to the next way and stops where they
+    end. ways are (id, nodes, tags along, tags against) of every road of the build."""
+    deg = collections.Counter(); ends = collections.defaultdict(list)
+    for n, (_, nodes, _, _) in enumerate(ways):
+        for i, p in enumerate(nodes): deg[p] += 1 if i in (0, len(nodes) - 1) else 2
+        ends[nodes[0]].append((n, True)); ends[nodes[-1]].append((n, False))
+    def leaving(p, but):
+        """(way, along) of the ways other than but that start at p."""
+        return [(n, a) for n, a in ends[p] if n != but]
+    out = {}
+    for n, (_, nodes, along, against) in enumerate(ways):
+        for a, text in ((True, along), (False, against)):
+            start = nodes[0] if a else nodes[-1]
+            if not text or deg[start] > 2: continue
+            # tags that run on from the way before began further back
+            if any(ways[m][3 if b else 2] == text for m, b in leaving(start, n)): continue
+            cur, way_a = n, a
+            for _ in range(32):
+                wid, pts = ways[cur][0], ways[cur][1] if way_a else ways[cur][1][::-1]
+                at = next((p for p in pts[1:-1] if deg[p] > 2), None)
+                if at is not None: out.setdefault(wid, {}).setdefault(way_a, set()).add(at); break
+                on = [(m, b) for m, b in leaving(pts[-1], cur) if ways[m][2 if b else 3] == text]
+                if deg[pts[-1]] > 2:
+                    for m, b in on: out.setdefault(ways[m][0], {}).setdefault(b, set()).add(pts[-1])
+                    break
+                if not on: break
+                cur, way_a = on[0]
+    return out
+
 RING = ('roundabout', 'circular')
 LIST_PAST_RING = 130   # metres up the road that enters: the factory's median on 763 first lists of one tile
 LIST_LINKS_PAST = 4    # 748 of 840 such factory lists stop within four links of the ring
@@ -1341,8 +1373,9 @@ def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0, roads=None
     (docs/GEOMETRY.md).
 
     An ordinary road with destination tags is signed where its way starts, for the travel
-    its tags name: roads is {way id: [(tags along the way, tags against it, WayLine)]} and
-    geo the parcel's nodes. The approaches follow the same angles, and a ramp that arrives
+    its tags name, or at the first junction after when only two links meet there: roads is
+    {way id: [(tags along the way, tags against it, WayLine, sign_starts' nodes for the way)]}
+    and geo the parcel's nodes. The approaches follow the same angles, and a ramp that arrives
     counts: the factory signs a slip that turns onto a plain road on 683 of 725 such arms.
     Returns [dict(exit=(chain, occurrence),
     approach=(chain, occurrence), in_occ=(chain, occurrence), side, heading, bits, text, path)],
@@ -1363,29 +1396,32 @@ def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0, roads=None
         return sec4_write.sign_text(dest, upper, FMT) if dest else None
     def road_text(kk, storage):
         """(sign text of an ordinary link for travel in storage order or against it,
-        whether the link is its way's first that way)."""
+        whether the link is its way's first that way, whether the sign was moved on to
+        the node it leaves)."""
         best = None
-        if not roads or geo is None: return None, False
-        for along, against, line in roads.get(L[kk][3], ()):
+        if not roads or geo is None: return None, False, False
+        for along, against, line, *moved in roads.get(L[kk][3], ()):
             off, lo, hi, fwd = line.span(geo[L[kk][0]]['geo'], geo[L[kk][1]]['geo'], L[kk][2])
-            if best is None or off < best[0]: best = (off, lo, hi, fwd, along, against, line.cum[-1])
-        if best is None: return None, False
-        _, lo, hi, fwd, along, against, total = best
+            if best is None or off < best[0]: best = (off, lo, hi, fwd, along, against, line.cum[-1], moved)
+        if best is None: return None, False, False
+        _, lo, hi, fwd, along, against, total, moved = best
         dest = along if fwd == storage else against
+        here = tuple(geo[L[kk][0 if storage else 1]]['geo'])
         return (sec4_write.sign_text(dest, upper, FMT) if dest else None,
-                lo <= 1.0 if fwd == storage else hi >= total - 1.0)
+                lo <= 1.0 if fwd == storage else hi >= total - 1.0,
+                bool(moved) and here in moved[0].get(fwd == storage, ()))
     def text_into(kk, n):
         """The sign a link carries for travel that arrives at node n."""
         if L[kk][5].endswith('_link'): return text_of(kk) if one_way_ramp(kk) else None
         return road_text(kk, idx[L[kk][1]] == n)[0]
-    exits = []   # (link, node it leaves, leaves in storage order, text, a ramp)
+    exits = []   # (link, node it leaves, leaves in storage order, text, a ramp, a sign moved on from where its tags begin)
     for k, l in enumerate(L):
         a, b = idx[l[0]], idx[l[1]]
         if not l[5].endswith('_link'):
             for storage in (True, False):
                 if l[10] and (l[10] > 0) != storage: continue
-                text, first = road_text(k, storage)
-                if text and first: exits.append((k, a if storage else b, storage, text, False))
+                text, first, moved = road_text(k, storage)
+                if text and (first or moved): exits.append((k, a if storage else b, storage, text, False, moved))
             continue
         text = text_of(k)
         if text is None: continue   # blank destination tags name nothing; skip at the source
@@ -1396,9 +1432,9 @@ def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0, roads=None
             ends = [(n, f) for n, f in ((a, True), (b, False)) if roads_at(n, k)]
             if len(ends) != 1: continue
             J, fwd = ends[0]
-        exits.append((k, J, fwd, text, True))
+        exits.append((k, J, fwd, text, True, False))
     out = []
-    for k, J, fwd, text, ramp in exits:
+    for k, J, fwd, text, ramp, moved in exits:
         l = L[k]
         arms = [kk for kk in inc[J] if kk != k and arrives(kk, J)]
         if not arms: continue
@@ -1406,15 +1442,17 @@ def find_signposts(L, nodes, idx, groups, signs, upper=False, kx=1.0, roads=None
         turn = {kk: abs(turn_deg(heading(next_point(L[kk], J, idx), nodes[J], kx), h_out)) for kk in arms}
         arms.sort(key=lambda kk: turn[kk])
         ramps_in = [kk for kk in arms if one_way_ramp(kk)]
+        fork = False
         if ramp:
             if arms[0] in ramps_in and text_of(arms[0]) == text: continue   # the factory repeats a ramp's sign on 1% of the nodes along it
             fork = bool(ramps_in) and any(one_way_ramp(kk) and not arrives(kk, J) for kk in inc[J] if kk != k)
             if not fork: arms = [kk for kk in arms if kk not in ramps_in]   # staying on the one ramp is no turn to sign
             if not arms: continue
         else:
-            if text_into(arms[0], J) == text: continue   # the way before it said so already
-            fork = False
-            STATE.road_signs += 1
+            if not moved and text_into(arms[0], J) == text: continue   # the way before it said so already
+        # a sign needs a turn to show at: the factory has 57 of 18,307 entries where only two links meet
+        if len(inc[J]) < 3: STATE.find_dropped['only two links meet where the sign would stand'] += 1; continue
+        if not ramp: STATE.road_signs += 1
         ie, ne = pos[k]
         for kk in arms[:1] + ([] if fork else [kk for kk in arms[1:] if turn[kk] <= SECOND_ARM_MAX]):
             into_fwd = idx[L[kk][1]] == J           # travelling the approach in storage order ends at J
@@ -2104,13 +2142,17 @@ def main():
     signs = {w['id']: w['dest'] for w in ways if w.get('dest')} if signs_path else None
     lanes = collections.defaultdict(list); road_signs = collections.defaultdict(list)
     if signs_path:
+        tagged = []
         for w in ways:
             if w.get('lane'): lanes[w['id']].append((w['lane'], WayLine(w['nodes'])))
-            if w['hw'].endswith('_link'): continue
             # a one-way road's tags are for its travel; a two-way road needs :forward or :backward
             d = w.get('dir', 0)
             along, against = (w.get('dest'), None) if d > 0 else (None, w.get('dest')) if d < 0 else (w.get('dest_fwd'), w.get('dest_back'))
-            if along or against: road_signs[w['id']].append((along, against, WayLine(w['nodes'])))
+            if w['hw'].endswith('_link'): along = against = None
+            tagged.append((w['id'], [tuple(p) for p in w['nodes']], along, against))
+        starts = sign_starts(tagged)
+        for wid, nodes, along, against in tagged:
+            if along or against: road_signs[wid].append((along, against, WayLine(nodes), starts.get(wid, {})))
     if signs_path and not signs and not lanes and not road_signs:
         print('WARNING: --signposts but no way carries destination or turn:lanes tags; rebuild roads.json with osm_roads.py', file=sys.stderr)
     if tol:

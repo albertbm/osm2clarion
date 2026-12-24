@@ -402,7 +402,10 @@ A sign also points into an ordinary road: on tile `B50R058R.DAT` of the ZE1's fa
 out link is a plain road on 12,060 of 18,307 sign entries, a carriageway on 2,328 and a slip
 on 3,700. `rd_build.py` signs a road that carries OSM destination tags at the node its way
 starts from, for the travel the tags name: the plain tags on a one-way road, `:forward` and
-`:backward` on a two-way one. `destination:lanes` is not read. The approaches follow the
+`:backward` on a two-way one. Where only two links meet at that node the sign goes to the
+first junction on along the tags, and is left out when the tags end before one: the factory has
+57 of 18,307 entries at a node of two link ends, and the unit has no turn to show one at.
+`sec4_check.py` fails such a sign on our own tiles. `destination:lanes` is not read. The approaches follow the
 ramp rule, and a ramp that arrives counts. What the factory does there is less regular than
 at a slip. Of 8,222 signed plain out links the straightest arm is signed on 5,874 (71%), and
 the rule gives the factory's set on 3,489 (42%); every arm that can arrive is signed on
