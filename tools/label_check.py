@@ -5,8 +5,9 @@
     label_check.py --names BG.pickle ... --tiles TILE ... [--lev LEV3456R.DAT]
                    [--base-tiles TILE ... [--base-lev LEV3456R.DAT]]
                    [--before-tiles TILE ... [--before-lev LEV3456R.DAT]] [--json]
+    label_check.py --scan --tiles TILE ... [--lev LEV3456R.DAT]
 
-BG.pickle is the bg_osm extract of a built country: its outline and its named shapes. Two
+BG.pickle is the bg_osm extract of a built country: its outline and its named shapes. Three
 checks run, each with its own PASS or FAIL line:
 
 label_letters: with background names from OSM, a label inside an outline that is not a road's
@@ -23,7 +24,11 @@ label_places: every city and town of the extract that a level names (bg_osm.owed
 label there, at its node. A place may go without one only beside a bigger place whose text
 would meet its own; it is counted and listed, and passes.
 
-Exit status: 0 when both pass, 1 otherwise.
+label_forms: the type word, the flags and the text offset word of every label the build wrote
+(not the base card's own) are ones the stock card of that format has on that level
+(label_forms.json). --scan prints that table for stock files.
+
+Exit status: 0 when all three pass, 1 otherwise.
 """
 import argparse
 import collections
@@ -209,19 +214,67 @@ def check_places(labels, parcels, names, codec, levels, slots=()):
     return st, bad, gave
 
 
+FORMS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'label_forms.json')
+
+
+def stock_forms(fmt_name, path=FORMS):
+    """{level: (set of (type, flags), set of offset words)} of a format's stock card, or None
+    where no stock card of the format was scanned."""
+    with open(path) as f:
+        table = json.load(f).get(fmt_name)
+    if table is None:
+        return None
+    return {int(level): ({tuple(int(v, 16) for v in form.split(':')) for form in t['forms']}, {int(v, 16) for v in t['offsets']})
+            for level, t in table['levels'].items()}
+
+
+def scan_forms(labels):
+    """The label_forms.json table of one format's labels: per level the type and flags pairs and
+    the offset words, as sorted hex."""
+    forms, offsets = collections.defaultdict(set), collections.defaultdict(set)
+    for level, _lon, _lat, _raw, typ, flags, off in labels:
+        forms[level].add('%04x:%04x' % (typ, flags))
+        if off is not None:
+            offsets[level].add('%04x' % off)
+    return {str(level): dict(forms=sorted(forms[level]), offsets=sorted(offsets[level])) for level in sorted(forms)}
+
+
+def check_forms(labels, stock, base=()):
+    """(counts, {(level, what): (how many, an example label)}) of the labels, the base card's own
+    left out, whose type and flags or whose offset word the stock card never has on that level."""
+    st, bad = collections.Counter(), {}
+    base = {b[:4] for b in base}
+    for level, lon, lat, raw, typ, flags, off in labels:
+        if (level, lon, lat, raw) in base:
+            continue
+        st['labels'] += 1
+        forms, offsets = stock.get(level, (set(), set()))
+        what = []
+        if (typ, flags) not in forms:
+            what.append('type %04x flags %04x' % (typ, flags))
+        if (off is None) != (not flags & 0x4000) or (off is not None and off not in offsets):
+            what.append('offset word %s' % ('none' if off is None else '%04x' % off))
+        for w in what:
+            n, example = bad.get((level, w), (0, (lon, lat, raw)))
+            bad[level, w] = (n + 1, example)
+        st['in a form stock never has'] += bool(what)
+    return st, bad
+
+
 def counts(st):
     return ' '.join('%s=%d' % (k.replace(' ', '_').replace("'", ''), v) for k, v in st.items())
 
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--names', nargs='+', required=True, help='the bg_osm extract of each built country')
+    ap.add_argument('--names', nargs='+', help='the bg_osm extract of each built country')
     ap.add_argument('--tiles', nargs='*', default=[])
     ap.add_argument('--lev')
     ap.add_argument('--base-tiles', nargs='*', default=[], help='the base card\'s tiles of the same cells')
     ap.add_argument('--base-lev')
     ap.add_argument('--before-tiles', nargs='*', default=[], help='the build\'s tiles before its background step')
     ap.add_argument('--before-lev')
+    ap.add_argument('--scan', action='store_true', help='print the label_forms.json table of stock files')
     ap.add_argument('--json', action='store_true')
     args = ap.parse_args(argv)
     labels, base, before, parcels, levels, fmt = [], [], [], set(), set(), None
@@ -232,6 +285,11 @@ def main(argv):
         levels |= {3, 4, 5} if lev else {1, 2}
     if fmt is None:
         ap.error('no tile and no --lev')
+    if args.scan:
+        print(json.dumps({fmt.name: dict(levels=scan_forms(labels))}, indent=1))
+        return 0
+    if not args.names:
+        ap.error('--names is needed')
     for path, lev in [(p, False) for p in args.base_tiles] + [(args.base_lev, True)] * bool(args.base_lev):
         base += card_labels(path, lev)[1]
     for path, lev in [(p, False) for p in args.before_tiles] + [(args.before_lev, True)] * bool(args.before_lev):
@@ -261,9 +319,18 @@ def main(argv):
         print('    level %d %.4f,%.4f: %s %s (%s people): %s' % (level, lat, lon, kind, name, people if people is not None else 'no count of', why))
     if len(missing) > 60:
         print('    ... and %d more' % (len(missing) - 60))
-    ok = ok and not missing
+    stock = stock_forms(fmt.name)
+    if stock is None:
+        fst, odd = collections.Counter(), {(0, 'no stock card of format %s in label_forms.json' % fmt.name): (len(labels), (0.0, 0.0, b''))}
+    else:
+        fst, odd = check_forms(labels, stock, base)
+    print('[%s] label_forms    %s' % ('FAIL' if odd else 'PASS', counts(fst)))
+    for (level, what), (n, (lon, lat, raw)) in sorted(odd.items()):
+        print('    level %d: %s on %d labels, such as %s at %.4f,%.4f' % (level, what, n, raw.decode(fmt.codec, 'replace'), lat, lon))
+    ok = ok and not missing and not odd
     if args.json:
-        print(json.dumps(dict(passed=ok, counts=st, bad=bad[:1000], places=pst, missing=missing[:1000], gave_way=gave[:1000]), ensure_ascii=False))
+        print(json.dumps(dict(passed=ok, counts=st, bad=bad[:1000], places=pst, missing=missing[:1000], gave_way=gave[:1000], forms=fst,
+                              odd=[[level, what, n] for (level, what), (n, _) in sorted(odd.items())]), ensure_ascii=False))
     return 0 if ok else 1
 
 
