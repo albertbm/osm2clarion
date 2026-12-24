@@ -333,17 +333,20 @@ def _refs(values):
 def sign_text(dest, upper=False, fmt=clarion_format.DEFAULT):
     """KIWI name syntax from OSM destination tags: `0=PLACE\\x1fPLACE;2=REF;4=EXIT`, or None
     when the tags name nothing. destination:ref:to, the road the exit leads to, goes in
-    parentheses as the factory writes a via motorway. Names are dropped from the end until
-    the text fits what the unit copies."""
+    parentheses among the places, as the factory writes a via road: 1,951 of 18,307 texts
+    on a QY8 factory tile have one in field 0, none in field 2. Names are dropped from the
+    end until the text fits what the unit copies."""
     def names(*keys):
         out = []
         for k in keys:
-            for v in (dest.get(k) or '').split(';'):
+            for v in re.split(r'[;|]', dest.get(k) or ''):
                 v = re.sub(r'[:=\x1f\t]', ' ', v).strip()
-                if v and v not in out: out.append(v)
+                # none and rest_area are OSM's words for no name, not text on the sign
+                if v and v.lower() != 'none' and '_' not in v and v not in out: out.append(v)
         return out
-    places = names('destination', 'destination:street')[:MAX_NAMES]
-    refs = (_refs(names('destination:ref', 'destination:int_ref')) + ['(%s)' % r for r in names('destination:ref:to')])[:MAX_NAMES]
+    via = ['(%s)' % r for r in _refs(names('destination:ref:to'))]
+    places = (via + names('destination', 'destination:street'))[:MAX_NAMES]
+    refs = _refs(names('destination:ref', 'destination:int_ref'))[:MAX_NAMES]
     # the unit reads digits and one letter (Navi.exe 0x5e09ac)
     exits = [v for v in names('junction:ref') if re.fullmatch(r'\d+(?:[ -]?[A-Za-z])?', v)][:1]
     while True:
@@ -351,7 +354,11 @@ def sign_text(dest, upper=False, fmt=clarion_format.DEFAULT):
         if not text: return None
         if upper: text = text.upper()
         if len(text_bytes(fmt.text(text, list_name=False))) <= MAX_TEXT: return text
-        (places if len(places) > 1 else refs if len(refs) > 1 else places or refs or exits).pop()
+        if len(places) > 1:
+            # the last place goes first, but the one place left outlasts the via roads
+            vias = sum(1 for v in places if v in via)
+            places.pop(-1 if len(places) - vias != 1 else vias - 1)
+        else: (refs if len(refs) > 1 else places or refs or exits).pop()
 
 
 def record(row, col, country, subs: Sequence[SubRecord] | None = None, fmt=clarion_format.DEFAULT):
