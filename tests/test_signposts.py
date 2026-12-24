@@ -142,6 +142,46 @@ class TestInheritDest(unittest.TestCase):
         self.assertEqual(feeder['dest'], tagged['dest'])
 
 
+    def ramp(self):
+        tagged = self.way(1, [(20, 0), (30, 0)], dir=1, dest={'destination:ref': '41'})
+        feeder = self.way(2, [(10, 0), (20, 0)], dir=1)
+        return tagged, feeder
+
+    def test_a_ramp_drawn_as_two_ways_is_signed_from_its_start(self):
+        tagged, feeder = self.ramp()
+        self.assertEqual(osm_roads.inherit_dest([tagged, feeder]), 1)
+        self.assertEqual(feeder['dest'], {'destination:ref': '41'})
+
+    def test_an_exit_ramp_does_not_take_the_on_ramps_sign_across_a_road(self):
+        # w29852389 leaves road 41 and ends on Dalvegur, where the on-ramp back to 41 starts
+        on_ramp, exit_ramp = self.ramp()
+        crossing = dict(id=3, hw='tertiary', dir=0, nodes=[(20, -5), (20, 0), (20, 5)])
+        self.assertEqual(osm_roads.inherit_dest([on_ramp, exit_ramp, crossing]), 0)
+        self.assertNotIn('dest', exit_ramp)
+
+    def test_a_feeder_stays_bare_at_a_fork(self):
+        left, feeder = self.ramp()
+        right = self.way(4, [(20, 0), (30, 5)], dir=1, dest={'destination': 'Selfoss'})
+        self.assertEqual(osm_roads.inherit_dest([left, right, feeder]), 0)
+        self.assertNotIn('dest', feeder)
+        untagged = self.way(5, [(20, 0), (30, -5)], dir=1)
+        feeder.pop('dest', None)
+        self.assertEqual(osm_roads.inherit_dest([left, untagged, feeder]), 0)
+
+    def test_a_sign_does_not_cross_a_merge(self):
+        tagged, feeder = self.ramp()
+        other = self.way(6, [(10, 5), (20, 0)], dir=1)
+        self.assertEqual(osm_roads.inherit_dest([tagged, feeder, other]), 0)
+
+    def test_the_walk_goes_on_up_an_unbroken_ramp_and_stops_at_the_road(self):
+        tagged, mid = self.ramp()
+        first = self.way(7, [(0, 0), (10, 0)], dir=1)
+        road = dict(id=8, hw='trunk', dir=1, nodes=[(-10, 0), (0, 0), (0, 10)])
+        self.assertEqual(osm_roads.inherit_dest([tagged, mid, first, road]), 2)
+        self.assertEqual(first['dest'], tagged['dest'])
+        self.assertNotIn('dest', road)
+
+
 class TestInteriorNodeMerge(unittest.TestCase):
     """rd_build.build_graphs splits a road at a ramp's merge node on its own node-sharing
     count, even when OSM never split the road's own way there. So find_signposts, which
