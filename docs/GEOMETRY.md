@@ -212,6 +212,13 @@ parcels and 217 on 0x1089, so most level-2 parcels carry no sea name on the 1 km
 and landmarks) draw. Codes 0x8c to 0x95 (forest, park, reserve, golf, airport) are on the
 tiles but the unit never draws them.
 
+The 2017 QY8 card draws no glaciers. At the middle of Jostedalsbreen, Folgefonna,
+Hardangerjøkulen and Svartisen, and of the Aletsch, Gorner and Mont Blanc ice, no shape of any
+layer holds the point on levels 1 to 5 (levels 1 and 2 read on the south Norway tile), and the
+parcels on the ice are the empty 168 to 220 bytes. No label names a glacier either: the one
+BREEN on the Norway tile is JOSTEDALSBREEN NASJONALPARK, a park. `bg_osm.py` has no rule for
+`natural=glacier` for that reason.
+
 ### Section 2
 
 Road data, decoded 24 Sep 2026 on a 43-record control tile: all records parse to their own
