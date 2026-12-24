@@ -683,7 +683,17 @@ class TestNewLabels(unittest.TestCase):
         import clarion_bg
         ents, _, _ = some(bg_osm.read_names(parsed(new)['sections']['names']))
         self.assertEqual({e[5].rstrip(b'\0'): (e[0], e[4]) for e in ents},
-                         {b'ZERNIKI': (0xc068, 0x0c00), b'MUZEUM WSI': (0xc0d1, 0x2c00), b'OSIEDLE': (0xc169, 0x2c00)})
+                         {b'ZERNIKI': (0xc068, 0x0c00), b'MUZEUM WSI': (0xc0d1, 0x2d00), b'OSIEDLE': (0xc169, 0x2d00)})
+
+    def test_a_qy8_name_has_an_entry_and_an_icon_for_each_band(self):
+        from shapely.geometry import Point
+        a = self.areas([('village', Point(LON + 0.5 * W, LAT + 0.25 * H), 'Þórshöfn'),
+                        ('suburb', Point(LON + 0.75 * W, LAT + 0.75 * H), 'Hlíðar')])
+        a.fmt, a.unicode = 'x08-03', True
+        new = bg_osm.redraw(a, self.icon_record([]), 1, LON, LAT, W, H, bg_osm.new_stats())
+        self.assertEqual([(e[0], e[1], e[4], e[5].rstrip(b'\0').decode()) for e in some(bg_osm.read_names(parsed(new)['sections']['names']))[0]],
+                         [(0x4068, 0x4800, 0x34d9, 'ÞÓRSHÖFN'), (0x8068, 0x4800, 0x34d9, 'ÞÓRSHÖFN'), (0x8069, 0x4800, 0xb2d9, 'HLÍÐAR')])
+        self.assertEqual(self.icons(new), [(0x400c, (1024, 512)), (0x800c, (1024, 512)), (0xc050, (300, 300))])
 
     def test_icons_stay_where_the_card_kept_its_names(self):
         from shapely.geometry import Point
@@ -728,6 +738,69 @@ class TestNewLabels(unittest.TestCase):
         self.assertEqual((struct.unpack_from('>HH', new, 0), [e[5] for e in ents], new[at:]), ((6, 1), [b'WIES'], sub))
 
 @unittest.skipUnless(HAVE, 'needs shapely')
+class TestLabelForms(unittest.TestCase):
+    def row(self, kind):
+        return next(r for r in bg_osm.LABELS if kind in r[0])
+
+    def forms(self, fmt, level, kind, text=b'NAFN', wide=True):
+        return bg_osm.label_entries(fmt, level, self.row(kind), text, wide)
+
+    def test_qy7_as_the_2014_card(self):
+        f = lambda *a, **k: self.forms('x08-02', *a, **k)
+        # bit 0x100 on level 1 only
+        self.assertEqual([f(level, 'lake')[0][0][0] for level in (1, 2, 3)], [0xc188, 0x5088, 0xa088])
+        # a river is 0x83 on level 3
+        self.assertEqual([f(level, 'river')[0][0][0] for level in (1, 2, 3)], [0xc182, 0x5082, 0xa083])
+        # beside its icon: 0x2d00 on level 1, 0x2c00 above
+        self.assertEqual([f(level, 'p_fun') for level in (1, 2)], [([(0xc09d, 0x4800, 0x2d00)], [0xc024]), ([(0x509d, 0x4800, 0x2c00)], [0x5024])])
+        self.assertEqual(f(1, 'village'), ([(0xc068, 0x4800, 0x0c00)], [0xc00c]))
+        # a small town is on the near band of level 3 alone
+        self.assertEqual((f(3, 'town'), f(3, 'town', wide=False)), (([(0xa068, 0x4800, 0x0c00)], [0xa00c]), ([(0x8068, 0x4800, 0x0c00)], [0x800c])))
+        self.assertEqual(f(4, 'city'), ([(0x8068, 0x4800, 0x0c00)], [0x800c]))
+
+    def test_qy8_as_the_2017_card(self):
+        f = lambda *a, **k: self.forms('x08-03', *a, **k)
+        self.assertEqual(f(1, 'town'), ([(0x4068, 0x4800, 0x34d9), (0x8068, 0x4800, 0x34d9)], [0x400c, 0x800c]))
+        self.assertEqual(f(2, 'town'), ([(0x1068, 0x4800, 0x34d9), (0x4068, 0x4800, 0x34d9)], [0x100c, 0x400c]))
+        self.assertEqual(f(3, 'town'), ([(0x2068, 0x4800, 0x34d9), (0x8068, 0x4800, 0x34d9)], [0x200c, 0x800c]))
+        self.assertEqual(f(3, 'town', wide=False), ([(0x8068, 0x4800, 0x34d9)], [0x800c]))
+        self.assertEqual((f(4, 'city'), f(5, 'city')), (([(0x8068, 0x4800, 0x33da)], [0x800c]),) * 2)
+        # water: no offset word, no bit 0x100; a small lake and every level-3 lake on the near band alone
+        self.assertEqual(f(1, 'lake'), ([(0x4088, 0x2800, None), (0x8088, 0x2800, None)], []))
+        self.assertEqual(f(1, 'lake', wide=False), ([(0x8088, 0x2800, None)], []))
+        self.assertEqual(f(3, 'lake'), ([(0x8088, 0x2800, None)], []))
+        self.assertEqual(f(3, 'river'), ([(0x2083, 0x2800, None), (0x8083, 0x2800, None)], []))
+        self.assertEqual(f(2, 'river')[0][0][0], 0x1082)
+        # no icon: one near entry, the text centred by its letters
+        self.assertEqual(f(1, 'suburb', 'HLÍÐAR'.encode()), ([(0x8069, 0x4800, 0xb2d9)], []))
+
+    def test_centred_offsets_are_the_stock_ones(self):
+        # the commonest words of the stock suburb labels of 3, 8, 9, 10 and 19 letters
+        self.assertEqual([bg_osm.centred_offset(n) for n in (3, 8, 9, 10, 19)], [0xd9d9, 0x97d9, 0x8ad9, 0xbfed, 0x84ed])
+
+    def test_every_form_written_is_one_the_stock_card_has(self):
+        import label_check
+        for fmt in ('x08-02', 'x08-03'):
+            stock = label_check.stock_forms(fmt)
+            for row in bg_osm.LABELS:
+                for level in row[4]:
+                    for wide in (True, False):
+                        entries, _icons = bg_osm.label_entries(fmt, level, row, b'ABCDEFG', wide)
+                        for typ, flags, off in entries:
+                            with self.subTest(fmt=fmt, level=level, kind=row[0][0], wide=wide):
+                                self.assertIn((typ, flags), stock[level][0])
+                                if off is not None:
+                                    self.assertIn(off, stock[level][1])
+
+    def test_a_qy8_box_starts_where_the_offset_word_puts_the_text(self):
+        # beside the icon: two letters east of the point; centred: half the text west of it
+        beside = bg_osm.label_box(1000, 1000, b'ABCD', 0x34d9, True)
+        self.assertEqual((round(beside[0]), round(beside[2] - beside[0])), (1158, 320))
+        centred = bg_osm.label_box(1000, 1000, b'ABCD', bg_osm.centred_offset(4), True)
+        self.assertEqual((round(centred[0]), round(centred[2])), (842, 1162))
+        self.assertEqual(bg_osm.label_box(1000, 1000, b'ABCD', None, True)[:3:2], (840.0, 1160.0))
+
+
 class TestBorders(unittest.TestCase):
     def test_each_stretch_once_under_the_highest_unit(self):
         land = box(0, 0, 2, 2)

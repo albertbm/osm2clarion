@@ -213,8 +213,10 @@ BG_W2 = (0x19, 0xfa)
 # every icon left has its name; otherwise icons are only added. A name is added
 # only where the parcel's record does not carry it already, and after every entry the record
 # has: the road labels are found by their offset in the section, which must not move.
-LABEL_BANDS = {1: 0xc000, 2: 0x5000, 3: 0xa000, 4: 0x8000, 5: 0x8000}     # both scale bands of a level, as the card's entries
-LABEL_OFFSET = 0x0c00                                          # the text offset word of most of the card's point labels
+# A level shows at two scale bands, each with its bit in the label's type word: (the nearer band,
+# the wider one, or None where the level has one band).
+LABEL_BANDS = {1: (0x8000, 0x4000), 2: (0x4000, 0x1000), 3: (0x8000, 0x2000), 4: (0x8000, None), 5: (0x8000, None)}
+LABEL_OFFSET = 0x0c00                                          # the text offset word of most of the QY7 card's point labels
 LABELS = [
     (('lake',), 0x88, 0x100, 0x2800, (1, 2, 3), 6000, None, None),
     (('river',), 0x82, 0x100, 0x2800, (1, 2, 3), 900, None, None),
@@ -247,7 +249,71 @@ ICON_LAYER = 25
 # So a town keeps its name beside a museum's whichever record is redrawn first, and of two
 # towns too close for both the bigger is named.
 CHAR_W, CHAR_H = 80, 130
-BESIDE = 0x2c00             # this offset word: the text starts beside its icon; others are centred on the point
+BESIDE = 0x2c00             # QY7, this offset word: the text starts beside its icon; others are centred on the point
+# How a format writes a label (label_entries). The 2011 QY7 card gave LABELS its type bits and
+# offset words. Three things the 2014 QY7 card (coarse file and ten Nordic tiles) settles
+# otherwise: bit 0x100 is on level-1 water, suburb, area and cemetery names only (levels 2 and 3
+# have 0x50xx, 0x40xx, 0xa0xx, 0x80xx and no 0x51xx or 0xa1xx); a river on level 3 has code 0x83
+# (1,730 labels, none with 0x82); the beside word is 0x2d00 on level 1 (12,076 labels) and 0x2c00
+# above.
+# The 2017 QY8 card (coarse file and five tiles) has none of the QY7 forms. A label is one entry
+# per band, the wider band's first, with no bit 0x100, and an icon point per band. The offset
+# word of a label with an icon is 0x34d9 on levels 1 to 3 (110,297 of 304,809 place labels on
+# level 1, then 0x35d9 and 0x34d8) and 0x33da on levels 4 and 5 (621 of 1,999); it is the same
+# for 3 letters as for 22, so the text starts beside the icon. A label without an icon (suburb,
+# cemetery) has its text centred: the high byte is minus 13.15 a letter (3 letters -39, 9
+# letters -118) and the low byte -39; from 10 letters the font is half the size (-6.57 a
+# letter, -19), from 20 a third (-13).
+BESIDE_L1 = 0x2d00
+QY8 = 'x08-03'
+QY8_OFFSET = {1: 0x34d9, 2: 0x34d9, 3: 0x34d9, 4: 0x33da, 5: 0x33da}
+QY8_LETTER = 26.3           # a letter's width in the units of the offset word's high byte
+# On the wider band stock QY8 has every place on levels 1 and 2, and on level 3 the big ones
+# (Finland, Norway, Denmark: 25 of the 29 named towns of 15,000 to 20,000 people, 15 of 33 of
+# 10,000 to 15,000, 8 of 89 of 5,000 to 10,000); the 2014 QY7 card the same (0xa068 against
+# 0x8068). A lake is there from about 150,000 square parcel units (Helsinki tile, level 1:
+# median 0.32 km2 on both bands against 0.05 km2 on the near one alone; level 2: 4.7 against
+# 0.8) and never on level 3 (1,781 labels, all 0x8088). Suburb, cemetery and park-area names
+# are mostly on the near band alone (23%, 44%, 26% on both).
+WIDE_PLACE, WIDE_LAKE = 15000, 150000
+QY8_NEAR_ONLY = ('suburb', 'p_cemetery', 'natpark')
+
+
+def s8(b):
+    return b - 256 if b > 127 else b
+
+
+def centred_offset(letters):
+    """The QY8 offset word of a label without an icon: its text centred on the point."""
+    shrink = 1 if letters < 10 else 2 if letters < 20 else 3
+    return (-min(127, int(letters * QY8_LETTER / 2 / shrink)) & 0xff) << 8 | (-(39 // shrink) & 0xff)
+
+
+def label_entries(fmt, level, row, text, wide):
+    """([(type word, flags, offset word or None)], [icon type word]) a format writes for one
+    name on a level. row: its LABELS row; wide: whether it is big enough for the wider band."""
+    kinds, code, bits, flags, _levels, _floor, icon, off = row
+    near, far = LABEL_BANDS[level]
+    if level == 3 and code == 0x82:
+        code = 0x83
+    if fmt == QY8:
+        if far is None or not wide or kinds[0] in QY8_NEAR_ONLY or (kinds[0] == 'lake' and level == 3):
+            bands = [near]
+        else:
+            bands = [far, near]
+        if not flags & 0x4000:
+            off = None
+        elif icon is None:
+            off = centred_offset(len(text.decode('utf-8', 'replace')))
+        else:
+            off = QY8_OFFSET[level]
+        return [(band | code, flags, off) for band in bands], [band | icon for band in bands if icon is not None]
+    band = near | (far or 0) if wide or kinds[0] not in PLACE_KINDS else near
+    if off == BESIDE and level == 1:
+        off = BESIDE_L1
+    return [(band | (bits if level == 1 else 0) | code, flags, off)], [band | icon] if icon is not None else []
+
+
 RANK = ('city', 'village', 'lake', 'river', 'natpark', 'park', 'suburb', 'hamlet', 'p_airport', 'p_castle', 'p_stadium',
         'p_museum', 'p_university', 'p_mall', 'p_fun', 'p_golf', 'p_townhall', 'p_airfield', 'p_cemetery', 'canal', 'stream')
 SEA_LABEL = 0x89            # the cards step writes the sea's name on a grid of its own; it gives way to every name
@@ -298,10 +364,19 @@ def parcel_key(level, lon, lat):
 
 
 def label_box(x, y, text, off=None, unicode=False):
-    """The space a label's text takes, in parcel units. unicode: the text is UTF-8, where
-    a letter may be two bytes (QY8)."""
-    wide = (len(text.decode('utf-8', 'replace')) if unicode else len(text)) * CHAR_W
-    x0 = x if off == BESIDE else x - wide / 2
+    """The space a label's text takes, in parcel units. unicode: a QY8 label, its text UTF-8
+    (a letter may be two bytes) and its offset word the text's start from the point."""
+    if unicode:
+        wide = len(text.decode('utf-8', 'replace')) * CHAR_W
+        if off is None:
+            x0 = x - wide / 2
+        else:
+            dy = s8(off & 0xff)
+            wide /= 3 if -16 < dy < 0 else 2 if -30 < dy <= -16 else 1      # the smaller fonts of a long name
+            x0 = x + s8(off >> 8) / QY8_LETTER * CHAR_W
+        return x0, y - CHAR_H / 2, x0 + wide, y + CHAR_H / 2
+    wide = len(text) * CHAR_W
+    x0 = x if off in (BESIDE, BESIDE_L1) else x - wide / 2
     return x0, y - CHAR_H / 2, x0 + wide, y + CHAR_H / 2
 
 
@@ -657,6 +732,7 @@ class Areas:
         self.max_plain: dict[int, int] = {}  # a level's largest record where the format's differs (FORMAT_MAX_PLAIN)
         self.sites_stay = False              # a record too large is thinned without its site kinds (FORMAT_SITES_STAY)
         self.unicode = False                 # names keep every letter, as a UTF-8 format writes them (QY8)
+        self.fmt = 'x08-02'                  # the format whose label forms are written (label_entries)
         # parcel_key -> boxes of the labels given there, in degrees: (x0, y0, x1, y1, text, rank)
         self.placed = {}
         self.had = {}                   # the same of the labels the card's records carry (note_labels)
@@ -989,10 +1065,15 @@ def label_row(kind, level):
     return next((r for r in LABELS if kind in r[0] and level in r[4]), None)
 
 
-def candidate(row, order, key, lon0, lat0, pt, name):
+def candidate(row, order, key, lon0, lat0, pt, name, wide=True):
     """A name a parcel could carry: (rank, order within its kind, parcel_key, the parcel's lon0
-    and lat0, label code, type bits, flags, point, name, icon class or None, offset word)."""
-    return (RANK.index(row[0][0]), order, key, lon0, lat0, row[1], row[2], row[3], pt, name, row[6], row[7])
+    and lat0, its LABELS row, point, name, whether it is big enough for the wider band)."""
+    return (RANK.index(row[0][0]), order, key, lon0, lat0, row, pt, name, wide)
+
+
+def wide_place(level, kind, size):
+    """Whether a place is on the wider band of a level too (WIDE_PLACE)."""
+    return level != 3 or kind == 'city' or bool(size.get('capital')) or size.get('population', 0) >= WIDE_PLACE
 
 
 def parcel_candidates(areas, level, rect, land, lon0, lat0, w, h, places=True):
@@ -1005,9 +1086,9 @@ def parcel_candidates(areas, level, rect, land, lon0, lat0, w, h, places=True):
     unit2 = (w / UNITS) * (h / UNITS)
     key, out = parcel_key(level, lon0, lat0), []
 
-    def add(row, order, pt, name):
+    def add(row, order, pt, name, wide=True):
         if rect.contains(pt) and land.contains(pt):
-            out.append(candidate(row, order, key, lon0, lat0, pt, name))
+            out.append(candidate(row, order, key, lon0, lat0, pt, name, wide))
 
     for row in LABELS:
         kinds, floor = row[0], row[5]
@@ -1019,7 +1100,7 @@ def parcel_candidates(areas, level, rect, land, lon0, lat0, w, h, places=True):
                 if kind in PLACE_KINDS:
                     size = areas.sizes.get(id(g), {})
                     if places and owed(level, kind, size):
-                        add(row, place_order(kind, name, size), g, name)
+                        add(row, place_order(kind, name, size), g, name, wide_place(level, kind, size))
                 elif km is None or km >= WATER_KM[level]:
                     by_name.setdefault(name, []).append((g, km))
         for name, found in by_name.items():
@@ -1036,7 +1117,7 @@ def parcel_candidates(areas, level, rect, land, lon0, lat0, w, h, places=True):
             else:
                 big = max(gs, key=lambda g: g.area)
                 if big.area >= floor * unit2:
-                    add(row, (-big.area,), areas.middle(big), name)
+                    add(row, (-big.area,), areas.middle(big), name, kinds[0] != 'lake' or big.area >= WIDE_LAKE * unit2)
     return out
 
 
@@ -1045,19 +1126,21 @@ def place_labels(areas, level, cands, own=None):
     clear of the labels given before it in its own parcel and the eight around, and of the
     labels the card's records have there that are of its own rank or a higher one. A name other
     than a place's is not written twice in that neighbourhood. Returns parcel_key ->
-    [(label, icon or None)]: label (type, flags, x, y, text bytes, offset word), icon
-    (icon class, x, y). own: parcel_key -> (texts, lake keys, boxes) of the labels a record has,
+    [(label or None, icon or None)]: label (type, flags, x, y, text bytes, offset word), icon
+    (icon type, x, y); a name has as many of each as its format writes (label_entries). own: parcel_key -> (texts, lake keys, boxes) of the labels a record has,
     where note_labels has not been told of them."""
     w, h = PARCEL[level]
     out = {}
-    for rank, _order, key, lon0, lat0, code, bits, flags, pt, name, icon, off in sorted(cands, key=lambda c: (c[0], c[1], c[9], c[2])):
+    for rank, _order, key, lon0, lat0, row, pt, name, wide in sorted(cands, key=lambda c: (c[0], c[1], c[7], c[2])):
+        code = row[1]
         text = fold(name, areas.unicode)
         have, lakes, boxes = (own or {}).get(key) or (*areas.texts.get(key, ((), ())), ())
         if not text or text in have or (code == LAKE_LABEL and lake_key(text) in lakes):
             continue
         x = max(0, min(UNITS - 1, round((pt.x - lon0) / w * UNITS)))
         y = max(0, min(UNITS - 1, round((pt.y - lat0) / h * UNITS)))
-        b = label_box(x, y, text, off, areas.unicode)
+        entries, icons = label_entries(areas.fmt, level, row, text, wide)
+        b = label_box(x, y, text, entries[0][2], areas.unicode)
         geo = (lon0 + b[0] / UNITS * w, lat0 + b[1] / UNITS * h, lon0 + b[2] / UNITS * w, lat0 + b[3] / UNITS * h, text, rank)
         near = [(level, key[1] + i, key[2] + j) for i in (-1, 0, 1) for j in (-1, 0, 1)]
         given = [o for k in near for o in areas.placed.get(k, ())]
@@ -1067,8 +1150,9 @@ def place_labels(areas, level, cands, own=None):
         if code != PLACE_LABEL and any(o[4] == text for o in given + card):
             continue
         areas.placed.setdefault(key, []).append(geo)
-        out.setdefault(key, []).append(((LABEL_BANDS[level] | bits | code, flags, x, y, text, off),
-                                        None if icon is None else (icon, x, y)))
+        got = out.setdefault(key, [])
+        got += [((typ, flags, x, y, text, off), None) for typ, flags, off in entries]
+        got += [(None, (typ, x, y)) for typ in icons]
     return out
 
 
@@ -1086,13 +1170,14 @@ def plan_labels(areas):
                 size = areas.sizes.get(id(pt), {})
                 if owed(level, kind, size) and areas.inside.contains(pt):
                     key = parcel_key(level, pt.x, pt.y)
-                    cands.append(candidate(row, place_order(kind, name, size), key, key[1] * w - 924, key[2] * h, pt, name))
+                    cands.append(candidate(row, place_order(kind, name, size), key, key[1] * w - 924, key[2] * h, pt, name,
+                                           wide_place(level, kind, size)))
         areas.plan.update(place_labels(areas, level, cands))
 
 
 def new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes=(), taken=()):
     """(labels, icons) of the OSM names one record lacks, decided for this parcel alone:
-    [(type, flags, x, y, text bytes, offset word)] and [(icon class, x, y)]. have: the texts
+    [(type, flags, x, y, text bytes, offset word)] and [(icon type, x, y)]. have: the texts
     the record carries, lakes: lake_key of its lake labels, taken: label_box of the labels it
     has, each with its code_rank after it or else taken for a place's."""
     key = parcel_key(level, lon0, lat0)
@@ -1100,7 +1185,7 @@ def new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes=(), taken
               None, b[4] if len(b) > 4 else 0) for b in taken]
     cands = parcel_candidates(areas, level, rect, land, lon0, lat0, w, h)
     got = place_labels(areas, level, cands, {key: (set(have), set(lakes), boxes)}).get(key, [])
-    return [label for label, _ in got], [icon for _, icon in got if icon is not None]
+    return [label for label, _ in got if label is not None], [icon for _, icon in got if icon is not None]
 
 
 def record_labels(plain):
@@ -1228,7 +1313,7 @@ def tombstone_labels(sec, gone):
 
 
 def with_icons(layer, icons, level, drop, inside):
-    """Layer 25 with icon points [(class, x, y)] added, after the card's own of ICONS are
+    """Layer 25 with icon points [(type, x, y)] added, after the card's own of ICONS are
     dropped where drop is set and inside(x, y) holds. None when the layer is not in a form
     this reads. The plain points stay sorted by class, ahead of the indexed ones."""
     groups = subs_of(layer)
@@ -1237,7 +1322,7 @@ def with_icons(layer, icons, level, drop, inside):
     shapes = [sh for g in groups for sh in g['shapes']]
     plain = [sh for sh in shapes if 'idx' not in sh
              and not (drop and sh['type'] & 0xff in ICONS and inside(*sh['pts'][0]))]
-    plain += [Shape(type=LABEL_BANDS[level] | cls, ref=0xffff, pts=[(x, y)]) for cls, x, y in icons]
+    plain += [Shape(type=typ, ref=0xffff, pts=[(x, y)]) for typ, x, y in icons]
     plain.sort(key=lambda sh: (sh['type'] & 0xff, sh['pts']))
     shapes = plain + [sh for sh in shapes if 'idx' in sh]
     return Sub(kind=0, shapes=shapes)
@@ -1457,7 +1542,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                     key = parcel_key(level, lon0, lat0)
                     if areas.plan is not None:
                         planned = areas.plan.get(key, ())
-                        names = [l for l, _ in planned], [i for _, i in planned if i is not None]
+                        names = [l for l, _ in planned if l is not None], [i for _, i in planned if i is not None]
                     else:
                         have = {e[5].rstrip(b'\0') for e in got[0] if e[0] != ROAD_LABEL}
                         lakes = {lake_key(e[5].rstrip(b'\0')) for e in got[0] if e[0] != ROAD_LABEL and e[0] & 0xff == LAKE_LABEL}
@@ -1739,6 +1824,7 @@ def main(argv):
     areas.max_plain = FORMAT_MAX_PLAIN.get(P.fmt.name, {})
     areas.sites_stay = P.fmt.name in FORMAT_SITES_STAY
     areas.unicode = P.fmt.codec == 'utf-8'
+    areas.fmt = P.fmt.name
     is_lev = lambda path: os.path.basename(path).upper().startswith('LEV')
     if 'names' in areas.themes:
         # every file's own labels and candidates first: a level's names are decided together,
