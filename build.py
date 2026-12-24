@@ -1254,6 +1254,7 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
 
     def cards_step():
         prep()
+        shutil.rmtree(os.path.join(work, 'bg', 'in'), ignore_errors=True)      # a new card has new tiles
         cmd = [py, tool('build_gen_lev.py'), '--config', conf, '--unit', unit, '--slug', slug, work, '--reuse',
                '--number', str(number), '--base', base, '--area', area_arg]
         if B.get('landuse'): cmd += ['--landuse', B['landuse']]
@@ -1277,6 +1278,9 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
         return d
 
     def poi():
+        if 'bg_osm' in post_names():
+            raise SystemExit('the card has its background already, and this step would add to those tiles; '
+                             'run from the cards step')
         os.makedirs(stage, exist_ok=True)
         fresh('poi-' + unit)
         run(py, tool('poi_apply.py'), '--config', conf, work, part, os.path.join(stage, 'poi-' + unit),
@@ -1402,28 +1406,55 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
             '--allow-new', *cfg['allow_leftovers'], env=env)
         finish()
 
+    def post_names():
+        if not os.path.exists(mpart):
+            return []
+        with open(mpart) as f:
+            return [s['name'] for s in json.load(f).get('post_steps', [])]
+
     def background():
-        """bg_osm.py on the finished card's road tiles and coarse file, written back onto the card."""
-        if not B.get('background'):
+        """bg_osm.py on the card's road tiles and coarse file as the addr step left them, written
+        back onto the card. The files are read off the card once and kept (bg/in): a later run
+        draws from them, never from what an earlier run drew."""
+        names = [*cfg['road_tiles'], 'LEV3456R']
+        src, dest = (os.path.join(work, 'bg', d) for d in ('in', 'out'))
+        whole = os.path.join(src, 'whole')      # there once every file of bg/in is
+        kept = os.path.exists(whole)
+        if not kept and 'bg_osm' in post_names():
+            raise SystemExit('the card has a background already and %s does not hold the tiles from before it; '
+                             'run from the cards step' % src)
+        if not kept and not B.get('background'):
             print('no [build] background: the card keeps what the cards step drew')
             return
         os.environ.update(O2C_CONFIG=conf, CARDS_DIR=cards)     # build_gen_lev reads its config on import
         import build_gen_lev as gl
-        names = [*cfg['road_tiles'], 'LEV3456R']
-        src, dest = (os.path.join(work, 'bg', d) for d in ('in', 'out'))
-        for d in (src, dest):
-            shutil.rmtree(d, ignore_errors=True)
-            os.makedirs(d)
-        for n in names:
-            gl.extract(part, 'MAPAL001/%s.DAT' % n, os.path.join(src, n + '.DAT'))
+
+        def put(d):
+            exp = {}
+            for n in names:
+                with open(os.path.join(d, n + '.DAT'), 'rb') as f: data = f.read()
+                exp['MAPAL001/%s.DAT' % n] = (data, None, len(data))
+            if os.path.exists(mpart):       # the files written here take the background and the label with them
+                buildstamp.drop_post_steps(mpart, ('bg_osm', 'version_label'))
+            gl.assemble(part, exp, ['lev', 'tiles'])
+
+        if not B.get('background'):
+            put(src)
+            print('no [build] background: the card has the tiles from before an earlier run\'s background again')
+            stamp('bg_osm_off', '', part)
+            return
+        if not kept:
+            shutil.rmtree(src, ignore_errors=True)
+            os.makedirs(src)
+            for n in names:
+                gl.extract(part, 'MAPAL001/%s.DAT' % n, os.path.join(src, n + '.DAT'))
+            open(whole, 'w').close()
+        shutil.rmtree(dest, ignore_errors=True)
+        os.makedirs(dest)
         relations = sorted({r for a in cfg['areas'].values() for r in a['relations']}, key=str)
         areas_file = background_extract(need_osm(), os.path.join(work, 'bg', 'bg.pickle'), relations, B)
         background_apply(prof, areas_file, B, [(os.path.join(src, n + '.DAT'), os.path.join(dest, n + '.DAT')) for n in names])
-        exp = {}
-        for n in names:
-            with open(os.path.join(dest, n + '.DAT'), 'rb') as f: data = f.read()
-            exp['MAPAL001/%s.DAT' % n] = (data, None, len(data))
-        gl.assemble(part, exp, ['lev', 'tiles'])
+        put(dest)
         stamp('bg_osm', B['background'], part)
 
     def need_osm():

@@ -240,6 +240,15 @@ def append_post_step(manifest_path, name, args, image_path):
         json.dump(m, f, indent=1, ensure_ascii=False)
 
 
+def drop_post_steps(manifest_path, names):
+    """Forget the post steps of these names: their work on the card is about to be written over."""
+    with open(manifest_path) as f:
+        m = json.load(f)
+    m['post_steps'] = [s for s in m.get('post_steps', []) if s['name'] not in names]
+    with open(manifest_path, 'w') as f:
+        json.dump(m, f, indent=1, ensure_ascii=False)
+
+
 def set_fields(manifest_path, **fields):
     """Write top-level fields into an existing manifest."""
     with open(manifest_path) as f:
