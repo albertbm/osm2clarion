@@ -240,6 +240,30 @@ RANK = ('city', 'village', 'lake', 'river', 'natpark', 'park', 'suburb', 'hamlet
         'p_museum', 'p_university', 'p_mall', 'p_fun', 'p_golf', 'p_townhall', 'p_airfield', 'p_cemetery', 'canal', 'stream')
 
 
+PLACE_LABEL = 0x68
+# The smallest town a coarse level names. Stock QY8 (2017 European card) against the OSM places
+# of Finland, Norway and Denmark: level 4 has 45 of 52 cities, 17 of 73 towns of 20,000 or more
+# (the others lie beside a bigger place) and 4 of 99 of 10,000 to 20,000; level 5 has 9 of 12
+# places of 200,000 or more and 2 of 7 of 100,000 to 200,000. A national capital is on both
+# whatever its size (VADUZ, ANDORRA LA VELLA, SAN MARINO, MONACO). Levels 1 to 3 name every
+# city and town: 406 of 477 on level 1, 422 on level 2, 52 of 52 cities and 65 of 77 towns of
+# 20,000 on level 3.
+PLACE_FLOOR = {4: 20000, 5: 200000}
+PLACE_KINDS = ('city', 'town', 'village', 'hamlet')
+
+
+def owed(level, kind, size):
+    """Whether a level names a city or town of this size (a place_size dict)."""
+    if level <= 3 or size.get('capital') or (level == 4 and kind == 'city'):
+        return True
+    return size.get('population', 0) >= PLACE_FLOOR[level]
+
+
+def place_order(kind, name, size):
+    """Sort key of a place: the capital, then the most people, then city before town."""
+    return not size.get('capital'), -size.get('population', 0), PLACE_KINDS.index(kind), name
+
+
 def label_box(x, y, text, off=None):
     wide = len(text) * CHAR_W
     x0 = x if off == BESIDE else x - wide / 2
@@ -976,8 +1000,8 @@ def new_labels(areas, level, rect, land, lon0, lat0, w, h, have, lakes=(), taken
     return out, icons
 
 
-def card_labels(plain):
-    """[(x, y, offset word or None, text)] of the labels a background record carries, its
+def record_labels(plain):
+    """[(type, flags, x, y, offset word or None, text)] of the labels a background record carries, its
     road labels left out; [] where the record or its names section is not in a form this reads."""
     try:
         rec, _fix = parse_whole(split_extra(plain)[0])
@@ -987,7 +1011,12 @@ def card_labels(plain):
     got = read_names(sec) if sec is not None else None
     if got is None:
         return []
-    return [(e[2], e[3], e[4], e[5].rstrip(b'\0')) for e in got[0] if e[0] != ROAD_LABEL]
+    return [(*e[:5], e[5].rstrip(b'\0')) for e in got[0] if e[0] != ROAD_LABEL]
+
+
+def card_labels(plain):
+    """record_labels without the type and flags: [(x, y, offset word or None, text)]."""
+    return [e[2:] for e in record_labels(plain)]
 
 
 def note_labels(areas, plain, level, lon0, lat0, w, h):
