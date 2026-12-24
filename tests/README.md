@@ -124,7 +124,7 @@ default.
 
 ## test_card_check.py
 
-`tools/card_check.py`'s ten rules against hand-built record dicts shaped like
+`tools/card_check.py`'s rules against hand-built record dicts shaped like
 `clarion_rd.parse_record`'s output, not real encoded bytes - enough to catch a rule
 crashing or flipping its pass/fail sense. No card needed; every rule also passes
 vacuously on an empty tile set, which is what a fresh clone exercises.

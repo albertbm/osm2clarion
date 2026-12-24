@@ -976,7 +976,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         # the checks read the finished files and nothing of each other: side by side, and one that
         # fails does not hide what the others find
         checks = []      # (the GB it takes on a country of Poland's size, the command)
-        checks.append((13, tool('card_check.py'), '--tiles', *ours, '--lev', lev_cells, '--roads', roads))
+        checks.append((13, tool('card_check.py'), '--tiles', *ours, '--lev', lev_cells, '--roads', roads, '--profile', prof))
         # with background_level6 the background step draws level 6 (one record for the whole card) from OSM
         redrawn = ['--redrawn', '6'] if B.get('background') and B.get('background_level6') else []
         # where the base card's level 5 crosses a border of a built country, ours must too
@@ -1423,7 +1423,7 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
             raise SystemExit('check failed: ' + '; '.join(bad))
         # a card made from another card's map has no roads.json of its own to be held against
         ways = os.path.join(work, 'roads', 'roads.json')
-        run(py, tool('card_check.py'), '--card', part, '--cells', ','.join(cfg['road_tiles']),
+        run(py, tool('card_check.py'), '--card', part, '--cells', ','.join(cfg['road_tiles']), '--profile', prof,
             *(['--roads', ways] if full and os.path.exists(ways) else []),
             *(['--prev', args['prev']] if args.get('prev') else []), env=env)
         run(py, tool('drive_check.py'), '--card', part, env=env)

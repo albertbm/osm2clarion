@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools'))
 
 import card_check
 import clarion_format
+import rd_encode
 
 
 def node(ncls=0, x=0, y=0, nflags=0, entries=()):
@@ -28,7 +29,7 @@ class TestEmptyInputs(unittest.TestCase):
 
     def test_run_all_on_nothing(self):
         checks = card_check.run_all({}, {}, {}, {}, {})
-        self.assertEqual(len(checks), 26)
+        self.assertEqual(len(checks), 27)
         for c in checks:
             self.assertTrue(c['passed'], c['name'])
 
@@ -527,6 +528,81 @@ class TestNoJunctionOnParcelLine(unittest.TestCase):
         n = node(entries=[entry(cls=0x8000), entry(cls=1), entry(cls=2)])
         r = card_check.check_no_junction_on_parcel_line({(0, 0): dict(nodes=[n])}, {})
         self.assertFalse(r['passed'])
+
+
+class TestParts(unittest.TestCase):
+    """The km outside a level's largest connected part."""
+
+    def link(self, other, metres, cls=8):
+        code, value = rd_encode.scaled(metres)
+        return entry(other=other, id=1, cls=cls, b=code << 12 | value)
+
+    def net(self, island=1000, cls=8):
+        # 3 km of road over a parcel line, and a second road that touches nothing
+        west = dict(nodes=[node(x=100, entries=[self.link(1, 2000)]),
+                           node(x=2047, entries=[self.link(0, 2000), entry(other=0, cls=0xa000)]),
+                           node(x=300, y=900, entries=[self.link(3, island, cls)]),
+                           node(x=400, y=900, entries=[self.link(2, island, cls)])])
+        east = dict(nodes=[node(x=0, entries=[entry(other=1, cls=0xe000), self.link(1, 1000)]),
+                           node(x=500, entries=[self.link(0, 1000)])])
+        return {(3072, 28992): west, (3072, 28993): east}
+
+    def test_parts_are_joined_over_a_parcel_line(self):
+        parts = card_check.net_parts(self.net())
+        self.assertEqual([round(p[0], 3) for p in parts], [3.0, 1.0])
+        lat, lon = parts[1][2]
+        self.assertAlmostEqual(lat, (3072 + 900 / 2048) / 48, places=3)
+        self.assertAlmostEqual(lon, (28992 + 300 / 2048) / 32 - 924, places=3)
+
+    def test_a_ferry_counts_as_a_link_and_is_told_apart(self):
+        parts = card_check.net_parts(self.net(cls=10))
+        self.assertEqual(round(parts[1][1], 3), 1.0)
+
+    def test_a_cut_off_road_over_the_limit_fails(self):
+        r = card_check.check_parts(self.net(island=6000), {}, {}, {}, limits={1: 2.9})
+        self.assertFalse(r['passed'])
+        self.assertEqual(r['counts']['L1 parts'], 2)
+        self.assertEqual(r['counts']['L1 km outside'], 3.0)       # the 6 km island is now the largest part
+        self.assertTrue(card_check.check_parts(self.net(island=6000), {}, {}, {}, limits={1: 3.0})['passed'])
+
+    def test_without_a_profile_limit_the_stock_share_holds(self):
+        r = card_check.check_parts(self.net(), {}, {}, {})
+        self.assertFalse(r['passed'])                             # 1 km of 4 is far above 0.21%
+        self.assertIn('level 1: 1.0 km outside', r['notes'][0])
+
+    def test_a_long_part_is_listed_with_its_place(self):
+        r = card_check.check_parts(self.net(island=2900), {}, {}, {}, limits={1: 10.0})
+        self.assertTrue(r['passed'])
+        self.assertFalse(any('part of' in n for n in r['notes']))
+        net = self.net(island=6000)
+        for k in (0, 1):
+            net[(3072, 28992)]['nodes'][k]['entries'][0] = self.link(1 - k, 8000)
+        r = card_check.check_parts(net, {}, {}, {}, limits={1: 10.0})
+        self.assertTrue(any(n.startswith('level 1 part of 6.0 km') for n in r['notes']), r['notes'])
+
+    def test_a_ferry_on_no_road_is_a_fault_on_every_level_but_4(self):
+        loose = {pc: (rec, None) for pc, rec in self.net(cls=10).items()}
+        self.assertFalse(card_check.check_parts(self.net(cls=10), {}, {}, {})['passed'])
+        self.assertFalse(card_check.check_parts({}, loose, {}, {})['passed'])
+        self.assertFalse(card_check.check_parts({}, {}, {}, loose)['passed'])
+        r = card_check.check_parts({}, {}, loose, {})
+        self.assertTrue(r['passed'], r)
+        self.assertEqual((r['counts']['L4 parts'], r['counts']['L4 km outside'], r['counts']['L4 ferry lines on no road']), (1, 0, 1))
+
+    def test_a_road_apart_on_level_4_still_fails(self):
+        apart = {pc: (rec, None) for pc, rec in self.net().items()}
+        r = card_check.check_parts({}, {}, apart, {})
+        self.assertFalse(r['passed'])
+        self.assertEqual(r['counts']['L4 ferry lines on no road'], 0)
+
+    def test_the_coarse_levels_are_placed_from_the_grid_origin(self):
+        lev4 = {(32, 7): (dict(nodes=[node(entries=[self.link(1, 1000)]), node(x=1024, entries=[self.link(0, 1000)])]), None)}
+        r = card_check.check_parts({}, {}, lev4, {}, origin=(32, 896))
+        self.assertTrue(r['passed'])
+        self.assertEqual(r['counts']['L4 parts'], 1)
+        (km, ferry, (lat, lon)), = card_check.net_parts(card_check.L2nodes(lev4), 64, (32 * 32, 896 * 32))
+        self.assertAlmostEqual(lat, 64.0)
+        self.assertAlmostEqual(lon, -14.0)
 
 
 class TestFieldDiff(unittest.TestCase):
