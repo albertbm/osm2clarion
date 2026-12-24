@@ -23,8 +23,8 @@ Road shapes for the coarse map file: levels 3, 4 and 5 of LEV3456R.DAT.
 Level 3 draws at 2 and 4 km, level 4 at 10 and 16 km, level 5 at 64 km (docs/LEVEL5.md).
 Levels 3 and 4 keep road shapes in their own record, kind 0x00fa in the even pair beside the
 background record; level 5 keeps them as a road block inside the background record. All
-three use the level-2 record layout: eleven layer pairs, roads of classes 3 to 7 in layer 6
-and 0 to 2 in layer 7. Labels are route numbers only, `2=REF` in the background record's
+three use the level-2 record layout: eleven layer pairs, roads of classes 3 to 7 in layer 6,
+0 to 2 in layer 7 and ferries in layer 0. Labels are route numbers only, `2=REF` in the background record's
 names section, one sub-table item per shape: every coarse label on the 2015 card reads that
 way (3,065 at level 5, 13,231 at level 4, 64,902 at level 3).
 
@@ -64,7 +64,16 @@ Y0, X0 = 32, 904
 
 CLASS_CODE = {'motorway': 3, 'motorway_link': 3, 'trunk': 4, 'trunk_link': 4,
               'primary': 5, 'primary_link': 5, 'secondary': 6, 'secondary_link': 6}
-CLASS_CODE3 = dict(CLASS_CODE, tertiary=7, tertiary_link=7)
+CLASS_CODE3 = dict(CLASS_CODE, tertiary=7, tertiary_link=7)   # main()'s old writer only; build() uses road_class
+
+
+def road_class(w):
+    """A way's class on a coarse level: the one it has on level 2. The factory keeps a
+    road's class from level 4 down to 3: of the level-4 shapes of a QY8 factory file
+    matched to a level-3 shape, class 3 is 3 on 71% and 4 on 1%, class 4 is 4 on 65% and
+    5 on 3%, and a ferry is class 10 on 230 of 230."""
+    import fa_encode
+    return fa_encode.CLASSES.get(str(fa_encode.road_kind(w['hw'], w.get('ref'))), fa_encode.DEFAULT)[1]
 
 
 def use_profile(P):
@@ -386,9 +395,10 @@ def factory_shapes(lev):
                         yield L['level'], li, list(s)
 
 
-# OSM highway -> coarse class is CLASS_CODE3 above: the top nibble of shape word 2
+# OSM highway -> coarse class is road_class above: the top nibble of shape word 2.
+# Level 3 draws ferries too: 18,348 class-10 shapes in layer 0 of a QY8 factory file.
 LEVEL_CLASSES = {3: {'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'motorway_link', 'trunk_link',
-                     'primary_link', 'secondary_link', 'tertiary_link'},
+                     'primary_link', 'secondary_link', 'tertiary_link', 'ferry'},
                  4: {'motorway', 'trunk', 'primary', 'secondary'},
                  5: {'motorway', 'trunk', 'primary', 'secondary'}}
 # Douglas-Peucker in metres per level. The quantum is about 12 x 18 m at level 3, 48 x 72 m
@@ -414,7 +424,7 @@ def chains(ways):
     for w in ways:
         d = w.get('dir', 0); ring = w.get('junction') in RINGS
         nodes = [tuple(p) for p in w['nodes']]
-        groups[(CLASS_CODE3[w['hw']], w.get('ref') or w.get('name') or ('way', w['id']), bool(d), ring)].append(
+        groups[(road_class(w), w.get('ref') or w.get('name') or ('way', w['id']), bool(d), ring)].append(
             dict(w, nodes=nodes[::-1] if d < 0 else nodes))
     out = []
     for (cls, key, oneway, ring), gw in groups.items():

@@ -118,6 +118,22 @@ class TestCoarseShapes(unittest.TestCase):
                 dict(id=2, hw='primary', ref='5', nodes=[[2, 0.0], [1, 0.0]], dir=1)]
         self.assertEqual(sorted([p[0] for p in r['nodes']] for r in lev_roads.chains(ways)), [[0, 1], [2, 1]])
 
+    def test_level_3_keeps_the_class_a_road_has_on_levels_2_and_4(self):
+        def cls(hw, ref='1'):
+            return lev_roads.chains([dict(id=1, hw=hw, ref=ref, nodes=[(0, 0), (1, 0)])])[0]['cls']
+        self.assertEqual([cls(h) for h in ('motorway', 'trunk', 'primary', 'secondary', 'tertiary')], [1, 3, 4, 5, 7])
+        self.assertEqual(cls('secondary', None), 6, 'a main street with no number')
+        self.assertEqual(cls('trunk_link'), 3)
+        for hw in ('motorway', 'trunk', 'primary', 'secondary'):
+            self.assertEqual(cls(hw), fa_encode.layer_class(hw, 2)[1], hw)
+
+    def test_level_3_draws_ferries_in_layer_0(self):
+        self.assertIn('ferry', lev_roads.LEVEL_CLASSES[3])
+        cls = lev_roads.chains([dict(id=1, hw='ferry', nodes=[(0, 0), (1, 0)])])[0]['cls']
+        self.assertEqual((cls, lev_roads.layer_of(cls)), (10, 0))
+        unit = lev_roads.road_unit([lev_roads.shape(3, cls, [[(10, 20), (30, 40)]]), lev_roads.shape(3, 3, [[(10, 20), (30, 40)]])])
+        self.assertEqual((unit[1], unit[13]), (1, 1), 'one shape in layer 0, one in layer 6')
+
     def test_level_3_takes_the_roads_direction(self):
         # stock coarse files: level 3 is one-way where level 4 is, 0x4000 along the drawn points
         along = lev_roads.shape(3, 4, [[(10, 20), (30, 40), (50, 60)]], direction=1)

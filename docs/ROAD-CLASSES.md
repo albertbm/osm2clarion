@@ -55,20 +55,28 @@ Layer 7 takes classes 1-2, layer 6 takes 3-7, layer 5 class 8, layer 4 class 9, 
 
 ## The highway mapping
 
-`tools/fa_encode.py` `CLASSES`, with the level-3 and level-4 classes from `tools/lev_roads.py`
-(`CLASS_CODE3` and `CLASS_CODE`):
+`tools/fa_encode.py` `CLASSES`. A road has one class on levels 2 to 5; `lev_roads.road_class`
+reads the level-2 column for level 3:
 
-| OSM `highway` | L1 layer | L1 class | L2 class | L3 class | L4 class |
-|---|---|---|---|---|---|
-| `motorway`, `motorway_link` | 7 | 1 | 1 | 3 | 3 |
-| `trunk`, `trunk_link` | 6 | 3 | 3 | 4 | 4 |
-| `primary`, `primary_link` | 6 | 4 | 4 | 5 | 5 |
-| `secondary`, `secondary_link` | 6 | 5 | 5 | 6 | 6 |
-| `secondary`, `secondary_link` with no `ref` | 6 | 6 | 6 | 6 | 6 |
-| `tertiary`, `tertiary_link` | 6 | 7 | 7 | 7 | n/a |
-| `unclassified`, `residential`, `living_street` | 5 | 8 | 7 | 7 | n/a |
-| `service`, `track` | 4 | 9 | 7, never used | 7 | n/a |
-| anything else | 5 | 8 | 7 | 7 | n/a |
+| OSM `highway` | L1 layer | L1 class | class on levels 2 to 5 |
+|---|---|---|---|
+| `motorway`, `motorway_link` | 7 | 1 | 1 |
+| `trunk`, `trunk_link` | 6 | 3 | 3 |
+| `primary`, `primary_link` | 6 | 4 | 4 |
+| `secondary`, `secondary_link` | 6 | 5 | 5 |
+| `secondary`, `secondary_link` with no `ref` | 6 | 6 | 6 |
+| `tertiary`, `tertiary_link` | 6 | 7 | 7, levels 2 and 3 only |
+| `unclassified`, `residential`, `living_street` | 5 | 8 | 7, level 2 only |
+| `service`, `track` | 4 | 9 | 7, never used |
+| `ferry` | 0 | 10 | 10 |
+| anything else | 5 | 8 | 7 |
+
+Level 3 had its own numbers once, one higher for trunk and primary roads. The factory has
+none: of the level-4 shapes of the QY8 coarse file whose middle point lies on a level-3 shape
+between 55 and 58 N, 9 and 16 E, class 3 is class 3 there on 798 of 1,131 and class 4 on 9,
+class 4 is 4 on 1,363 of 2,109 and 5 on 54, class 6 is 6 on 5,101 of 6,077, and a ferry is
+class 10 on 230 of 230. The rest are mostly classes 6 and 7, the nearest point of a crossing
+road. Level 3 holds 18,348 ferry shapes in layer 0 and classes 0 to 2 in layer 7.
 
 A ramp does not keep the class in this table. The factory has link code 3, the slip road, on
 classes 6 to 9 only: 0 of 49,962 class 0-2 links carry it on QY7 B58R050R and QY8 B48R060R.
@@ -123,14 +131,14 @@ the factory keeps off level 4 (74).
 
 A road that reaches level 2 has the same class at level 1: on the factory tile B30R070R each of the
 36,326 level-2 links steps onto a level-1 link of its own class, the level-1 shape of a link has the
-graph's class (ids pair per class), and classes 8 and 9 hold level-1-only roads. The level-2 layer is 7 for classes 1 and 2, otherwise 6; levels 3 and 4 are always layer 6.
+graph's class (ids pair per class), and classes 8 and 9 hold level-1-only roads. The level-2 layer is 7 for classes 1 and 2, otherwise 6, and levels 3 to 5 follow it.
 Only motorway, trunk and primary reach level 4 by default, and `tertiary` is the lowest value
-that reaches level 3 at all: `lev_roads.py` drops unclassified and below whatever level-3 class
+that reaches level 3 at all: `lev_roads.py` drops unclassified and below whatever class
 the table gives them. `service` is excluded from level 2 by `clarion_profile.L2CLASSES_WIDE`, so its 7
 there never fires. Class follows the road's standard, not its route prefix, since in the 2014
 data every layer-6 class-4 and class-5 level-1 shape carries a route number and nothing
-numbered sits below class 5. `fa_encode.CLASSES` also holds a level-3 column that
-`lev_roads.py` never reads; keep the two in step.
+numbered sits below class 5. The third column of `fa_encode.CLASSES` holds the old level-3
+numbers; nothing reads it.
 
 ## Numbered and unnumbered
 
@@ -139,8 +147,7 @@ factory cards, 260,899 of 260,899 on QY8 and 210,300 of 210,300 on QY7, while cl
 unnumbered: 89,495 of 306,581 on QY8. In Jyväskylä the factory has 79 class-4 and 226 class-3
 level-4 links, all numbered, no class 5, and 90 class-6 links of which 10 are numbered. So a
 `secondary` way with no `ref`, a town's main streets, is class 6 at every level
-(`fa_encode.road_kind`); the level-3 column, read from `roads.json` by `lev_roads.py`, is not
-changed by it.
+(`fa_encode.road_kind`).
 
 ## Which classes reach level 2
 
