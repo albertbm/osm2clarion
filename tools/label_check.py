@@ -1,25 +1,34 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Hold the place, water and POI labels a build drew from OSM against the names they came from.
+"""Hold the place, water and POI labels of a build against OSM and against the stock cards.
 
     label_check.py --names BG.pickle ... --tiles TILE ... [--lev LEV3456R.DAT]
-                   [--base-tiles TILE ... [--base-lev LEV3456R.DAT]] [--json]
+                   [--base-tiles TILE ... [--base-lev LEV3456R.DAT]]
+                   [--before-tiles TILE ... [--before-lev LEV3456R.DAT]] [--json]
 
-BG.pickle is the bg_osm extract of a built country: its outline and its named shapes. With
-background names from OSM, a label inside an outline that is not a road's was written by the
-background step from one of those shapes, unless the base card has the same label at the same
-point (--base-tiles, --base-lev: the card's own, left where no record was redrawn). A label
-passes when a shape at its place has a name that reads as the label, letter for letter, once
-spelt the way the card spells (spelling()). A Danish card that drew VGGEN for Væggen fails here.
+BG.pickle is the bg_osm extract of a built country: its outline and its named shapes. Two
+checks run, each with its own PASS or FAIL line:
 
-A label with no such shape is listed with the name it was most likely drawn for: a shape at
-its place whose name has the same plain letters.
+label_letters: with background names from OSM, a label inside an outline that is not a road's
+was written by the background step from one of those shapes, unless the base card has the same
+label at the same point (--base-tiles, --base-lev: the card's own, left where no record was
+redrawn) or the build's own earlier step wrote it (--before-tiles, --before-lev: a generate
+build's files before the background step, with its sea names). A label passes when a shape at
+its place has a name that reads as the label, letter for letter, once spelt the way the card
+spells (spelling()). A Danish card that drew VGGEN for Væggen fails here. A label with no such
+shape is listed with the name it was most likely drawn for: a shape at its place whose name
+has the same plain letters.
 
-Exit status: 0 when every label has its name, 1 otherwise.
+label_places: every city and town of the extract that a level names (bg_osm.owed) has its place
+label there, at its node. A place may go without one only beside a bigger place whose text
+would meet its own; it is counted and listed, and passes.
+
+Exit status: 0 when both pass, 1 otherwise.
 """
 import argparse
 import collections
 import json
+import math
 import os
 import pickle
 import sys
@@ -66,18 +75,26 @@ def plain(text):
     return ''.join(c for c in unicodedata.normalize('NFKD', text.upper()) if c.isascii() and c.isalnum())
 
 
+def parcel_key(level, lon, lat):
+    """(level, column, row) of the parcel a point lies in; a parcel's own corner gives its own."""
+    w, h = bg_osm.PARCEL[level]
+    return level, math.floor((lon + 924) / w + 1e-6), math.floor(lat / h + 1e-6)
+
+
 def card_labels(path, lev=False):
-    """[(level, lon, lat, text bytes)] of the labels of a tile's or the coarse file's background
-    records, road labels left out."""
+    """(format, labels, parcels) of a tile's or the coarse file's background records: the labels
+    as (level, lon, lat, text bytes, type, flags, offset word or None), road labels left out,
+    and the parcel_key of every record."""
     with TileScan(path) as t:
         fmt = t.fmt
     with open(path, 'rb') as f:
         d = f.read()
-    out = []
+    out, parcels = [], set()
     for level, (lon0, lat0, w, h), rec, _store in bg_osm.read_file(d, lev, fmt)[0]:
-        for x, y, _off, text in bg_osm.card_labels(rec):
-            out.append((level, lon0 + x / bg_osm.UNITS * w, lat0 + y / bg_osm.UNITS * h, text))
-    return fmt, out
+        parcels.add(parcel_key(level, lon0, lat0))
+        for typ, flags, x, y, off, text in bg_osm.record_labels(rec):
+            out.append((level, lon0 + x / bg_osm.UNITS * w, lat0 + y / bg_osm.UNITS * h, text, typ, flags, off))
+    return fmt, out, parcels
 
 
 class Names:
@@ -87,6 +104,7 @@ class Names:
         import numpy
         import shapely
         self.outlines, self.names, boxes = [], [], []
+        self.places = []        # (kind, name, lon, lat, place_size) of the cities and towns
         kinds = {k for r in bg_osm.LABELS for k in r[0]}
         for p in paths:
             with open(p, 'rb') as f:
@@ -95,6 +113,10 @@ class Names:
             shapely.prepare(g)
             self.outlines.append(g)
             named = [(it[1], it[2]) for it in d['items'] if len(it) > 2 and it[2] and it[0] in kinds]
+            for it in d['items']:
+                if it[0] in ('city', 'town') and len(it) > 2 and it[2]:
+                    pt = shapely.from_wkb(it[1])
+                    self.places.append((it[0], it[2], pt.x, pt.y, it[3] if len(it) > 3 else {}))
             del d
             boxes.append(shapely.bounds(shapely.from_wkb([b for b, _ in named])).reshape(-1, 4))
             self.names += [n for _, n in named]
@@ -126,8 +148,8 @@ def check(labels, names, codec, base=()):
     if not labels:
         return st, bad
     inside = names.inside(numpy.array([l[1] for l in labels]), numpy.array([l[2] for l in labels]))
-    base = set(base)
-    for (level, lon, lat, raw), ours in zip(labels, inside):
+    base = {b[:4] for b in base}
+    for (level, lon, lat, raw, *_form), ours in zip(labels, inside):
         if not ours:
             st['outside the built countries'] += 1
             continue
@@ -146,6 +168,51 @@ def check(labels, names, codec, base=()):
     return st, bad
 
 
+def check_places(labels, parcels, names, codec, levels, slots=()):
+    """(counts, missing, gave way) of the cities and towns inside the outlines that a level owes
+    a place label and has none for: [(level, kind, name, lon, lat, people, why)]; for one that
+    gave way, why names the bigger place. parcels: the parcel_key of every background record
+    read; levels: the levels the files given hold."""
+    import numpy
+    st, bad, gave = collections.Counter(), [], []
+    here = names.inside(numpy.array([p[2] for p in names.places]), numpy.array([p[3] for p in names.places]))
+    places = sorted((p for p, ours in zip(names.places, here) if ours), key=lambda p: bg_osm.place_order(p[0], p[1], p[4]))
+    at = collections.defaultdict(list)
+    for level, lon, lat, raw, typ, *_ in labels:
+        if typ & 0xff == bg_osm.PLACE_LABEL:
+            at[level, raw.decode(codec, 'replace')].append((lon, lat))
+    for level in sorted(levels):
+        w, h = bg_osm.PARCEL[level]
+        wide, high = bg_osm.CHAR_W * w / bg_osm.UNITS, bg_osm.CHAR_H * h / bg_osm.UNITS
+        named = []      # (lon, lat, letters, name) of the bigger places that have their label
+        for kind, name, lon, lat, size in places:
+            if not bg_osm.owed(level, kind, size):
+                continue
+            st['owed'] += 1
+            text = spelling(name, codec, slots)
+            if any(abs(x - lon) <= MARGIN[level] and abs(y - lat) <= MARGIN[level] for x, y in at.get((level, text), ())):
+                named.append((lon, lat, len(text), name))
+                st['named'] += 1
+                continue
+            people = size.get('population')
+            if parcel_key(level, lon, lat) not in parcels:
+                bad.append((level, kind, name, lon, lat, people, 'no background record read there'))
+                continue
+            # wherever either text starts, the two would meet
+            beside = next((big for x, y, n, big in named if abs(x - lon) < max(n, len(text)) * wide and abs(y - lat) < high), None)
+            if beside is not None:
+                st['gave way to a bigger place'] += 1
+                gave.append((level, kind, name, lon, lat, people, beside))
+                continue
+            bad.append((level, kind, name, lon, lat, people, 'no label'))
+    st['missing'] = len(bad)
+    return st, bad, gave
+
+
+def counts(st):
+    return ' '.join('%s=%d' % (k.replace(' ', '_').replace("'", ''), v) for k, v in st.items())
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--names', nargs='+', required=True, help='the bg_osm extract of each built country')
@@ -153,20 +220,27 @@ def main(argv):
     ap.add_argument('--lev')
     ap.add_argument('--base-tiles', nargs='*', default=[], help='the base card\'s tiles of the same cells')
     ap.add_argument('--base-lev')
+    ap.add_argument('--before-tiles', nargs='*', default=[], help='the build\'s tiles before its background step')
+    ap.add_argument('--before-lev')
     ap.add_argument('--json', action='store_true')
     args = ap.parse_args(argv)
-    labels, base, fmt = [], [], None
+    labels, base, before, parcels, levels, fmt = [], [], [], set(), set(), None
     for path, lev in [(p, False) for p in args.tiles] + [(args.lev, True)] * bool(args.lev):
-        fmt, got = card_labels(path, lev)
+        fmt, got, cells = card_labels(path, lev)
         labels += got
+        parcels |= cells
+        levels |= {3, 4, 5} if lev else {1, 2}
     if fmt is None:
         ap.error('no tile and no --lev')
     for path, lev in [(p, False) for p in args.base_tiles] + [(args.base_lev, True)] * bool(args.base_lev):
         base += card_labels(path, lev)[1]
+    for path, lev in [(p, False) for p in args.before_tiles] + [(args.before_lev, True)] * bool(args.before_lev):
+        before += card_labels(path, lev)[1]
     slots = set(clarion_format.MAP_LETTERS.values())
-    st, bad = check(labels, Names(args.names, fmt.codec, slots), fmt.codec, base)
+    names = Names(args.names, fmt.codec, slots)
+    st, bad = check(labels, names, fmt.codec, base + before)
     ok = not bad
-    print('[%s] label_letters  %s' % ('PASS' if ok else 'FAIL', ' '.join('%s=%d' % (k.replace(' ', '_').replace("'", ''), v) for k, v in st.items())))
+    print('[%s] label_letters  %s' % ('PASS' if ok else 'FAIL', counts(st)))
     lost = [b for b in bad if b[4]]
     for level, lon, lat, text, name in lost[:30]:
         print('    level %d %.4f,%.4f: %s drawn for %s (want %s)' % (level, lat, lon, text, name, spelling(name, fmt.codec, slots)))
@@ -177,8 +251,19 @@ def main(argv):
         print('    level %d %.4f,%.4f: %s has no shape of that name there' % (level, lat, lon, text))
     if len(rest) > 30:
         print('    ... and %d more with no shape of that name' % (len(rest) - 30))
+    pst, missing, gave = check_places(labels, parcels, names, fmt.codec, levels, slots)
+    print('[%s] label_places   %s' % ('FAIL' if missing else 'PASS', counts(pst)))
+    for level, kind, name, _lon, _lat, people, beside in gave[:40]:
+        print('    level %d: %s %s (%s people) gave way to %s' % (level, kind, name, people if people is not None else 'no count of', beside))
+    if len(gave) > 40:
+        print('    ... and %d more gave way' % (len(gave) - 40))
+    for level, kind, name, lon, lat, people, why in missing[:60]:
+        print('    level %d %.4f,%.4f: %s %s (%s people): %s' % (level, lat, lon, kind, name, people if people is not None else 'no count of', why))
+    if len(missing) > 60:
+        print('    ... and %d more' % (len(missing) - 60))
+    ok = ok and not missing
     if args.json:
-        print(json.dumps(dict(passed=ok, counts=st, bad=bad[:1000]), ensure_ascii=False))
+        print(json.dumps(dict(passed=ok, counts=st, bad=bad[:1000], places=pst, missing=missing[:1000], gave_way=gave[:1000]), ensure_ascii=False))
     return 0 if ok else 1
 
 

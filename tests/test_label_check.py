@@ -71,6 +71,62 @@ class TestLabels(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE, 'needs shapely')
+class TestPlaces(unittest.TestCase):
+    """Cities and towns at 64 N; a level-3 parcel is half a degree wide."""
+    BIG = ('city', Point(-21.94, 64.146), 'Reykjavík', dict(population=139804, capital=True))
+    NEXT = ('town', Point(-21.96, 64.07), 'Hafnarfjörður', dict(population=32398))
+    FAR = ('town', Point(-18.09, 65.68), 'Akureyri', dict(population=20067))
+    SMALL = ('town', Point(-22.08, 64.317), 'Akranes', dict(population=8429))
+
+    def names(self, items):
+        with tempfile.NamedTemporaryFile(suffix='.pickle', delete=False) as f:
+            pickle.dump(dict(inside=box(-25, 63, -13, 67).wkb, items=[(k, g.wkb, n, size) for k, g, n, size in items]), f)
+        self.addCleanup(os.unlink, f.name)
+        return label_check.Names([f.name], 'utf-8')
+
+    def label(self, level, place, typ=0x8068):
+        return (level, place[1].x, place[1].y, place[2].upper().encode(), typ, 0x4800, 0x34d9)
+
+    def run_check(self, labels, levels, items=None):
+        items = items or [self.BIG, self.NEXT, self.FAR, self.SMALL]
+        parcels = {label_check.parcel_key(level, it[1].x, it[1].y) for it in items for level in levels}
+        return label_check.check_places(labels, parcels, self.names(items), 'utf-8', levels)
+
+    def test_every_city_and_town_named_passes(self):
+        st, bad, gave = self.run_check([self.label(3, p) for p in (self.BIG, self.NEXT, self.FAR, self.SMALL)], {3})
+        self.assertEqual((bad, st['owed'], st['named']), ([], 4, 4))
+
+    def test_a_town_without_its_label_fails(self):
+        st, bad, gave = self.run_check([self.label(3, p) for p in (self.BIG, self.FAR, self.SMALL)], {3})
+        self.assertEqual([(b[0], b[2], b[6]) for b in bad], [(3, 'Hafnarfjörður', 'no label')])
+
+    def test_a_label_of_another_kind_or_place_does_not_count(self):
+        labels = [self.label(3, self.BIG), self.label(3, self.NEXT, 0x8088), (3, -21.0, 64.07, 'AKUREYRI'.encode(), 0x8068, 0x4800, 0x34d9)]
+        st, bad, gave = self.run_check(labels, {3}, [self.BIG, self.NEXT, self.FAR])
+        self.assertEqual([b[2] for b in bad], ['Hafnarfjörður', 'Akureyri'])
+
+    def test_a_coarse_level_owes_the_big_places_only(self):
+        # level 4: the capital, a city, and towns of 20,000; level 5: the capital and places of 200,000
+        st, bad, gave = self.run_check([], {4, 5})
+        self.assertEqual(sorted((b[0], b[2]) for b in bad),
+                         [(4, 'Akureyri'), (4, 'Hafnarfjörður'), (4, 'Reykjavík'), (5, 'Reykjavík')])
+        self.assertEqual(st['gave way to a bigger place'], 0)
+
+    def test_a_place_may_give_way_to_a_bigger_one_beside_it_only(self):
+        # on level 4 Hafnarfjörður is 8.5 km from Reykjavík's label, inside its text; Akureyri is not
+        st, bad, gave = self.run_check([self.label(4, self.BIG)], {4})
+        self.assertEqual(([b[2] for b in bad], st['gave way to a bigger place']), (['Akureyri'], 1))
+        self.assertEqual([(g[0], g[2], g[6]) for g in gave], [(4, 'Hafnarfjörður', 'Reykjavík')])
+        # a smaller place's label gives no leave
+        st, bad, gave = self.run_check([self.label(4, self.NEXT)], {4})
+        self.assertEqual([b[2] for b in bad], ['Reykjavík', 'Akureyri'])
+
+    def test_a_level_with_no_record_at_the_place_fails(self):
+        st, bad, gave = label_check.check_places([], set(), self.names([self.BIG]), 'utf-8', {5})
+        self.assertEqual([b[6] for b in bad], ['no background record read there'])
+
+
+@unittest.skipUnless(HAVE, 'needs shapely')
 class TestBorderLevel5(unittest.TestCase):
     """Two countries side by side at 60 N, the border at 11 E; a unit is 0.001 degrees."""
     A, B = box(10, 60, 11, 61), box(11, 60, 12, 61)
