@@ -153,7 +153,7 @@ class TestWholeFile(unittest.TestCase):
         a.border = True
         card = [(lv, g, p) for lv, g, p, _s in bg_osm.tile_parcels(clarion_tile.read_tile(self.d), self.fmt)][0]
         ahead = bg_osm.redraw(a, card[2], card[0], *card[1], bg_osm.new_stats(), draw_only=True)
-        self.assertEqual(len(some(ahead)), 5)
+        self.assertEqual(len(some(ahead)), 6)
         got = bg_osm.redraw(a, card[2], card[0], *card[1], bg_osm.new_stats(), ahead)
         a2 = areas_of(self, [self.wood(4)], inside=box(lon0 - 1, lat0 - 1, lon0 + 1, lat0 + 1))
         a2.border = True
@@ -408,7 +408,9 @@ class TestRedraw(unittest.TestCase):
 
 
     def test_qy8_thinning_stops_with_the_site_kinds_left(self):
-        self.assertEqual(bg_osm.FORMAT_MAX_PLAIN, {'x08-03': {1: 82000, 2: 170000}})
+        # each level's limit is the stock card's largest record of that level
+        self.assertEqual(bg_osm.FORMAT_MAX_PLAIN, {'x08-03': {1: 82000, 2: 170000, 3: 249000, 4: 262000, 5: 181000, 6: 43000},
+                                                   'x08-02': {3: 216000, 4: 256000, 5: 178000}})
         w = W / 2048
         a = self.areas([('sports', box(LON + 200 * w, LAT + 0.2 * H, LON + 900 * w, LAT + 0.4 * H)),
                         ('park', box(LON + 200 * w, LAT + 0.5 * H, LON + 260 * w, LAT + 0.5 * H + 40 * H / 2048))])
@@ -572,32 +574,67 @@ class TestNewLabels(unittest.TestCase):
         self.assertEqual(st['names_added'], 3)
         self.assertIsNone(bg_osm.redraw(a, new, 1, LON, LAT, W, H, bg_osm.new_stats()))   # a second pass adds nothing
 
-    def test_names_dropped_to_fit_are_not_counted_or_reserved(self):
+    def test_a_thinned_record_keeps_its_names(self):
         from shapely.geometry import Point
         plain = record({7: [sq(10, 10, 100, 100, 0xc115)]})
-        for thin in (False, True):
-            with self.subTest(thin=thin):
-                items = [('p_museum', Point(LON + 0.9 * W, LAT + 0.5 * H), 'Muzeum'),
-                         ('p_museum', Point(LON + 1.1 * W, LAT + 0.5 * H), 'Muzeum')]
-                if thin:
-                    items.append(('forest', geo(200, 200, 600, 600)))
-                a = areas_of(self, items, themes=('green', 'names'))
-                key = (1, round(LON / W), round(LAT / H))
-                prior = (LON, LAT, LON, LAT, b'PRIOR')
-                a.placed[key] = [prior]
-                st = bg_osm.new_stats()
-                with mock.patch.object(bg_osm, 'MAX_PLAIN', len(plain)):
-                    new = bg_osm.redraw(a, plain, 1, LON, LAT, W, H, st)
-                self.assertEqual(st['thinned'] > 0, thin)
-                self.assertEqual(st['kept_big'], 0 if thin else 1)
-                self.assertFalse(parsed(new or plain)['sections'].get('names'))
-                self.assertEqual((st['names_added'], st['icons_added']), (0, 0))
-                self.assertEqual(a.placed[key], [prior])
-                # The same name in the next parcel is still eligible for placement.
-                rect = box(LON + W, LAT, LON + 2 * W, LAT + H)
-                labels, icons = bg_osm.new_labels(a, 1, rect, rect, LON + W, LAT, W, H, set())
-                self.assertEqual([label[4] for label in labels], [b'MUZEUM'])
-                self.assertEqual(len(icons), 1)
+        items = [('p_museum', Point(LON + 0.5 * W, LAT + 0.5 * H), 'Muzeum'), ('village', Point(LON + 0.5 * W, LAT + 0.8 * H), 'Lipa')]
+        woods = [('forest', geo(200 + 300 * i, 200, 400 + 300 * i, 400)) for i in range(4)]
+        a = areas_of(self, items + woods, themes=('green', 'names'))
+        full = some(bg_osm.redraw(a, plain, 1, LON, LAT, W, H, bg_osm.new_stats()))
+        a = areas_of(self, items + woods, themes=('green', 'names'))
+        st = bg_osm.new_stats()
+        with mock.patch.object(bg_osm, 'MAX_PLAIN', len(full) - 8):
+            new = some(bg_osm.redraw(a, plain, 1, LON, LAT, W, H, st))
+        self.assertGreater(st['thinned'], 0)
+        self.assertLess(len(new), len(full))
+        self.assertEqual([e[5] for e in bg_osm.record_labels(new)], [b'LIPA', b'MUZEUM'])
+        self.assertEqual((st['names_added'], st['icons_added'], st['kept_big']), (2, 2, 0))
+
+    def test_names_of_a_record_that_stays_are_not_counted_or_reserved(self):
+        from shapely.geometry import Point
+        plain = record({7: [sq(10, 10, 100, 100, 0xc115)]})
+        a = areas_of(self, [('p_museum', Point(LON + 0.9 * W, LAT + 0.5 * H), 'Muzeum'),
+                            ('p_museum', Point(LON + 1.1 * W, LAT + 0.5 * H), 'Muzeum')], themes=('green', 'names'))
+        st = bg_osm.new_stats()
+        with mock.patch.object(bg_osm, 'MAX_PLAIN', len(plain)):
+            # nothing of ours to thin: the record stays the card's, without the name
+            self.assertIsNone(bg_osm.redraw(a, plain, 1, LON, LAT, W, H, st))
+        self.assertEqual((st['kept_big'], st['thinned'], st['names_added'], st['icons_added']), (1, 0, 0, 0))
+        # the same name in the next parcel is still free
+        rect = box(LON + W, LAT, LON + 2 * W, LAT + H)
+        labels, icons = bg_osm.new_labels(a, 1, rect, rect, LON + W, LAT, W, H, set())
+        self.assertEqual(([label[4] for label in labels], len(icons)), ([b'MUZEUM'], 1))
+
+    def test_wood_is_thinned_before_water(self):
+        plain = record({})
+        shapes = [('forest', geo(200, 200, 400, 400)), ('forest', geo(600, 200, 900, 500)), ('lake', geo(200, 1000, 300, 1100)),
+                  ('lake', geo(600, 1000, 900, 1300))]
+        a = areas_of(self, shapes, themes=('green', 'water'))
+        full = some(bg_osm.redraw(a, plain, 1, LON, LAT, W, H, bg_osm.new_stats()))
+        count = lambda rec, li: sum(len(g['shapes']) for g in bg_osm.subs_of(parsed(rec)['layers'].get(li)))
+        self.assertEqual((count(full, 3), count(full, 7)), (2, 2))
+        a = areas_of(self, shapes, themes=('green', 'water'))
+        st = bg_osm.new_stats()
+        with mock.patch.object(bg_osm, 'MAX_PLAIN', len(full) - 8):
+            new = some(bg_osm.redraw(a, plain, 1, LON, LAT, W, H, st))
+        # the small wood went, both lakes are there
+        self.assertEqual((count(new, 3), count(new, 7)), (1, 2))
+
+    def test_a_coarse_level_names_the_big_places(self):
+        from shapely.geometry import Point
+        places = [('city', Point(17.3, 51.2), 'Miasto', dict(population=20067)),
+                  ('town', Point(17.3, 51.6), 'Duze', dict(population=22697)),
+                  ('town', Point(17.3, 51.9), 'Male', dict(population=8429)),
+                  ('town', Point(17.7, 51.9), 'Stolica', dict(population=900, capital=True))]
+        a = areas_of(self, places, themes=('names',))
+        for level, want in ((3, [b'DUZE', b'MALE', b'MIASTO', b'STOLICA']), (4, [b'DUZE', b'MIASTO', b'STOLICA']), (5, [b'STOLICA'])):
+            w, h = bg_osm.PARCEL[level]
+            got = []
+            for key in sorted({bg_osm.parcel_key(level, p[1].x, p[1].y) for p in places}):
+                lon0, lat0 = key[1] * w - 924, key[2] * h
+                rect = box(lon0, lat0, lon0 + w, lat0 + h)
+                got += [l[4] for l in bg_osm.new_labels(a, level, rect, rect, lon0, lat0, w, h, set())[0]]
+            self.assertEqual(sorted(got), want, level)
 
     def test_a_waterway_is_as_long_as_its_joined_ways(self):
         from shapely.geometry import Point
