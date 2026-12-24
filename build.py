@@ -355,6 +355,13 @@ def label_card(part, out):
     return label
 
 
+def label_name(B, out):
+    """Stop before any step runs when [build] version_label is set and OUT gives no label."""
+    if B.get('version_label'):
+        import version_label
+        version_label.label_for(out)
+
+
 def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=None, cws=(None, None), local=None,
                partners=(), host=None, recipe=None, replace=False):
     """The steps for a profile in area mode: factory tiles stay, one area's roads are rebuilt.
@@ -387,6 +394,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     cells = list(dict.fromkeys(own_cells + [c for _, QA, _, _ in others for c in QA['cells']]))
     relations = A['relations'] + [r for _, QA, _, _ in others for r in QA['relations']]
     B = merge(P.raw, local or {}).get('build', {})    # the local file's [build] wins
+    label_name(B, out)
     j = lambda *a: os.path.join(work, *a)
     js = lambda *a: os.path.join(host or work, *a)     # what a partner reads of its host
     outmap = js('MAPAL001')
@@ -1246,6 +1254,7 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
     if not m or os.path.basename(os.path.dirname(out)) != 'builds':
         raise SystemExit('--out must be CARDS/builds/%s-NNN-%s-SLUG.img' % (naming['prefix'], '|'.join(naming['units'])))
     number, unit, slug = int(m.group(1)), m.group(2), m.group(3)
+    label_name(B, out)
     cards = os.path.dirname(os.path.dirname(out))
     os.makedirs(os.path.dirname(out), exist_ok=True)
     manifest = out[:-4] + '.manifest.json'
