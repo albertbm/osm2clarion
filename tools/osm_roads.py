@@ -60,7 +60,7 @@ def all_ways(pbf):
                             oneway=w.tags.get('oneway'), junction=w.tags.get('junction'), dir=oneway(w.tags),
                             maxspeed=w.tags.get('maxspeed'), nodes=pts))
             if w.tags.get('int_ref'): out[-1]['int_ref'] = w.tags.get('int_ref')
-            d = dest_tags(w.tags)
+            d = dest_tags(w.tags, out[-1])
             if d: out[-1]['dest'] = d
             d = lane_tags(w.tags)
             if d: out[-1]['lane'] = d
@@ -220,9 +220,19 @@ DEST = ('destination', 'destination:ref', 'destination:int_ref', 'destination:re
         'junction:ref')
 
 
-def dest_tags(t):
-    """The signpost tags of a way, or None; rd_build --signposts turns them into section 4."""
+def dest_tags(t, way=None):
+    """The signpost tags of a way, or None; rd_build --signposts turns them into section 4.
+
+    With `way`, a way's dict, the `:forward` and `:backward` forms are read too: on a
+    one-way way they fill what the plain tags leave out, on a two-way way they go in
+    dest_fwd and dest_back, for travel along the way's nodes and against them."""
     d = {k: t[k] for k in DEST if k in t}
+    if way is not None:
+        fwd, back = ({k: t[k + ':' + side] for k in DEST if k + ':' + side in t} for side in ('forward', 'backward'))
+        if way.get('dir'): d = {**(fwd if way['dir'] > 0 else back), **d}
+        else:
+            if fwd: way['dest_fwd'] = fwd
+            if back: way['dest_back'] = back
     return d or None
 
 
@@ -600,13 +610,14 @@ def select(pbf, inside, cross, public=True, g=None, at_border=False, water=False
         wet = water_runs(pts, inside, cross) if water and at_border and hw == 'ferry' and len(pts) >= 2 else []
         if wet: why['ferry stretches past the border'] += len(wet)
         if not runs and not wet: continue
-        ow = oneway(t); d = dest_tags(t); ln = lane_tags(t)
+        ow = oneway(t); ln = lane_tags(t)
         for r in runs + wet:
             out.append(dict(id=wid, hw=hw, name=t.get('name'), ref=t.get('ref'),
                             oneway=t.get('oneway'), junction=t.get('junction'),
                             dir=ow, maxspeed=t.get('maxspeed'), nodes=[list(p) for p in r]))
             if any(r is x for x in wet): out[-1]['water'] = True
             if t.get('int_ref'): out[-1]['int_ref'] = t['int_ref']    # Finland: ref=29, int_ref=E 4
+            d = dest_tags(t, out[-1])
             if d: out[-1]['dest'] = d
             if ln: out[-1]['lane'] = ln
     why['destination inherited by a feeder link'] = inherit_dest(out)

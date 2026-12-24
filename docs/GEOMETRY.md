@@ -383,6 +383,19 @@ replaces, the straightest road within 100 degrees and never a ramp, fits 79%. Ov
 of the cards, slip or not, 9% of approaches turn more than 100 degrees and the count thins
 out evenly to 160.
 
+A sign also points into an ordinary road: on tile `B50R058R.DAT` of the ZE1's factory QY8 card the
+out link is a plain road on 12,060 of 18,307 sign entries, a carriageway on 2,328 and a slip
+on 3,700. `rd_build.py` signs a road that carries OSM destination tags at the node its way
+starts from, for the travel the tags name: the plain tags on a one-way road, `:forward` and
+`:backward` on a two-way one. `destination:lanes` is not read. The approaches follow the
+ramp rule, and a ramp that arrives counts. What the factory does there is less regular than
+at a slip. Of 8,222 signed plain out links the straightest arm is signed on 5,874 (71%), and
+the rule gives the factory's set on 3,489 (42%); every arm that can arrive is signed on
+3,339 and the straightest alone on 4,009. By arm, a plain road that arrives is signed on
+4,204 of 6,517 where it is the straightest and 3,983 of 7,216 where it is not, a slip that
+turns onto the road on 683 of 725. So the factory signs some approaches of a junction and
+not others, by a rule the geometry does not show, and ours signs more of them.
+
 Lanes hang on the in link's node record instead. Its sub-record has `0x4000` in word 12
 and, after the key, the offset E of an extended record. Two zero words sit between the
 last sub-record and the first extended record. At E come five (offset, count) pairs, of
