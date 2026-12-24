@@ -228,7 +228,7 @@ LABELS = [
     (('village',), 0x68, 0, 0x4800, (1, 2), None, 0x0c, 0x0c00),
     (('hamlet',), 0x68, 0, 0x4800, (1,), None, 0x0c, 0x0c00),
     (('suburb',), 0x69, 0x100, 0x4800, (1,), None, None, 0x2c00),
-    (('p_airport',), 0x91, 0, 0x4800, (1, 2), None, 0x26, 0x2c00),
+    (('p_airport',), 0x91, 0, 0x4800, (1, 2, 3), None, 0x26, 0x2c00),
     (('p_airfield',), 0xa0, 0, 0x4800, (1,), None, 0x31, 0x2c00),
     (('p_golf',), 0x90, 0, 0x4800, (1, 2), None, 0x1e, 0x2c00),
     (('p_mall',), 0x92, 0, 0x4800, (1,), None, 0x20, 0x2c00),
@@ -247,8 +247,15 @@ ICON_LAYER = 25
 # names are decided together (plan_labels): the kinds in the order of RANK, within a kind the
 # biggest first, each against the names given before it in its own parcel and the eight around.
 # So a town keeps its name beside a museum's whichever record is redrawn first, and of two
-# towns too close for both the bigger is named.
+# towns too close for both the bigger is named. An airport with an IATA code comes first: it is
+# named on every level that names airports, and a town beside it takes another place.
+# QY8 decides each band by itself, the near band with letters half as wide in parcel units
+# (stock's labels start to meet at the same letter width on both bands once the near band's
+# is halved), and tries under and over the icon before it gives a name up. A letter is as wide
+# on the screen at every latitude, so it takes more parcel units in the north (stretch).
 CHAR_W, CHAR_H = 80, 130
+CHAR_LAT = 52               # where CHAR_W was measured: a parcel unit is narrower on the ground further north
+MAX_LETTERS = 36            # the longest name on the stock QY8 tiles; a longer one is left out there
 BESIDE = 0x2c00             # QY7, this offset word: the text starts beside its icon; others are centred on the point
 # How a format writes a label (label_entries). The 2011 QY7 card gave LABELS its type bits and
 # offset words. Three things the 2014 QY7 card (coarse file and ten Nordic tiles) settles
@@ -260,33 +267,60 @@ BESIDE = 0x2c00             # QY7, this offset word: the text starts beside its 
 # per band, the wider band's first, with no bit 0x100, and an icon point per band. The offset
 # word of a label with an icon is 0x34d9 on levels 1 to 3 (110,297 of 304,809 place labels on
 # level 1, then 0x35d9 and 0x34d8) and 0x33da on levels 4 and 5 (621 of 1,999); it is the same
-# for 3 letters as for 22, so the text starts beside the icon. A label without an icon (suburb,
-# cemetery) has its text centred: the high byte is minus 13.15 a letter (3 letters -39, 9
-# letters -118) and the low byte -39; from 10 letters the font is half the size (-6.57 a
-# letter, -19), from 20 a third (-13).
+# for 3 letters as for 22, so the text starts beside the icon. Where that place is taken the
+# text goes under the icon (0xe68a: one letter west, one line south; 0xe68d on levels 4 and 5)
+# or over it (0xe627). Of the level-2 place labels 136,103 are beside, 33,545 under and 26,813
+# over; golf courses 1,467, 386 and 347. Counting the labels that meet another under either
+# reading of the low byte says negative is south: on the wide band of the Oslo tile's level 2,
+# 384 of 7,074 beside labels meet one against 1,970 the other way. A band has its own choice:
+# OS is under its icon at 1 km and beside it at 500 m.
+# A label without an icon (suburb, cemetery) has its text centred: the high byte is minus 13.15
+# a letter (3 letters -39, 9 letters -118) and the low byte -39. Ten letters no longer fit a
+# signed byte, so bits 12 to 14 of the label's x word hold k and both bytes are divided by
+# k + 1: k is the letters over ten (7,576 suburb and 3,693 cemetery labels: the bytes times
+# k + 1 give -13.1 a letter and -39 for every k).
 BESIDE_L1 = 0x2d00
 QY8 = 'x08-03'
 QY8_OFFSET = {1: 0x34d9, 2: 0x34d9, 3: 0x34d9, 4: 0x33da, 5: 0x33da}
+QY8_UNDER = {1: 0xe68a, 2: 0xe68a, 3: 0xe68a, 4: 0xe68d, 5: 0xe68d}
+QY8_OVER = {1: 0xe627, 2: 0xe627, 3: 0xe627, 4: 0xe627, 5: 0xe627}
 QY8_LETTER = 26.3           # a letter's width in the units of the offset word's high byte
+QY8_LINE = 79               # a line's height in the units of its low byte
+X_BITS = 0x7ff              # a label's place in its x word; the offset scale k sits above it
+X_SCALE = 12
 # On the wider band stock QY8 has every place on levels 1 and 2, and on level 3 the big ones
 # (Finland, Norway, Denmark: 25 of the 29 named towns of 15,000 to 20,000 people, 15 of 33 of
 # 10,000 to 15,000, 8 of 89 of 5,000 to 10,000); the 2014 QY7 card the same (0xa068 against
 # 0x8068). A lake is there from about 150,000 square parcel units (Helsinki tile, level 1:
 # median 0.32 km2 on both bands against 0.05 km2 on the near one alone; level 2: 4.7 against
 # 0.8) and never on level 3 (1,781 labels, all 0x8088). Suburb, cemetery and park-area names
-# are mostly on the near band alone (23%, 44%, 26% on both).
+# are mostly on the near band alone (23%, 44%, 26% on both). Level 3 names an airport on the
+# near band alone (310 labels, none on the wide band).
 WIDE_PLACE, WIDE_LAKE = 15000, 150000
 QY8_NEAR_ONLY = ('suburb', 'p_cemetery', 'natpark')
+QY8_NEAR_ONLY_AT = {3: ('lake', 'p_airport')}
 
 
 def s8(b):
     return b - 256 if b > 127 else b
 
 
+def offset_scale(letters):
+    """k of a centred QY8 label: its offset bytes are the offset over k + 1."""
+    return letters // 10
+
+
 def centred_offset(letters):
     """The QY8 offset word of a label without an icon: its text centred on the point."""
-    shrink = 1 if letters < 10 else 2 if letters < 20 else 3
-    return (-min(127, int(letters * QY8_LETTER / 2 / shrink)) & 0xff) << 8 | (-(39 // shrink) & 0xff)
+    over = offset_scale(letters) + 1
+    return (-int(letters * QY8_LETTER / 2 / over) & 0xff) << 8 | (-(39 // over) & 0xff)
+
+
+def positions(fmt, level, row, off):
+    """The offset words a name may take, the first choice first."""
+    if fmt != QY8 or row[6] is None or off is None:
+        return [off]
+    return [off, QY8_UNDER[level], QY8_OVER[level]]
 
 
 def label_entries(fmt, level, row, text, wide):
@@ -297,7 +331,7 @@ def label_entries(fmt, level, row, text, wide):
     if level == 3 and code == 0x82:
         code = 0x83
     if fmt == QY8:
-        if far is None or not wide or kinds[0] in QY8_NEAR_ONLY or (kinds[0] == 'lake' and level == 3):
+        if far is None or not wide or kinds[0] in QY8_NEAR_ONLY or kinds[0] in QY8_NEAR_ONLY_AT.get(level, ()):
             bands = [near]
         else:
             bands = [far, near]
@@ -309,12 +343,14 @@ def label_entries(fmt, level, row, text, wide):
             off = QY8_OFFSET[level]
         return [(band | code, flags, off) for band in bands], [band | icon for band in bands if icon is not None]
     band = near | (far or 0) if wide or kinds[0] not in PLACE_KINDS else near
+    if (level, kinds[0]) == (3, 'p_airport'):
+        band = near            # 0x8091 on the 2014 card too, never 0xa091
     if off == BESIDE and level == 1:
         off = BESIDE_L1
     return [(band | (bits if level == 1 else 0) | code, flags, off)], [band | icon] if icon is not None else []
 
 
-RANK = ('city', 'village', 'lake', 'river', 'natpark', 'park', 'suburb', 'hamlet', 'p_airport', 'p_castle', 'p_stadium',
+RANK = ('p_airport', 'city', 'village', 'lake', 'river', 'natpark', 'park', 'suburb', 'hamlet', 'p_castle', 'p_stadium',
         'p_museum', 'p_university', 'p_mall', 'p_fun', 'p_golf', 'p_townhall', 'p_airfield', 'p_cemetery', 'canal', 'stream')
 SEA_LABEL = 0x89            # the cards step writes the sea's name on a grid of its own; it gives way to every name
 
@@ -363,25 +399,43 @@ def parcel_key(level, lon, lat):
     return level, math.floor((lon + 924) / w + 1e-6), math.floor(lat / h + 1e-6)
 
 
-def label_box(x, y, text, off=None, unicode=False):
+def stretch(lat):
+    """How much wider a letter is in parcel units at a latitude than where CHAR_W was measured."""
+    import math
+    return math.cos(math.radians(CHAR_LAT)) / math.cos(math.radians(min(abs(lat), 80)))
+
+
+def label_box(x, y, text, off=None, unicode=False, scale=1.0, lat=CHAR_LAT):
     """The space a label's text takes, in parcel units. unicode: a QY8 label, its text UTF-8
-    (a letter may be two bytes) and its offset word the text's start from the point."""
+    (a letter may be two bytes), its offset word the text's start from the point and x the
+    whole x word. scale: the letter's size against CHAR_W; the near band's is half."""
     if unicode:
-        wide = len(text.decode('utf-8', 'replace')) * CHAR_W
+        k, x = x >> X_SCALE, x & X_BITS
+        cw, ch = CHAR_W * scale * stretch(lat), CHAR_H * scale
+        wide = len(text.decode('utf-8', 'replace')) * cw
         if off is None:
-            x0 = x - wide / 2
-        else:
-            dy = s8(off & 0xff)
-            wide /= 3 if -16 < dy < 0 else 2 if -30 < dy <= -16 else 1      # the smaller fonts of a long name
-            x0 = x + s8(off >> 8) / QY8_LETTER * CHAR_W
-        return x0, y - CHAR_H / 2, x0 + wide, y + CHAR_H / 2
-    wide = len(text) * CHAR_W
+            return x - wide / 2, y - ch / 2, x + wide / 2, y + ch / 2
+        x0 = x + s8(off >> 8) * (k + 1) / QY8_LETTER * cw
+        mid = y + (s8(off & 0xff) * (k + 1) + 39) / QY8_LINE * ch
+        return x0, mid - ch / 2, x0 + wide, mid + ch / 2
+    wide = len(text) * CHAR_W * stretch(lat)
     x0 = x if off in (BESIDE, BESIDE_L1) else x - wide / 2
     return x0, y - CHAR_H / 2, x0 + wide, y + CHAR_H / 2
 
 
 def boxes_meet(a, b):
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def band_scale(level, band):
+    """A letter's size on a QY8 band against CHAR_W: the near band shows at half the scale."""
+    near, far = LABEL_BANDS[level]
+    return 0.5 if far is not None and band == near else 1.0
+
+
+def same_band(a, b):
+    """Whether two placed boxes show at one scale; a box with no band shows at every scale."""
+    return len(a) < 7 or len(b) < 7 or a[6] is None or b[6] is None or a[6] == b[6]
 ICONS = frozenset(r[6] for r in LABELS if r[6] is not None)
 ROAD_LABEL = 0x00ff
 LAKE_LABEL = 0x88
@@ -1125,7 +1179,7 @@ def place_labels(areas, level, cands, own=None):
     """Give the candidates of one level their labels, the most important first, each kept
     clear of the labels given before it in its own parcel and the eight around, and of the
     labels the card's records have there that are of its own rank or a higher one. A name other
-    than a place's is not written twice in that neighbourhood. Returns parcel_key ->
+    than a place's is not written twice in that neighbourhood for one kind. Returns parcel_key ->
     [(label or None, icon or None)]: label (type, flags, x, y, text bytes, offset word), icon
     (icon type, x, y); a name has as many of each as its format writes (label_entries). own: parcel_key -> (texts, lake keys, boxes) of the labels a record has,
     where note_labels has not been told of them."""
@@ -1137,22 +1191,38 @@ def place_labels(areas, level, cands, own=None):
         have, lakes, boxes = (own or {}).get(key) or (*areas.texts.get(key, ((), ())), ())
         if not text or text in have or (code == LAKE_LABEL and lake_key(text) in lakes):
             continue
+        if areas.fmt == QY8 and len(text.decode('utf-8', 'replace')) > MAX_LETTERS:
+            continue
         x = max(0, min(UNITS - 1, round((pt.x - lon0) / w * UNITS)))
         y = max(0, min(UNITS - 1, round((pt.y - lat0) / h * UNITS)))
         entries, icons = label_entries(areas.fmt, level, row, text, wide)
-        b = label_box(x, y, text, entries[0][2], areas.unicode)
-        geo = (lon0 + b[0] / UNITS * w, lat0 + b[1] / UNITS * h, lon0 + b[2] / UNITS * w, lat0 + b[3] / UNITS * h, text, rank)
+        per_band = areas.fmt == QY8
+        xw = x
+        if per_band and row[6] is None and entries[0][2] is not None:
+            xw |= offset_scale(len(text.decode('utf-8', 'replace'))) << X_SCALE
         near = [(level, key[1] + i, key[2] + j) for i in (-1, 0, 1) for j in (-1, 0, 1)]
         given = [o for k in near for o in areas.placed.get(k, ())]
         card = [o for k in near for o in areas.had.get(k, ())] + list(boxes)
-        if any(boxes_meet(geo, o) for o in given) or any(boxes_meet(geo, o) and o[5] <= rank for o in card):
-            continue
-        if code != PLACE_LABEL and any(o[4] == text for o in given + card):
-            continue
-        areas.placed.setdefault(key, []).append(geo)
-        got = out.setdefault(key, [])
-        got += [((typ, flags, x, y, text, off), None) for typ, flags, off in entries]
-        got += [(None, (typ, x, y)) for typ in icons]
+        # QY8 decides each band on its own, as stock does; QY7's one entry holds both bands
+        groups = [([e], icons[i:i + 1]) for i, e in enumerate(entries)] if per_band else [(entries, icons)]
+        for group, group_icons in groups:
+            band = group[0][0] & 0xff00 if per_band else None
+            scale = band_scale(level, band) if per_band else 1.0
+            for off in positions(areas.fmt, level, row, group[0][2]):
+                b = label_box(xw, y, text, off, areas.unicode, scale, pt.y)
+                geo = (lon0 + b[0] / UNITS * w, lat0 + b[1] / UNITS * h, lon0 + b[2] / UNITS * w, lat0 + b[3] / UNITS * h, text, rank, band)
+                if not any(boxes_meet(geo, o) and same_band(geo, o) for o in given) and not any(
+                        boxes_meet(geo, o) and same_band(geo, o) and o[5] <= rank for o in card):
+                    break
+            else:
+                continue
+            if code != PLACE_LABEL and any(o[4] == text and o[5] == rank and same_band(geo, o) for o in given + card):
+                continue
+            areas.placed.setdefault(key, []).append(geo)
+            given.append(geo)
+            got = out.setdefault(key, [])
+            got += [((typ, flags, xw, y, text, off), None) for typ, flags, _off in group]
+            got += [(None, (typ, x, y)) for typ in group_icons]
     return out
 
 
@@ -1202,17 +1272,27 @@ def record_labels(plain):
     return [(*e[:5], e[5].rstrip(b'\0')) for e in got[0] if e[0] != ROAD_LABEL]
 
 
+def record_icons(plain):
+    """[(type, x, y)] of the icon points a background record carries; [] where it is not in a form this reads."""
+    try:
+        rec, _fix = parse_whole(split_extra(plain)[0])
+    except AssertionError:
+        return []
+    return [(sh['type'], *sh['pts'][0]) for g in subs_of(rec['layers'].get(ICON_LAYER)) if 'raw' not in g for sh in g['shapes']]
+
+
 def note_labels(areas, plain, level, lon0, lat0, w, h, gone=None):
     """Tell areas the labels this record carries, so that a name given to a parcel beside it
     keeps clear of them whichever of the two is redrawn first. gone(x, y): the labels redraw
     will take out of this record (tombstone_labels), which are left out here too."""
     boxes, texts, lakes = [], set(), set()
     for typ, _flags, x, y, off, text in record_labels(plain):
-        if gone is not None and gone(x, y):
+        if gone is not None and gone(x & X_BITS, y):
             continue
-        b = label_box(x, y, text, off, areas.unicode)
+        band = typ & 0xff00 if areas.fmt == QY8 else None
+        b = label_box(x, y, text, off, areas.unicode, band_scale(level, band) if band else 1.0, lat0)
         boxes.append((lon0 + b[0] / UNITS * w, lat0 + b[1] / UNITS * h, lon0 + b[2] / UNITS * w,
-                      lat0 + b[3] / UNITS * h, text, code_rank(typ & 0xff)))
+                      lat0 + b[3] / UNITS * h, text, code_rank(typ & 0xff), band))
         texts.add(text)
         if typ & 0xff == LAKE_LABEL:
             lakes.add(lake_key(text))
@@ -1305,7 +1385,7 @@ def tombstone_labels(sec, gone):
     p, n = 24, 0
     for typ, flags, x, y, off, text in ents:
         size = 10 + (2 if flags & 0x4000 else 0) + len(text)
-        if typ != ROAD_LABEL and gone(x, y):
+        if typ != ROAD_LABEL and gone(x & X_BITS, y):
             out[p:p + size] = struct.pack('>HHHHH', ROAD_LABEL, road_flags, 0, 0, size - 10) + bytes(size - 10)
             n += 1
         p += size
@@ -1562,7 +1642,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                 # record still has stays: the card's beside a label outside the area, or one an
                 # earlier pass gave an OSM name, so a second pass changes nothing
                 drop = True
-                named = {(e[2], e[3]) for e in got[0] if e[0] != ROAD_LABEL}
+                named = {(e[2] & X_BITS, e[3]) for e in got[0] if e[0] != ROAD_LABEL}
                 if icons or (drop and ICON_LAYER in layers):
                     from shapely.geometry import Point
                     got25 = with_icons(layers.get(ICON_LAYER), icons, level, drop, lambda x, y: (x, y) not in named and (
