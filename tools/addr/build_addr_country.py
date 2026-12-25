@@ -118,6 +118,34 @@ def rows(P, pbf, area, addresses=None, municipalities=None):
     return [r for r, ok in zip(found, inside) if ok and int(r['num']) <= MAX_NUMBER], g
 
 
+def spell_long(found, links, text, words, reach):
+    """Give a street the register writes short the long spelling of the road by its houses.
+
+    words is [addr.long_words], {GL.: [GAMMEL, GAMLE]}: DAR writes Gl. Århusvej where OSM and
+    the factory card write GAMMEL ÅRHUSVEJ. A name with a road of its own spelling keeps it.
+    Returns the addresses renamed."""
+    label = lambda name: shape_index.label_text(text(name.upper()))
+    groups = collections.defaultdict(list)
+    for r in found:
+        first, _, rest = r['street'].partition(' ')
+        if rest and first.upper() in words:
+            # a kommune at a time: the same short name may be GAMMEL in one town and GAMLE in the next
+            groups[(r['street'], r['svf'], round(r['lat'], 1), round(r['lon'], 1))].append(r)
+    n = 0
+    for (street, *_), rows in groups.items():
+        first, _, rest = street.partition(' ')
+        lons, lats = [r['lon'] for r in rows], [r['lat'] for r in rows]
+        if links.named_near(label(street), lons, lats, reach):
+            continue
+        for long in words[first.upper()]:
+            if links.named_near(label(long + ' ' + rest), lons, lats, reach):
+                for r in rows:
+                    r['street'] = long + ' ' + rest
+                n += len(rows)
+                break
+    return n
+
+
 def fill_municipalities(found, municipalities):
     """A register row with no municipality (Denmark's file has none) takes the OSM boundary's key."""
     blank = [r for r in found if not r['svf']]
@@ -443,6 +471,10 @@ def main():
     found, outline = rows(P, a.pbf, area, addresses, municipalities)
     if municipalities is not None:
         municipalities.at_home(outline, {r['svf'] for r in found})
+    words = P.raw['addr'].get('long_words')
+    if words and not municipality:
+        print('register names spelled long, as the road by them is: %d addresses'
+              % spell_long(found, links, text, {k.upper(): v for k, v in words.items()}, addr_links.NAME_REACH))
     trim('addresses')
     settled = None
     street_ladders = None
