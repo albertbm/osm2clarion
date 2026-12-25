@@ -11,6 +11,7 @@ A tile cuts a link at every parcel line it crosses, and the index lists each pie
 of its own. A record runs from node to node as the factory's do, over every piece, with a
 hop group at each line (`Links.whole`, `chain_refs`).
 """
+import bisect
 import collections
 import heapq
 import math
@@ -484,6 +485,42 @@ def spread(way, low, high, sides, srcs):
     return out
 
 
+def keep_off(houses, fills, parity):
+    """The filled rows of one parity that stay clear of the numbers other links hold.
+
+    A link's range runs from its lowest number to its highest, so a fill laid past another
+    link's houses claims them all. Where the houses do not rise along the road, fills from
+    two pairs of houses cross. A link's fills are kept from its own houses outwards as far
+    as no other link's numbers lie between; a link with no house keeps one clear run."""
+    hull = {}
+    for r in houses:
+        if r[2] % 2 == parity:
+            lo, hi = hull.get(id(r[5]), (r[2], r[2]))
+            hull[id(r[5])] = (min(lo, r[2]), max(hi, r[2]))
+    by = collections.defaultdict(list)
+    for r in fills:
+        by[id(r[5])].append(r)
+    taken = dict(hull)
+    out = []
+    # links with houses first: their fills run on from their own numbers
+    for link in sorted(by, key=lambda k: (k not in hull, min(r[2] for r in by[k]))):
+        others = [v for k, v in taken.items() if k != link]
+        clear = lambda a, b: not any(lo <= max(a, b) and hi >= min(a, b) for lo, hi in others)
+        rows = sorted(by[link], key=lambda r: r[2])
+        if link in hull:
+            a, b = hull[link]
+            keep = [r for r in rows if clear(r[2], a - 1) if r[2] < a] + [r for r in rows if a <= r[2] <= b and clear(r[2], r[2])] \
+                + [r for r in rows if r[2] > b and clear(b + 1, r[2])]
+        else:
+            first = next((r[2] for r in rows if clear(r[2], r[2])), None)
+            keep = [r for r in rows if first is not None and r[2] >= first and clear(first, r[2])]
+        nums = [r[2] for r in keep] + list(hull.get(link, ()))
+        if nums:
+            taken[link] = (min(nums), max(nums))
+        out += keep
+    return out
+
+
 def join(street, grouped):
     """Add to grouped ({id(link): rows}) the numbers no house has, so a street's ranges run
     on from link to link as the factory's do: 98.1% of its same-parity neighbours start two
@@ -527,6 +564,7 @@ def join(street, grouped):
         houses = [r for r in every if of[street.apart[id(r[5])]] == s]
         taken = {id(r[5]) for r in houses}
         for parity in (0, 1):
+            fresh = []
             # a house of the other parity places the numbers either side of it, across the road
             across = lambda r: 1 if r[2] % 2 == parity else -1
             # below the lowest house of this parity the other parity's houses say where a
@@ -544,7 +582,7 @@ def join(street, grouped):
                 else:
                     continue    # two houses of the parity on one link
                 sides = ((a[4] if way[0][1] else -a[4]) * across(a), (b[4] if way[-1][1] else -b[4]) * across(b))
-                new += spread(way, low, high, sides, (a[6], b[6]))
+                fresh += spread(way, low, high, sides, (a[6], b[6]))
             a = run[0]
             high = a[2] + (a[2] - parity) % 2
             if high + parity > 2:
@@ -556,7 +594,8 @@ def join(street, grouped):
                     cut = max((n + 1 for n, piece in enumerate(way[:-1]) if id(piece[0]) in taken), default=0)
                     way = way[cut:]
                     side = (a[4] if way[-1][1] else -a[4]) * across(a)
-                    new += spread(way, -parity, high, (side, side), (a[6], a[6]))
+                    fresh += spread(way, -parity, high, (side, side), (a[6], a[6]))
+            new += keep_off(houses, fresh, parity)
     for r in new:
         grouped[id(r[5])].append(r)
 
@@ -618,22 +657,89 @@ def by_side(rows):
     that way. One address point across the road, or a fill between two houses on different
     sides, would make a side read 1, 2, 3; the factory has 0.2% such sides in Finland."""
     if len({(r[4] > 0, r[2] % 2) for r in rows}) < 3:
-        return rows
+        return fills_aside(rows)
     votes = [r for r in rows if r[3] is not None] or rows
     odd_left = sum((r[4] > 0) == (r[2] % 2 == 1) for r in votes)
     if max(odd_left, len(votes) - odd_left) < SIDED * len(votes):
-        return rows
+        return fills_aside(rows)
     odd = 1 if 2 * odd_left > len(votes) else -1
     want = lambda r: odd if r[2] % 2 else -odd
-    return [r if r[4] * want(r) > 0 else r[:4] + (want(r) * (abs(r[4]) or 1),) + r[5:] for r in rows]
+    return fills_aside([r if r[4] * want(r) > 0 else r[:4] + (want(r) * (abs(r[4]) or 1),) + r[5:] for r in rows])
 
 
-def records(links, e, grouped, points=True):
+def fills_aside(rows):
+    """The rows with no filled number on a side that holds the other parity. A side of two
+    parities reads 1, 2, 3 and takes every number between its ends: a loop's odd 15 to 29
+    with a filled 2 beside them claimed the even houses of the next link. Such a fill
+    crosses the road where that side is free of the other parity, else it goes; a link with
+    no house keeps its even fills on one side and its odd ones on the other."""
+    def parities(side, only=None):
+        return {r[2] % 2 for r in rows if (r[4] > 0) == side and (only is None or (r[3] is not None) == only)}
+    if not any(len(parities(side)) == 2 for side in (True, False)):
+        return rows
+    out = []
+    for r in rows:
+        side, p = r[4] > 0, r[2] % 2
+        if r[3] is not None or len(parities(side)) < 2:
+            out.append(r)
+        elif p in parities(side, True):
+            out.append(r)       # beside a house of its own parity
+        elif parities(side, True) or p:
+            # the other parity's houses hold this side; on a link with no house the odd fills cross
+            if 1 - p not in parities(not side):
+                out.append(r[:4] + (-r[4] or (-1 if side else 1),) + r[5:])
+        else:
+            out.append(r)
+    return out
+
+
+def clear_sides(rows, others):
+    """A link's rows on the sides that claim the fewest numbers of the street's other links.
+
+    A side's range runs from its lowest number to its highest, and a side with both parities
+    takes every number between. others(parity, low, high) counts the numbers of that parity
+    other links hold in a range. Where the sides as the houses stand claim some, two other
+    layouts are tried: the even numbers on one side and the odd on the other; and, on a link
+    of one parity, the numbers below its widest claimed gap on one side and those above on
+    the other. The factory writes one parity on both sides of a record often (Denmark: 85,488
+    records). Nothing moves where no other link is claimed."""
+    def claimed(rows):
+        n = 0
+        for side in (True, False):
+            nums = [r[2] for r in rows if (r[4] > 0) == side]
+            n += sum(others(p, min(nums), max(nums)) for p in {x % 2 for x in nums})
+        return n
+    to = lambda r, side: r if (r[4] > 0) == side else r[:4] + ((abs(r[4]) or 1) * (1 if side else -1),) + r[5:]
+    was = claimed(rows)
+    if not was:
+        return rows
+    layouts = []
+    parities = {r[2] % 2 for r in rows}
+    if len(parities) == 2:
+        even_side = 2 * sum(r[4] > 0 for r in rows if r[2] % 2 == 0) >= sum(r[2] % 2 == 0 for r in rows)
+        layouts.append([to(r, even_side == (r[2] % 2 == 0)) for r in rows])
+    else:
+        p = parities.pop()
+        nums = sorted({r[2] for r in rows})
+        gaps = [(others(p, a + 1, b - 1), a) for a, b in zip(nums, nums[1:])]
+        if gaps and max(gaps)[0]:
+            cut = max(gaps)[1]
+            low_side = 2 * sum(r[4] > 0 for r in rows if r[2] <= cut) >= sum(r[2] <= cut for r in rows)
+            layouts.append([to(r, low_side == (r[2] <= cut)) for r in rows])
+    best = min(layouts, key=claimed, default=rows)
+    return best if claimed(best) < was else rows
+
+
+def records(links, e, grouped, points=True, fixed=()):
     """One range per link from the rows of house_rows: its items the right and left side
     seen along its references. points=False leaves out each range's houses (num, lat, lon,
-    along, side), which only build_addr_area0.py reads: a whole country's are gigabytes."""
+    along, side), which only build_addr_area0.py reads: a whole country's are gigabytes.
+    fixed: the links another entry holds too, whose sides stay as the houses stand so both
+    entries read the same."""
     out = []
-    for rows in grouped.values():
+    held = [sorted(r[2] for rows in grouped.values() for r in rows if r[2] % 2 == p) for p in (0, 1)]
+    count = lambda nums, lo, hi: bisect.bisect_right(nums, hi) - bisect.bisect_left(nums, lo)
+    for key, rows in grouped.items():
         chain = rows[0][5]
         if not chain['ok']:
             R, S, L, _ = chain['parts'][0][0]
@@ -641,6 +747,9 @@ def records(links, e, grouped, points=True):
                                   link=L['id'], way=L['way'], addresses=len(rows), why=chain['why']))
             continue
         rows = by_side(rows)
+        if key not in fixed:
+            own = [sorted(r[2] for r in rows if r[2] % 2 == p) for p in (0, 1)]
+            rows = clear_sides(rows, lambda p, lo, hi: count(held[p], lo, hi) - count(own[p], lo, hi))
         # the record runs the way the link's numbers rise; a side may still fall
         turn = -1 if falls([(r[0], r[2]) for r in rows]) else 1
         (R, S, L, _), refs = chain_refs(chain, turn)
