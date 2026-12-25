@@ -216,9 +216,10 @@ def check(labels, names, codec, base=()):
     return st, bad
 
 
-def check_places(labels, parcels, names, codec, levels, slots=()):
+def check_places(labels, parcels, names, codec, levels, slots=(), base=()):
     """(counts, missing, gave way) of the cities and towns inside the outlines that a level owes
-    a place label and has none for: [(level, kind, name, lon, lat, people, why)]; for one that
+    a place label and has none for (the base card's own label of that name in the place's parcel,
+    of any kind, names it too: the build does not write a text twice): [(level, kind, name, lon, lat, people, why)]; for one that
     gave way, why names the bigger place. parcels: the parcel_key of every background record
     read; levels: the levels the files given hold."""
     import numpy
@@ -229,6 +230,8 @@ def check_places(labels, parcels, names, codec, levels, slots=()):
     for level, lon, lat, raw, typ, *_ in labels:
         if typ & 0xff == bg_osm.PLACE_LABEL:
             at[level, raw.decode(codec, 'replace')].append((lon, lat))
+    on_card = {l[:4] for l in labels}
+    own = {(bg_osm.parcel_key(b[0], b[1], b[2]), b[3].decode(codec, 'replace')) for b in base if b[:4] in on_card}
     for level in sorted(levels):
         w, h = bg_osm.PARCEL[level]
         wide, high = bg_osm.CHAR_W * w / bg_osm.UNITS, bg_osm.CHAR_H * h / bg_osm.UNITS
@@ -241,6 +244,9 @@ def check_places(labels, parcels, names, codec, levels, slots=()):
             if any(abs(x - lon) <= MARGIN[level] and abs(y - lat) <= MARGIN[level] for x, y in at.get((level, text), ())):
                 named.append((lon, lat, len(text), name))
                 st['named'] += 1
+                continue
+            if (bg_osm.parcel_key(level, lon, lat), text) in own:
+                st['named by the base card\'s label'] += 1
                 continue
             people = size.get('population')
             if bg_osm.parcel_key(level, lon, lat) not in parcels:
@@ -536,7 +542,7 @@ def main(argv):
         print('    level %d %.4f,%.4f: %s has no shape of that name there' % (level, lat, lon, text))
     if len(rest) > 30:
         print('    ... and %d more with no shape of that name' % (len(rest) - 30))
-    pst, missing, gave = check_places(labels, parcels, names, fmt.codec, levels, slots)
+    pst, missing, gave = check_places(labels, parcels, names, fmt.codec, levels, slots, base)
     print('[%s] label_places   %s' % ('FAIL' if missing else 'PASS', counts(pst)))
     for level, kind, name, _lon, _lat, people, beside in gave[:40]:
         print('    level %d: %s %s (%s people) gave way to %s' % (level, kind, name, people if people is not None else 'no count of', beside))
