@@ -956,6 +956,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             elif fn.startswith('POINT'):
                 # every place lands on a link of our roads, and the search frames hold every place
                 checks.append((1, tool('point_resolve.py'), part, '--only', fn, *land))
+            elif fn.startswith('FRWAY'):
+                # every entrance and exit in the rebuilt cells is a link of our roads
+                checks.append((1, tool('frway_resolve.py'), part, '--cells', ','.join(own_cells), '--only', fn, *land))
         return checks
 
     def check():

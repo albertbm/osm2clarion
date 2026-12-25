@@ -22,6 +22,9 @@ signposts = true           # direction signs at exits and lanes at junctions, fr
 inter = true               # intersection search written from the rebuilt roads
 point = true               # POI search: OSM facilities and the card's settlements, on the rebuilt roads
 poi_genres = "eu2011"   # petrol stations, shops, banks and the like, under the codes the card files them by
+frway = true               # Destination > M-way Entrance/Exit lists today's ramps; the card's own point at its 2014 roads
+frway_refs = "^(E[0-9]+|[0-9]+)$"   # the card lists numbered roads and E roads: 4 and E75 for one ramp
+frway_names = "road"       # 7(KOIVUKYLÄNTIE): the exit number and the road the ramp leads to, as the card names them
 
 [source]
 osm = "build/finland-latest.osm.pbf"

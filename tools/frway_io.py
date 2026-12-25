@@ -22,7 +22,7 @@ ADM frame of a POINT file is (point_v5), with two name frames:
 * ENTRANCE/EXIT records (1200 a block), a route's in one run sorted by position: the head
           of a POINT FACILITY record (parcel code, x word, y, reference words, item words,
           parcel code, references), then 05 01 01, name words, 00 ff, the ladder, the
-          attribute (0x1000 exit, 0x1800 entrance), the index in the route's run, the name.
+          attribute (0x1000 entrance, 0x1800 exit), the index in the route's run, the name.
           The first record of a route has flags 0x0c, the others 0x0d. The references list
           every point of one link from its start node to its end node: tag 2 ... 3 where
           the word offsets ascend, 4 ... 5 where they descend, flag 0x40 on the two nodes.
@@ -46,7 +46,9 @@ TRIE_AT = 0x1100
 DF_ROUTE, DF_MAIN = (0x24, 0x28), (0x82, 0x86)
 DF_ROUTE_TAIL, DF_MAIN_TAIL = 0x132, 0x152
 DF_ROUTE_MAX, DF_MAIN_MAX, DF_REF_MAX = 0x30, 0x8e, 0x90
-EXIT, ENTRANCE = 0x1000, 0x1800
+# Measured on the 2014 card against OSM: Denmark's 0x1800 records lie on a link that leaves
+# the route 608 times and on one that joins it 9 times, its 0x1000 records 6 and 422; Norway alike.
+EXIT, ENTRANCE = 0x1800, 0x1000
 NAME_MAX = 38          # the definition region allows 0x13 words (Poland; name_limit() reads a file's own)
 DF_NAME_WORDS = 0xfd
 ROUTE_MAX = 4          # and two words of route number (Poland; other countries' regions allow more)
