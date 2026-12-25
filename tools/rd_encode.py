@@ -47,12 +47,16 @@ def speed_of(hw, maxspeed=None, unit='km/h'):
         if 1 <= v <= 200: return v
     return SPEED_KMH.get(fa_encode.highway(hw), DEFAULT_SPEED_KMH)
 
+# Stock QY7 counts most slip km at 70 or less and every loop at 30; at the posted limit, off and on again ties with the road.
+RAMP_KMH = {'slip': 70, 'slip6': 70, 'loop': 30}
+
 def travel_kmh(hw, maxspeed=None, unit='km/h'):
     """km/h a link's travel time is counted at: speed_of, taken up to the next of the format's
-    speed bands. The stock card writes a speed class, not the posted limit: a road signed 80
-    is counted at 90."""
+    speed bands, and no more than RAMP_KMH on a ramp. The stock card writes a speed class, not
+    the posted limit: a road signed 80 is counted at 90."""
     v = speed_of(hw, maxspeed, unit)
     if hw == 'ferry' or not FMT.speed_bands: return v
+    v = min(v, RAMP_KMH.get(hw.partition(':')[0], v))
     return next((b for b in FMT.speed_bands if v <= b), FMT.speed_bands[-1])
 
 LENGTH_UNITS = (1, 2, 4, 20)        # metres per value step by multiplier code
