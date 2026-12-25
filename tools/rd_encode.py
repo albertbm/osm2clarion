@@ -18,6 +18,7 @@ FMT = clarion_format.DEFAULT   # set by rd_build from the profile
 
 CLASS = 0x0898
 END_FLAG = 0x2000    # on the link-id word of the entry at the link's drawn last point
+MAX_LINK_ID = END_FLAG - 1
 MAXVAL = 0xffd       # 0xfff means infinite and 0xffe unknown, so a real value stops below them
 
 # Default speed per class when the OSM way has no maxspeed, the median of Iceland ways that do.
@@ -112,6 +113,14 @@ def record_head(level, y0, x0, row, col, units, country):
         out += struct.pack('>II', off if off == 0xffffffff else off + len(codes) - 1, ln)
     return out + struct.pack('>%dH' % len(codes), *codes), hdr
 
+def link_id(lid, level, row, col):
+    """lid, or the build stops: past 13 bits an id runs into the end flag and reads back as another link's."""
+    if not 0 < lid <= MAX_LINK_ID:
+        raise SystemExit('level %d parcel (%d, %d): link id %d does not fit the 13 bits a graph entry has (1 to %d); '
+                         'the parcel holds too many links of one class' % (level, row, col, lid, MAX_LINK_ID))
+    return lid
+
+
 def node_classes(nodes, links, link_cls):
     """A node's class is the lowest class among its links."""
     ncls = [None] * len(nodes)
@@ -125,7 +134,7 @@ def build_record(level, y0, x0, row, col, nodes, links, compress=True, speeds=No
     pos = {old: new for new, old in enumerate(order)}
     adj = {i: [] for i in range(len(nodes))}
     for k, (i, j, length) in enumerate(links):
-        lid = ids[k] if ids else k + 1
+        lid = link_id(ids[k] if ids else k + 1, level, row, col)
         a, bw = cost_words(length, speeds[k] if speeds else DEFAULT_SPEED_KMH)
         for end, other in ((i, j), (j, i)):
             adj[end].append((pos[other], lid | (END_FLAG if end == j else 0), a, bw))
@@ -226,7 +235,7 @@ def build_record_edges(level, y0, x0, row, col, nodes, links, edges, compress=Tr
     adj = {i: [] for i in range(len(nodes))}
     slot = {}
     for k, (i, j, length) in enumerate(links):
-        lid = ids[k] if ids else k + 1
+        lid = link_id(ids[k] if ids else k + 1, level, row, col)
         # only L1-only links set the travel-time reserved bit: factory L1 97% of them, integrated
         # chain links none (B58R060R 18,418/18,418), L2 0.1%. An integrated L1 link also takes its
         # L2 link's length-top code (b bits 14-15), same chains, same count.
