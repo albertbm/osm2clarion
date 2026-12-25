@@ -1139,6 +1139,8 @@ UPPER_NAMES = False   # factory labels are upper case, accents kept (1=ÅRHUSVEJ
 
 def label(name, ref):
     """The shipped label text: `1=NAME;2=REF`, either part alone when the other is missing."""
+    # ';' parts two names in OSM and two fields in a label: the first name, as label_name reads it
+    name = next((n.strip() for n in (name or '').split(';') if n.strip()), None)
     if name and UPPER_NAMES: name = name.upper()
     # a '?' in an OSM name stands for a word the mapper did not know; no stock label has one
     if name: name = shape_index.label_text(FMT.spellable(' '.join(name.replace('?', ' ').split())))
