@@ -583,12 +583,15 @@ def whole_set(rpath, skip, coarse, P, report, l2=None):
         report.append(f'level 5: {len(fa_encode.LEVEL5_ROUTES)} routes, {km5:.0f} of {km4:.0f} level-4 km; '
                       f'{len(fa_encode.PIECES)} unnumbered pieces between numbered roads')
     if l2:
-        lifted, joined, left = lift_ways(ways, l2)
-        report.append('level 2: %d minor ways lifted to join %d parts to its net; %d parts still apart, %.1f km'
-                      % (lifted, joined, len(left), sum(p[0] for p in left) / 1000))
+        landed = []
+        lifted, joined, left = lift_ways(ways, l2, landed)
+        report.append('level 2: %d minor ways lifted to join %d parts to its net; %d parts still apart, %.1f km; '
+                      '%d ferry ends landed on a level-2 road, %d left loose'
+                      % (lifted, joined, len(left), sum(p[0] for p in left) / 1000,
+                         sum(m is not None for m in landed), sum(m is None for m in landed)))
     return ways
 
-def lift_ways(ways, l2):
+def lift_ways(ways, l2, landed=None):
     """Mark the ways below level 2 that join a part of the level-2 net to the rest of it
     (w['lift']); returns (ways marked, parts joined, the parts left as osm_roads.joiners gives them).
 
@@ -596,8 +599,9 @@ def lift_ways(ways, l2):
     that reaches the next one over a short street, is a piece of its own there and no route
     planned on level 2 gets to it. The factory's level 2 is one net: no ferry end of the QY7
     tiles B50R058R and B50R060R is loose on it, and the road at the landing is class 7 at 85
-    of 179. The chain is the shortest by osm_roads.joiners, a ferry counted as road so that
-    a line landing on minor roads at both ends is joined too."""
+    of 179. The chain is the shortest by osm_roads.joiners. A ferry's own ends are landed one
+    by one (landed, as joiners takes it): a line across a fjord cuts no part off, and a chain
+    to one end would leave it a dead end."""
     l2 = set(l2) | {fa_encode.UNNUMBERED[h] for h in l2 if h in fa_encode.UNNUMBERED}
     rings = ring_kinds(ways, l2)
     fa_encode.RING_LEVELS.clear()           # main() fills it again, cell by cell
@@ -606,10 +610,10 @@ def lift_ways(ways, l2):
     for w in ways:
         refs = [ids.setdefault(tuple(p), len(ids)) for p in w['nodes']]
         if rings.get(w['id'], 'ring7') != 'ring9' and (w['id'] in rings or w['hw'] in l2):
-            upper.append((refs, 1000 * fa_encode.way_km(w['nodes']), True))
+            upper.append((refs, 1000 * fa_encode.way_km(w['nodes']), w['hw'] != 'ferry'))
         else:
             lower.append((refs, osm_roads._along(w['nodes']))); which.append(w)
-    picked, joined, left = osm_roads.joiners(upper, lower)
+    picked, joined, left = osm_roads.joiners(upper, lower, landed=[] if landed is None else landed)
     for k in {k for k, _, _ in picked}: which[k]['lift'] = True
     return len({k for k, _, _ in picked}), joined, left
 

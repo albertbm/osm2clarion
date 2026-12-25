@@ -167,5 +167,49 @@ class Joiners(unittest.TestCase):
         self.assertEqual(osm_roads.joiners([], [track(1, 2)]), ([], 0, []))
 
 
+
+@unittest.skipUnless(numpy, 'needs numpy')
+class FerryEnds(unittest.TestCase):
+    """A ferry that ends on a way the filter leaves out is landed on the nearest road."""
+    NET = [road(1, 2, m=9000), road(2, 3, m=9000)]
+
+    def test_a_ferry_across_a_fjord_lands_at_both_ends(self):
+        # the road goes round, so no part is cut off; without the quays the ferry joins nothing
+        kept = self.NET + [ferry(60, 61)]
+        spare = [track(1, 60, m=30), track(61, 70, 3, m=40), track(70, 71, m=10)]
+        self.assertEqual(osm_roads.joiners(kept, spare), ([], 0, []))
+        landed = []
+        picked, joined, left = osm_roads.joiners(kept, spare, landed=landed)
+        self.assertEqual((picked, joined, left), ([(0, 0, 1), (1, 0, 2)], 0, []))
+        self.assertEqual(sorted(landed), [30, 40])
+
+    def test_only_as_far_as_the_first_road(self):
+        kept = self.NET + [ferry(3, 60)]
+        landed = []
+        picked, _, _ = osm_roads.joiners(kept, [track(60, 1, 80, 2, m=300)], landed=landed)
+        self.assertEqual(picked, [(0, 0, 1)])
+        self.assertEqual(landed, [100])
+
+    def test_an_end_on_a_road_or_on_another_ferry_needs_nothing(self):
+        kept = self.NET + [ferry(3, 60), ferry(60, 1)]
+        landed = []
+        self.assertEqual(osm_roads.joiners(kept, [track(60, 2, m=10)], landed=landed)[0], [])
+        self.assertEqual(landed, [])
+
+    def test_no_road_within_the_cap(self):
+        kept = self.NET + [ferry(3, 60), ferry(1, 80)]
+        landed = []
+        picked, _, _ = osm_roads.joiners(kept, [track(60, 2, m=6000)], landed=landed)
+        self.assertEqual(picked, [])
+        self.assertEqual(landed, [None, None])      # one too far, one that touches no way at all
+
+    def test_an_island_behind_a_ferry_and_a_quay_is_joined_once(self):
+        kept = self.NET + [ferry(3, 60), road(61, 62)]
+        landed = []
+        picked, joined, left = osm_roads.joiners(kept, [track(60, 61, m=40)], landed=landed)
+        self.assertEqual((picked, joined, left), ([(0, 0, 1)], 1, []))
+        self.assertEqual(landed, [40])
+
+
 if __name__ == '__main__':
     unittest.main()
