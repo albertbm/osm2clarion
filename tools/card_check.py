@@ -1910,17 +1910,21 @@ def check_parts(L1, L2, lev4, lev5, origin=None, limits=None):
     return result('parts', ok, st, notes)
 
 
-# every road number in the 1,550,375 level-1 and 162,589 level-2 road labels of the 2014 QY7 card's Nordic tiles
-ROAD_NUMBER = re.compile(r'[A-Z0-9]+(:[A-Z0-9]+)*')
+# A road number as shape_index.label_number leaves it, colon-joined. The 1,550,375 level-1 and 162,589 level-2
+# road labels of the 2014 QY7 card's Nordic tiles have capitals and digits only; levels 4 and 5 of the whole
+# card add the signs of NUMBER_PART, and never a space between a number's letters and its digits.
+ROAD_NUMBER = re.compile(r'%s(:%s)*' % ((shape_index.NUMBER_PART.pattern,) * 2))
+LETTERS_APART = re.compile(r'[A-Z] +[0-9]')
 LABELS_LISTED = 5
 
 
 def check_road_labels(drawn):
     """Road labels are spelt as the stock card spells them.
 
-    A label is `1=NAME;2=NUMBER`. The number is capitals and digits, several joined by a colon
-    (E18:E20:50), so a `;` or a space from an OSM ref fails. A '?' fails anywhere: it is what
-    a letter the card's codec lacks is written as, and no stock label has one."""
+    A label is `1=NAME;2=NUMBER`. The number is capitals and digits and the few signs the stock
+    card writes with them (ROAD_NUMBER), several joined by a colon (E18:E20:50), so a `;` from
+    an OSM ref fails, and so does a space after a number's letters (E 20). A '?' fails
+    anywhere: it is what a letter the card's codec lacks is written as, and no stock label has one."""
     st, notes = collections.Counter(), []
     for level in (1, 2, 4, 5):
         seen = {r.label for r in (drawn or {}).get(level, {}).get('roads', ()) if r.label}
@@ -1930,7 +1934,8 @@ def check_road_labels(drawn):
             keyed = dict(p.split('=', 1) for p in parts if '=' in p)
             if len(keyed) < len(parts):
                 bad['a part without a key'].append(text)
-            elif '2' in keyed and not ROAD_NUMBER.fullmatch(keyed['2']):
+            elif '2' in keyed and (not ROAD_NUMBER.fullmatch(keyed['2']) or LETTERS_APART.search(keyed['2'])
+                                   or any(shape_index.LINK_NUMBER.fullmatch(n) for n in keyed['2'].split(':'))):
                 bad['a number the stock card does not write'].append(text)
             if '?' in text:
                 bad['a question mark'].append(text)
