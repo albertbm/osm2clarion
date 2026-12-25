@@ -41,10 +41,11 @@ def entries(fs):
 
 
 def cmp_lst(img):
-    """CMP.LST from the card's own .cmp files: sorted, NUL-separated, no trailing NUL."""
+    """CMP.LST from the .cmp files of the map folders: sorted, NUL-separated, no trailing NUL.
+    A US card compresses files under SPEECH/US too, and lists them in a CMP.LST of that folder."""
     with fatread.Fat32(img) as fs:
         names = ['\\SystemSD' + p[:-4].replace('/', '\\') for p, sz, _, _ in fs.walk()
-                 if sz is not None and p.endswith('.cmp')]
+                 if sz is not None and p.endswith('.cmp') and p.split('/')[1] in SCOPE]
     return '\0'.join(sorted(names)).encode('ascii')
 
 
