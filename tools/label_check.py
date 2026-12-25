@@ -247,7 +247,8 @@ def check_places(labels, parcels, names, codec, levels, slots=()):
                 bad.append((level, kind, name, lon, lat, people, 'no background record read there'))
                 continue
             # wherever either text starts, the two would meet
-            beside = next((big for x, y, n, big in named if abs(x - lon) < max(n, len(text)) * wide and abs(y - lat) < high), None)
+            reach = wide * bg_osm.stretch(lat)
+            beside = next((big for x, y, n, big in named if abs(x - lon) < max(n, len(text)) * reach and abs(y - lat) < high), None)
             if beside is not None:
                 st['gave way to a bigger place'] += 1
                 gave.append((level, kind, name, lon, lat, people, beside))
