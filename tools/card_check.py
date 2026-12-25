@@ -42,6 +42,7 @@ import collections
 import json
 import math
 import os
+import re
 import struct
 import sys
 from typing import Any, TypedDict
@@ -54,6 +55,7 @@ import fa_encode
 import lev_file
 import rd_check
 import rd_encode
+import shape_index
 from tile_scan import TileScan
 
 SIDE = {0x8000: (1, 0), 0xa000: (0, 1), 0xc000: (-1, 0), 0xe000: (0, -1)}   # top, right, bottom, left
@@ -1589,7 +1591,8 @@ def load_osm_roads(path, fmt=None):
     text = (lambda t: fmt.text(t).decode(fmt.codec, 'replace')) if fmt else str
     with open(path) as f:
         ways = json.load(f)
-    roads = [Road(text('2=' + w['ref'] if w.get('ref') else '1=' + (w.get('name') or '')), None,
+    number = shape_index.label_number
+    roads = [Road(text('2=%s' % number(w['ref']) if number(w.get('ref')) else '1=' + (w.get('name') or '')), None,
                   [(round((lon + 924) * per_lon * 2048), round(lat * per_lat * 2048)) for lon, lat in w['nodes']], None, ()) for w in ways]
     # two ways meet where they share a node, not where two nodes round to one unit
     exact = [[round(lon * 1e7) << 32 | round(lat * 1e7) & 0xffffffff for lon, lat in w['nodes']] for w in ways]
@@ -1846,6 +1849,37 @@ def check_parts(L1, L2, lev4, lev5, origin=None, limits=None):
     notes.append('pass at the km outside the largest part within the limit on every level; the limit is %s'
                  % ('the profile\'s cut_off_km' if limits else 'the stock card\'s share of all km'))
     return result('parts', ok, st, notes)
+
+
+# every road number in the 1,550,375 level-1 and 162,589 level-2 road labels of the 2014 QY7 card's Nordic tiles
+ROAD_NUMBER = re.compile(r'[A-Z0-9]+(:[A-Z0-9]+)*')
+LABELS_LISTED = 5
+
+
+def check_road_labels(drawn):
+    """Road labels are spelt as the stock card spells them.
+
+    A label is `1=NAME;2=NUMBER`. The number is capitals and digits, several joined by a colon
+    (E18:E20:50), so a `;` or a space from an OSM ref fails. A '?' fails anywhere: it is what
+    a letter the card's codec lacks is written as, and no stock label has one."""
+    st, notes = collections.Counter(), []
+    for level in (1, 2, 4, 5):
+        seen = {r.label for r in (drawn or {}).get(level, {}).get('roads', ()) if r.label}
+        bad = collections.defaultdict(list)
+        for text in sorted(seen):
+            parts = text.split(';')
+            keyed = dict(p.split('=', 1) for p in parts if '=' in p)
+            if len(keyed) < len(parts):
+                bad['a part without a key'].append(text)
+            elif '2' in keyed and not ROAD_NUMBER.fullmatch(keyed['2']):
+                bad['a number the stock card does not write'].append(text)
+            if '?' in text:
+                bad['a question mark'].append(text)
+        st['L%d labels' % level] = len(seen)
+        for why, texts in bad.items():
+            st['L%d %s' % (level, why)] = len(texts)
+            notes.append('level %d, %s: %d, such as %s' % (level, why, len(texts), ', '.join(map(repr, texts[:LABELS_LISTED]))))
+    return result('road labels', not notes, st, notes)
 
 
 def rec_bytes(r):
@@ -2106,6 +2140,7 @@ def run_all(L1, L2, SH1, lev4, lev5, origin=None, coarse=None, fmt=None, drawn=N
     out.append(check_level3_direction(coarse))
     out.append(check_road_continuity(drawn, L1, L2, lev4, lev5))
     out.append(check_parts(L1, L2, lev4, lev5, origin, cut_off))
+    out.append(check_road_labels(drawn))
     return out
 
 

@@ -660,12 +660,13 @@ def put(D, level, row, col, items, country, keep):
     id, level-5 link id, direction, ring), link id and level-5 link id None for a shape no
     graph link stands behind. Returns (shapes, points, labels), or None where the parcel has no background
     record to hang them on."""
-    import fa_encode, rd_build
+    import fa_encode, rd_build, shape_index
     if D is None or D['rows'][row] is None: return None
     ppc = D['pairs'] // D['cols']
     bg = D['rows'][row][col * ppc + ppc - 1]
     if bg is None: return None
-    labels = list(dict.fromkeys('2=' + it[1] for it in items if it[1]))
+    number = {it[1]: shape_index.label_number(it[1]) for it in items}
+    labels = list(dict.fromkeys('2=' + n for n in number.values() if n))
     gone = None
     if keep and DROP_NAMES is not None:
         import clarion_bg
@@ -677,7 +678,7 @@ def put(D, level, row, col, items, country, keep):
     for run in link_runs(items) if level != 3 else [[it] for it in items]:
         cls, ref, _, lid, up, way, ring = run[0]
         pieces = [run[0][2]] + [it[2][1:] for it in run[1:]]
-        shapes.append(shape(level, cls, pieces, offs['2=' + ref] if ref else 0xffff,
+        shapes.append(shape(level, cls, pieces, offs['2=%s' % number[ref]] if number[ref] else 0xffff,
                             [it[3] for it in run] if lid else None, up, way, bool(ring)))
     shapes = by_layer(shapes, level != 3)
     subs = [fa_encode.item_words(sh, 2, sh[4], country, area) for sh in shapes]
