@@ -390,6 +390,22 @@ class Join(unittest.TestCase):
         (e,), _ = build_addr_country.place(addr_links.Links(recs, named_only=True), ents, addr_links.NAME_REACH, join_up=True)
         return sorted((r['la'], r['lo_word'], [(it['first'], it['last']) for it in r['items']]) for r in e['ranges'])
 
+    def test_a_street_the_register_writes_short_takes_the_roads_long_spelling(self):
+        # DAR writes Gl. Århusvej where the road, and the factory card, say GAMMEL ÅRHUSVEJ
+        recs = []
+        for k, (lon, label) in enumerate(((25.74, 'GAMMEL KATU'), (25.94, 'GAMLE KATU'), (26.14, 'GL. TIE'))):
+            pts = [dict(word=55 + 5 * i, link=1, role='end' if i else 'start', lon=lon + 0.002 * i, lat=62.24) for i in range(2)]
+            recs.append(dict(code=list(addre_io.parcel_words(62.24, lon + 0.001)), unit=22,
+                             shapes=[dict(label='1=' + label, at=48, links=[dict(id=1, way=7 + k)], points=pts)]))
+        row = lambda street, lon: dict(street=street, num='1', letter='', post=1, town='', svf='1', lat=62.2401, lon=lon)
+        rows = [row('Gl. Katu', 25.7401), row('Gl. Katu', 25.9401), row('Gl. Tie', 26.1401), row('Gl. Polku', 25.7402),
+                row('Katu', 25.7401)]
+        n = build_addr_country.spell_long(rows, addr_links.Links(recs, named_only=True), lambda s: s,
+                                          {'GL.': ['GAMMEL', 'GAMLE']}, addr_links.NAME_REACH)
+        self.assertEqual([r['street'] for r in rows], ['GAMMEL Katu', 'GAMLE Katu', 'Gl. Tie', 'Gl. Polku', 'Katu'],
+                         'by the road near each house; a road spelled short, or none, leaves the name')
+        self.assertEqual(n, 2)
+
     def test_a_place_with_no_street_names_is_numbered_on_its_unlabelled_roads(self):
         # WOLA's houses stand by a road with no label; KATU beside it keeps to its own name
         lat, lon = 62.24, 25.74

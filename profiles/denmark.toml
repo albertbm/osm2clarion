@@ -69,6 +69,28 @@ town_first = true
 scope_lost_rows = 2      # addr_scope_check.py --lost-rows (default 0)
 box = [54.5, 57.9, 7.9, 15.3]   # lat_min, lat_max, lon_min, lon_max
 
+# DAR abbreviates what the road signs, OSM and the 2014 card write out (the card: GAMMEL 1,242
+# street names, GL. 8). A street with no road of its short spelling takes the first of these
+# that a road by its houses carries.
+[addr.long_words]
+"GL" = ["GAMMEL", "GAMLE"]
+"GL." = ["GAMMEL", "GAMLE"]
+"SCT" = ["SANKT"]
+"SCT." = ["SANKT"]
+"SKT" = ["SANKT"]
+"SKT." = ["SANKT"]
+"SDR" = ["SØNDER", "SØNDRE"]
+"SDR." = ["SØNDER", "SØNDRE"]
+"NR" = ["NØRRE"]
+"NR." = ["NØRRE"]
+"NDR" = ["NORDRE"]
+"NDR." = ["NORDRE"]
+"CHR" = ["CHRISTIAN"]
+"CHR." = ["CHRISTIAN"]
+"DR." = ["DOKTOR", "DRONNING"]
+"KGS." = ["KONGENS"]
+"HF." = ["HAVEFORENINGEN", "H/F"]
+
 [data]
 addresses = "build/dar-denmark.csv"
 
