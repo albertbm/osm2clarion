@@ -120,6 +120,17 @@ sec4_cells = ["B58R078R", "B58R080R", "B60R078R", "B60R080R"]
 road_tiles = ["B58R078R", "B58R080R", "B60R078R", "B60R080R"]
 allow_leftovers = []      # card paths no step makes that may stay; any other leftover fails the build
 
+# The chains of the petrol station search, in place of the European ones on the base card; a
+# station of no chain here goes under the card's OTHERS. The code goes on the station's map
+# icon too, so pick one with no logo in BICON001 on the EU or the US cards. These five are ARAL,
+# AVIA, STATOIL, Q8 and STAR on the EU list. 413 (BFT there) is PHILLIPS 66 on the US cards, with a logo.
+[build.fuel_brands]
+"N1" = 444
+"ORKAN" = 428
+"OLÍS" = 471
+"ÓB" = 427
+"ATLANTSOLÍA" = 470
+
 [card_naming]
 prefix = "IS"
 units = ["ZE0", "ZE1", "ME0"]

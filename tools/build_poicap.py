@@ -54,6 +54,7 @@ class Settings:
     addr_only: str | None
     poi_tiles: list[str]
     genres: str | None
+    fuel_brands: dict[str, int] | None = None
 
 
 def load_config(path):
@@ -174,7 +175,8 @@ def fix_settlements(plain, settlements: dict[str, Settlement]):
 def extract_and_filter(workdir, areas, cfg: Settings):
     pois_json = os.path.join(workdir, 'pois.json')
     subprocess.run([cfg.venv_py, os.path.join(cfg.o2c, 'extract_pois.py'), cfg.pbf, pois_json,
-                    *(['--genres', cfg.genres] if cfg.genres else [])], check=True)
+                    *(['--genres', cfg.genres] if cfg.genres else []),
+                    *(['--fuel-brands', json.dumps(cfg.fuel_brands)] if cfg.fuel_brands else [])], check=True)
 
     import pickle
     import osmium
@@ -463,7 +465,10 @@ def main(workdir, args, cfg: Settings):
     run(sys.executable, os.path.join(CARD_TOOLS, 'extract.py'), cfg.base_img, 'REFER001/ICODE001.DAT', icode_in)
     point = point_io.Point(final_plain)
     with open(icode_in, 'rb') as f, open(icode_out, 'wb') as g:
-        g.write(icode_io.set_genre_countries(f.read(), {point.area: point_io.category_counts(point.names)}))
+        icode = f.read()
+        if cfg.fuel_brands:
+            icode = icode_io.set_genre_brands(icode, extract_pois.FUEL, extract_pois.FUEL_OTHER, cfg.fuel_brands)
+        g.write(icode_io.set_genre_countries(icode, {point.area: point_io.category_counts(point.names)}))
 
     final_cmp, final_ind = wrap(final_plain)
     tiles_out = {}
@@ -528,7 +533,7 @@ def parser():
 
 
 def configure(args, p):
-    global point_io, cb, clarion_tile, wrap, poi_point, icode_io
+    global point_io, cb, clarion_tile, wrap, poi_point, icode_io, extract_pois
     if not args.config:
         p.error('--config PATH is required (or set $O2C_CONFIG)')
     config = load_config(args.config)
@@ -585,13 +590,13 @@ def configure(args, p):
     sys.path.insert(0, CARD_TOOLS)
     import point_io as _point_io, clarion_bg as _cb, clarion_tile as _clarion_tile  # noqa: E402
     from cmp_wrap import wrap as _wrap  # noqa: E402
-    import poi_point as _poi_point, icode_io as _icode_io  # noqa: E402
+    import poi_point as _poi_point, icode_io as _icode_io, extract_pois as _extract_pois  # noqa: E402
     point_io, cb, clarion_tile, wrap, poi_point = _point_io, _cb, _clarion_tile, _wrap, _poi_point
-    icode_io = _icode_io
+    icode_io, extract_pois = _icode_io, _extract_pois
     cfg = Settings(base_img=base_img, out_img=out_img, pbf=pbf, o2c=o2c, o2c_root=root, venv_py=venv_py,
                    fat_time=fat_time, municipalities=poicap['municipalities'],
                    settlements=settlements, fold=fold, addr_only=addr_only, poi_tiles=poi_tiles,
-                   genres=config.get('poi_genres'))
+                   genres=config.get('poi_genres'), fuel_brands=config.get('fuel_brands'))
     return os.path.abspath(os.path.expanduser(args.workdir)), cfg
 
 

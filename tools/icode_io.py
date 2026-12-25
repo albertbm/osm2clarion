@@ -22,6 +22,7 @@ of the 99,455 chains in one language table round-trip byte for byte through
 they carry (see `pack_list`).
 """
 import struct
+import unicodedata
 
 ENTRY = 462            # one ISO table entry
 SLOT = 0x40            # one tier label slot
@@ -123,6 +124,20 @@ def area_frames(d):
 GENRE_MANY = 250       # facilities from which the second mask has a country's bit
 
 
+def genre_frames(d):
+    """[(volume table offset, byte offset)] of the genre lists, one a language."""
+    a = struct.unpack_from('>I', d, 0x800 + 6 * 13)[0]
+    p = (a >> 8) * 0x800 + (a & 0xff) * 0x100
+    out = []
+    while True:
+        nxt, sa, _tot, _z, _flc, _f20, _lang, kind = struct.unpack_from('>HIIIHHBB', d, p)
+        if kind == 0:
+            out.append((p, (sa >> 8) * 0x800 + (sa & 0xff) * 0x100))
+        if nxt == 0xffff:
+            return out
+        p += 26
+
+
 def genre_rows(d):
     """[(category, sub-category or None, offset of its two masks)] of every language's genre list.
 
@@ -130,9 +145,11 @@ def genre_rows(d):
     country, the ISO table's first country highest: the countries with a facility of that
     category or brand, and those with GENRE_MANY or more. Both hold without exception for the
     33 countries of the 2017 card whose POINT files were counted (8,910 pairs of row and
-    country; the counts nearest the limit are 247 and 250)."""
-    a = struct.unpack_from('>I', d, 0x800 + 6 * 13)[0]
-    p = (a >> 8) * 0x800 + (a & 0xff) * 0x100
+    country; the counts nearest the limit are 247 and 250).
+
+    The marks do not shorten the brand list on the screen. The 2017 QY8 Navi.exe counts and
+    reads the rows by their length and code alone (0x45c2d4, 0x45c4a4), and a card with one
+    brand marked still offered all 68: set_genre_brands is what takes a brand away."""
     out = []
 
     def chain(at):
@@ -142,17 +159,12 @@ def genre_rows(d):
                 return
             at += r.rlen * 2
             yield r, at - 12
-    while True:
-        nxt, sa, _tot, _z, _flc, _f20, _lang, kind = struct.unpack_from('>HIIIHHBB', d, p)
-        if kind == 0:
-            base = (sa >> 8) * 0x800 + (sa & 0xff) * 0x100
-            for r, masks in chain(base):
-                out.append((r.idx, None, masks))
-                if not r.nosub and r.cnt:
-                    out += [(r.idx, s.idx, m) for s, m in chain(base + r.roff * 2)]
-        if nxt == 0xffff:
-            return out
-        p += 26
+    for _, base in genre_frames(d):
+        for r, masks in chain(base):
+            out.append((r.idx, None, masks))
+            if not r.nosub and r.cnt:
+                out += [(r.idx, s.idx, m) for s, m in chain(base + r.roff * 2)]
+    return out
 
 
 def genre_masks(d, at):
@@ -170,6 +182,50 @@ def set_genre_countries(d, counts):
             some |= (n > 0) << (47 - o)
             many |= (n >= GENRE_MANY) << (47 - o)
         out[at:at + 12] = some.to_bytes(6, 'big') + many.to_bytes(6, 'big')
+    return bytes(out)
+
+
+def brand_order(name):
+    """The sort key of a genre sub-list: by letter, an accented one after its plain one
+    (EXEL, ÉCOMARCHÉ, FINA). Holds for all nine sub-lists of the three stock cards read."""
+    plain = (unicodedata.normalize('NFD', c)[0] for c in name)
+    return [(p, p != c) for p, c in zip(plain, name)]
+
+
+def genre_brands(d, cat):
+    """[[(name, sub-category)]] of a category, one list a language."""
+    return [[(s.name.decode('utf-8'), s.idx) for r in read_list(d, base) if r.idx == cat for s in children(d, base, r)]
+            for _, base in genre_frames(d)]
+
+
+def set_genre_brands(d, cat, others, brands):
+    """The file with category cat's sub-list cut to `others` (the row each language words for
+    itself) and brands {name: sub-category}, unmarked: set_genre_countries comes after.
+
+    Every language has the first one's order, as on stock. The list is the last of its frame,
+    so nothing behind it moves; the frame ends sooner and the file keeps its size."""
+    out = bytearray(d)
+    order: list[int] = []
+    for vol, base in genre_frames(d):
+        top = read_list(d, base)
+        row = next(r for r in top if r.idx == cat)
+        start, end = base + row.roff * 2, base + (row.roff + row.cnt) * 2
+        assert row.roff == max(r.roff for r in top if not r.nosub), 'the sub-list is not the last of its frame'
+        word = next(s.name.decode('utf-8') for s in children(d, base, row) if s.idx == others)
+        rows = [(word, others)] + list(brands.items())
+        order = order or [code for _, code in sorted(rows, key=lambda r: brand_order(r[0]))]
+        chain = b''
+        for name, code in sorted(rows, key=lambda r: order.index(r[1])):
+            r = pack_row(name, 0, 0, code, leaf=True)
+            chain += struct.pack('>H', struct.unpack_from('>H', r)[0] + 6) + r[2:] + bytes(12)
+        chain = pack_list([chain], 0)
+        assert len(chain) <= end - start, 'category %d: %d brands do not fit' % (cat, len(brands))
+        out[start:end] = chain + bytes(end - start - len(chain))
+        struct.pack_into('>H', out, row.off + 8, len(chain) // 2)
+        rows = read_list(out, base)
+        longest = max(r.rlen for t in rows for r in [t] + children(out, base, t))
+        struct.pack_into('>I', out, vol + 6, (row.roff + len(chain) // 2 + 1) // 2 * 2)
+        struct.pack_into('>H', out, vol + 20, longest)
     return bytes(out)
 
 

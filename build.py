@@ -1190,6 +1190,7 @@ class GenerateConfig(TypedDict):
     cameras: bool
     speed_unit: str
     poi_genres: str | None
+    fuel_brands: dict[str, int] | None
     card_naming: dict[str, Any]
     cards_log: str
     poicap: dict[str, Any]
@@ -1199,6 +1200,20 @@ class GenerateConfig(TypedDict):
     cws_url: str | None
     cws_apn: str | None
     profile: str
+
+
+def fuel_brands(B):
+    """[build.fuel_brands], or None; an exit on a table the genre list cannot carry."""
+    t = B.get('fuel_brands')
+    if not t:
+        return None
+    if not B.get('poi_genres'):
+        raise SystemExit('[build.fuel_brands] needs [build] poi_genres: without it no petrol station is on the card')
+    if any(type(c) is not int or not 401 <= c <= 499 for c in t.values()) or len(set(t.values())) != len(t):
+        raise SystemExit('[build.fuel_brands]: each chain takes a code of its own from 401 to 499')
+    if any(n != n.strip().upper() or not n for n in t):
+        raise SystemExit('[build.fuel_brands]: names in capitals, as the card writes them')
+    return dict(t)
 
 
 def make_config(P, local, cells, base, osm, work) -> GenerateConfig:
@@ -1242,7 +1257,7 @@ def make_config(P, local, cells, base, osm, work) -> GenerateConfig:
                for n, a in need('areas').items()},
         dealer=raw.get('dealer'), road_tiles=need('build', 'road_tiles'), data=data,
         cameras=bool(B.get('cameras', True)), speed_unit=raw.get('roads', {}).get('speed_unit', 'km/h'),
-        poi_genres=B.get('poi_genres'),
+        poi_genres=B.get('poi_genres'), fuel_brands=fuel_brands(B),
         card_naming=need('card_naming'),
         cards_log=need('build', 'cards_log'), poicap=need('poicap'),
         roads_poc=need('roads_poc'), addr=need('addr'), allow_leftovers=B.get('allow_leftovers', []),
@@ -1258,6 +1273,7 @@ def poi_check_args(card, cfg, areas, work, stage):
     return ['--card', card, *[os.path.join(work, 'check', n + '.DAT') for n in cfg['road_tiles']], '--pois', pois,
             *(['--fold', cfg['poicap']['fold']] if cfg['poicap'].get('fold') else []),
             *(['--genres', cfg['poi_genres']] if cfg['poi_genres'] else []),
+            *(['--fuel-brands', json.dumps(cfg['fuel_brands'])] if cfg['fuel_brands'] else []),
             '--osm', cfg['data']['pbf'], '--relations', ','.join(map(str, relations))]
 
 
@@ -1564,7 +1580,8 @@ LOCAL_READ = {'generate': ('build', 'data', 'units', 'areas', 'dealer', 'poicap'
                            'cws_url', 'cws_apn'),
               'area': ('build', 'units', 'card_naming', 'cws_url', 'cws_apn')}
 # [build] keys that only one kind's steps read
-KIND_KEYS = {'generate': ('landuse', 'house', 'write', 'road_tiles', 'sec4_cells', 'cards_log', 'allow_leftovers'),
+KIND_KEYS = {'generate': ('landuse', 'house', 'write', 'road_tiles', 'sec4_cells', 'cards_log', 'allow_leftovers',
+                          'fuel_brands'),
              'area': ('inter', 'point', 'ev', 'frway', 'map_icons', 'sec4', 'keep_names', 'turn_restrictions', 'map_year')}
 PROFILE_ONLY = ('map_letters', 'plain_letters', 'list_letters')     # read with the format, from the profile file
 # [build] keys a joined cell takes from the first country, whatever the others' profiles say
