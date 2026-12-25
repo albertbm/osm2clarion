@@ -132,6 +132,8 @@ class TestFormats(unittest.TestCase):
             clarion_profile.load('poland')
             self.assertTrue(clarion_format.PLAIN_LETTERS)
             clarion_profile.load('finland')
+            self.assertTrue(clarion_format.PLAIN_LETTERS)     # Sami names
+            clarion_profile.load('iceland')
             self.assertFalse(clarion_format.PLAIN_LETTERS)
             self.assertNotIn(clarion_format.PLAIN_ENV, os.environ)
         finally:

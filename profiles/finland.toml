@@ -14,6 +14,7 @@ format = "x08-02"        # QY7 units
 mode = "area"
 keep_names = true          # rd_build keeps the OSM name spelling
 upper_names = true         # and writes it in capitals, as the factory tiles do
+plain_letters = true       # Sami Ŧ and Ŋ are T and N on this Latin-1 card, not ?
 turn_restrictions = true
 coarse_graph = true        # level-2 graph in the coarse file, so long routes can be planned
 sec4 = true                # section 4 on the rebuilt tile: signposts, and the records strip kept

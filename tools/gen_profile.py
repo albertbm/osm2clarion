@@ -23,7 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FORMATS = {'QY7': 'x08-02', 'QY8': 'x08-03'}
 # Area mode flags, as profiles/finland.toml sets them. Per series so a later difference has a place.
 BUILD = {
-    'QY7': {'mode': 'area', 'keep_names': True, 'upper_names': True, 'turn_restrictions': True,
+    'QY7': {'mode': 'area', 'keep_names': True, 'upper_names': True, 'plain_letters': True, 'turn_restrictions': True,
             'coarse_graph': True, 'sec4': True, 'signposts': True, 'inter': True, 'point': True},
 }
 # the POINT writer knows X08-02 only; a QY8 card keeps its POI search

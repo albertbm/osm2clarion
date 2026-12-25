@@ -23,7 +23,7 @@ class ShapeIndexLabel(unittest.TestCase):
                                             ['1=TRAVEMÜNDE (D) – HELSINKI (FIN)'], False)
         finally:
             rd_build.FMT = old
-        self.assertEqual(R['shapes'][0]['label'], '1=TRAVEMÜNDE (D) ? HELSINKI (FIN)')
+        self.assertEqual(R['shapes'][0]['label'], '1=TRAVEMÜNDE (D) - HELSINKI (FIN)')
 
     def test_a_colon_is_an_apostrophe(self):
         old = rd_build.UPPER_NAMES

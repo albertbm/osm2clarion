@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools'))
 import card_check
+import clarion_format
 import rd_build
 import shape_index
 
@@ -33,6 +34,38 @@ class Number(unittest.TestCase):
         self.assertEqual(rd_build.label('Tana bru', 'E 6;E 75'), '1=Tana bru;2=E6:E75')
         self.assertEqual(rd_build.label('Västerleden', 'E 6.20'), '1=Västerleden')
         self.assertEqual(rd_build.label(None, 'E 6.20'), '')
+
+
+class Spelling(unittest.TestCase):
+    """No letter of a road name ends as a question mark on a Latin-1 card."""
+
+    def setUp(self):
+        self.old = rd_build.FMT, rd_build.UPPER_NAMES, clarion_format.PLAIN_LETTERS
+        rd_build.FMT, rd_build.UPPER_NAMES = clarion_format.X08_02, True
+
+    def tearDown(self):
+        rd_build.FMT, rd_build.UPPER_NAMES = self.old[:2]
+        clarion_format.plain_letters(self.old[2])
+
+    def spelt(self, name):
+        return clarion_format.X08_02.label(rd_build.label(name, None)).decode('latin-1')
+
+    def test_dashes_and_quotes_take_the_ascii_sign(self):
+        self.assertEqual(self.spelt('Pålsboda–Finspång järnväg'), '1=PÅLSBODA-FINSPÅNG JÄRNVÄG')
+        self.assertEqual(self.spelt('Rosenkrantz’ gate'), "1=ROSENKRANTZ' GATE")
+        self.assertEqual(clarion_format.X08_03.text('Vaasa–Umeå'), 'Vaasa–Umeå'.encode())    # a UTF-8 card keeps them
+
+    def test_sami_letters_with_the_nordic_profiles(self):
+        import clarion_profile
+        for name in ('finland', 'sweden', 'norway', 'denmark'):
+            clarion_profile.load(name)
+            self.assertEqual(self.spelt('Láŧevuovdi'), '1=LÁTEVUOVDI', name)
+            self.assertEqual(self.spelt('Loaŋkosáttu'), '1=LOANKOSÁTTU', name)
+
+    def test_a_script_the_card_lacks_is_left_out(self):
+        self.assertEqual(self.spelt('ЦУМ skogen 1-10'), '1=SKOGEN 1-10')
+        self.assertEqual(self.spelt('Киркенес'), '')
+        self.assertEqual(self.spelt('Hvor?'), '1=HVOR?')
 
 
 class Rule(unittest.TestCase):

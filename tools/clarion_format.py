@@ -78,6 +78,12 @@ def plain_letters(on):
         os.environ.pop(PLAIN_ENV, None)
 
 
+# Dashes and quotes Latin-1 lacks, as the ASCII sign the stock names have in their place
+# (FRIEDRICH-ENGELS-RING, KAARLE IX'N KATU). Always applied: unfolded they are a '?'.
+SIGN_FOLD = {'\u2010': '-', '\u2011': '-', '\u2012': '-', '\u2013': '-', '\u2014': '-', '\u2212': '-',
+             '\u2018': "'", '\u2019': "'", '\u201a': "'", '\u02bc': "'", '\u201c': '"', '\u201d': '"', '\u201e': '"'}
+
+
 PLAIN = {'Ħ': 'H', 'ħ': 'h', 'ı': 'i', 'Ŧ': 'T', 'ŧ': 't',
          'Ŋ': 'N', 'ŋ': 'n', 'ĸ': 'k', 'Ŀ': 'L', 'ŀ': 'l'}
 
@@ -254,8 +260,16 @@ class Format:
             return s.encode(self.codec)
         except UnicodeEncodeError:
             import unicodedata
-            s = ''.join(NAME_FOLD.get(c, c) for c in unicodedata.normalize('NFC', s))
+            s = ''.join(NAME_FOLD.get(c) or SIGN_FOLD.get(c, c) for c in unicodedata.normalize('NFC', s))
             return ''.join(c if ord(c) < 256 else (PLAIN_LETTERS and PLAIN.get(c)) or unicodedata.normalize('NFKD', c)[0] for c in s).encode(self.codec, 'replace')
+
+    def spellable(self, s):
+        """s without the letters text() has only a '?' for: a script the codec lacks."""
+        try:
+            s.encode(self.codec)
+            return s
+        except UnicodeEncodeError:
+            return ' '.join(''.join(c for c in s if c == '?' or self.text(c, False) != b'?').split())
 
     def label(self, s):
         """Map-label bytes: text() after the font slots of map_letters."""
