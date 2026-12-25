@@ -87,6 +87,22 @@ class JoinLevels(unittest.TestCase):
         self.assertEqual((out[4][0], out[4][3]), (1, 1))
         self.assertEqual(levels(ways[1]), (4,))
 
+    def test_a_one_way_joiner_takes_the_way_back_with_it(self):
+        # Finland's 180 through Parainen: the two arms of a divided stretch, one way each
+        ways = [way(1, 'primary', (0, 0), (100, 0), ref='1'), way(2, 'primary', (130, 0), (400, 0), ref='2'),
+                way(3, 'tertiary', (100, 0), (115, 1), (130, 0), dir=1), way(4, 'tertiary', (130, 0), (115, -2), (100, 0), dir=1),
+                way(5, 'tertiary', (130, 0), (130, 40))]
+        out = self.pick(ways)
+        self.assertEqual(out[4][:2], (2, 1))
+        self.assertEqual([levels(w) for w in ways[2:]], [(5, 4), (5, 4), ()])
+
+    def test_a_way_back_that_is_too_long_stays_off(self):
+        far = [(130, 0), (130, 300), (100, 300), (100, 0)]          # 60 km round, the way out is 3 km
+        ways = [way(1, 'primary', (0, 0), (100, 0), ref='1'), way(2, 'primary', (130, 0), (400, 0), ref='2'),
+                way(3, 'tertiary', (100, 0), (130, 0), dir=1), way(4, 'tertiary', *far, dir=1)]
+        self.pick(ways)
+        self.assertEqual([levels(w) for w in ways[2:]], [(5, 4), ()])
+
     def test_the_pick_keeps_the_joined_ways(self):
         ways = [way(1, 'primary', (0, 0), (100, 0), ref='1'), way(2, 'primary', (130, 0), (400, 0), ref='2'),
                 way(3, 'tertiary', (100, 0), (130, 0))]
