@@ -9,7 +9,8 @@
 --public keeps drivable public roads, named service roads included, nothing closed to cars or
 tagged as an area. A route=ferry way that takes cars (motor_vehicle, motorcar or vehicle = yes,
 or ferry=<road class>, and no access tag against cars) is kept too, as the synthetic highway
-class 'ferry'. Where that leaves a road with no way to the rest,
+class 'ferry', and with --public so is one whose tags say nothing about cars and which ends
+on a kept road at both ends. Where that leaves a road with no way to the rest,
 the shortest chain of unnamed service ways and tracks that joins it is kept as well, up to
 5 km of them for one cut-off part, or as many km as the part has road when that is more.
 Of each such way only the stretch between the part and the net is kept, so the part hangs
@@ -46,6 +47,23 @@ def ferry_hw(tags):
     if tags.get('route') != 'ferry' or closed_to_cars(tags): return None
     if any(tags.get(k) == 'yes' for k in CAR_FERRY) or tags.get('ferry') in DRIVE: return 'ferry'
     return None
+
+
+def quiet_ferry(tags):
+    """A route=ferry way whose tags say nothing about cars either way."""
+    return tags.get('route') == 'ferry' and not tags.get('highway') and not ferry_hw(tags) and not closed_to_cars(tags)
+
+
+def road_ferries(quiet, net):
+    """The indexes of the quiet ferries that end on a kept road at both ends.
+
+    quiet is [(first node, last node)], net the kept ways as joiners() takes them. Of the
+    quiet ferries of Norway, Sweden, Finland and Denmark that do, the 2014 QY7 card has 30 of
+    39, and 427 of 478 of those tagged for cars; of the ones that end on no road it has 101 of
+    941. Mappers draw a car ferry from road to road and a passenger boat from pier to pier."""
+    ends = {r for pair in quiet for r in pair}
+    hit = {r for refs, _, road in net if road for r in refs if r in ends}
+    return [k for k, (a, b) in enumerate(quiet) if a != b and a in hit and b in hit]
 
 
 def all_ways(pbf):
@@ -628,11 +646,15 @@ def select(pbf, inside, cross, public=True, g=None, at_border=False, water=False
     from array import array
     out, why, found = [], collections.Counter(), []
     net, spare = [], []      # (node ids, metres, is a road) of each kept way; the ways a joiner may be picked from
+    quiet = []               # the ferries road_ferries() decides on, once the roads are known
     class H(osmium.SimpleHandler):
         def way(self, w):
             t = w.tags
             hw = t.get('highway') or ferry_hw(t)
-            if hw is None: return
+            if hw is None:
+                if public and len(w.nodes) >= 2 and quiet_ferry(t):
+                    quiet.append((w.id, dict(t), [(n.lon, n.lat) for n in w.nodes if n.location.valid()], array('q', [n.ref for n in w.nodes])))
+                return
             r = keep(t, hw) if public else (None if hw in KEEP or hw == 'ferry' else 'not a road class')
             pts = [(n.lon, n.lat) for n in w.nodes if n.location.valid()]
             if r:
@@ -643,6 +665,11 @@ def select(pbf, inside, cross, public=True, g=None, at_border=False, water=False
             found.append((w.id, dict(t), hw, pts))
             if public: net.append((array('q', [n.ref for n in w.nodes]), _length(pts), hw != 'ferry'))
     H().apply_file(pbf, locations=True)
+    for k in road_ferries([(refs[0], refs[-1]) for _, _, _, refs in quiet], net):
+        wid, t, pts, refs = quiet[k]
+        found.append((wid, t, 'ferry', pts)); net.append((refs, _length(pts), False))
+        why['ferries with no word on cars kept, a road at both ends'] += 1
+    del quiet
     if spare:
         every = []
         landed = []
