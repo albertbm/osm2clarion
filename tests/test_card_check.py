@@ -34,6 +34,15 @@ class TestEmptyInputs(unittest.TestCase):
             self.assertTrue(c['passed'], c['name'])
 
 
+class CoarseOverTiles(unittest.TestCase):
+    def test_the_coarse_levels_are_counted_over_the_tiles_read(self):
+        # the stock roads a card keeps outside its built cells are not one net with it
+        recs = {(0, 0): 'ours', (5, 5): 'stock'}
+        self.assertEqual(card_check.over_tiles(recs, {(3, 15): None}, 64, (0, 0)), {(0, 0): 'ours'})
+        self.assertEqual(card_check.over_tiles(recs, {(8 + 83, 8 + 80): None}, 64, (32, 32)), {(5, 5): 'stock'})
+        self.assertEqual(card_check.over_tiles(recs, {}, 64, (0, 0)), recs)
+
+
 class CoarseCountries(unittest.TestCase):
     def test_a_record_that_names_another_country_fails(self):
         same = ('road', 3, 1, 2, [578, 752], [578, 752])

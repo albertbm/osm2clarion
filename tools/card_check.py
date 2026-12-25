@@ -1858,6 +1858,17 @@ def net_parts(recs, span=1, base=(0, 0)):
     return [(v, ferry[p], longest[p][1]) for p, v in km.most_common()]
 
 
+def over_tiles(recs, L2, span, base):
+    """The coarse records over the level-2 parcels read, all of them when none was read.
+
+    A card built over part of a stock card keeps the stock roads elsewhere, and those are not
+    one net: the 2014 QY7 card has 6,292 km of level 4 outside its largest part."""
+    if not L2:
+        return recs
+    own = {((4 * r - base[0]) // span, (4 * c - base[1]) // span) for r, c in L2}
+    return {pc: a for pc, a in recs.items() if pc in own}
+
+
 def check_parts(L1, L2, lev4, lev5, origin=None, limits=None):
     """Each level's graph is one net: the km outside its largest connected part stay within a limit.
 
@@ -1865,12 +1876,15 @@ def check_parts(L1, L2, lev4, lev5, origin=None, limits=None):
     Without it the limit is the stock card's share of all km. A road outside the largest part
     cannot be routed to, whatever is drawn. On level 4 a part that is all ferry is counted
     apart and held to no limit (FERRY_APART). A record the reader skips splits the net:
-    level 2 of a QY8 stock tile reads as many parts for that reason."""
+    level 2 of a QY8 stock tile reads as many parts for that reason. Levels 4 and 5 are
+    counted over the tiles read (over_tiles)."""
     st: dict[str, float] = {}
     notes, ok = [], True
     base = (origin[0] * 32, origin[1] * 32) if origin else (0, 0)
     for level, recs, span, at in ((1, L1, 1, (0, 0)), (2, L2nodes(L2), 4, (0, 0)), (4, L2nodes(lev4), COARSE_SPAN[4], base),
                                   (5, L2nodes(lev5), COARSE_SPAN[5], base)):
+        if level in COARSE_SPAN:
+            recs = over_tiles(recs, L2, span, at)
         found = net_parts(recs, span, at)
         if not found:
             continue
