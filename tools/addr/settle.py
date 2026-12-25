@@ -60,11 +60,15 @@ def kunta_name(key):
 def spellings(name):
     """The ways the card may spell an OSM municipality name. Poland's rural gmina is `gmina X`
     in OSM; the card has it as X (GMINA) where a town X has a row of its own, else as X.
-    A Danish kommune is `X Kommune` in OSM and X on the card."""
+    A Danish kommune is `X Kommune` in OSM and X on the card. A Swedish one is `X kommun` or
+    the genitive `Xs kommun` (Tierps kommun, but Vännäs kommun), and X on the card."""
     if name.lower().startswith('gmina '):
         return [name[6:] + ' (GMINA)', name[6:]]
     if name.lower().endswith(' kommune'):
         return [name[:-8], name]
+    if name.lower().endswith(' kommun'):
+        bare = name[:-7]
+        return [bare, bare[:-1]] if bare.endswith('s') else [bare]
     return [name]
 
 
@@ -403,6 +407,21 @@ class Settler:
         if not pos:
             return [best(collections.Counter(s for s, _, _ in recs))] * len(lat), [((None, None),)] * len(lat)
         return zip(*Centres(pos).nearest(lat, lon, spots=True))
+
+
+NAMED_ROWS = 0.5    # the lowest share before the fix was Norway's 329 of 428, merged rows and all
+
+
+def enough_named(S):
+    """Stop when OSM's municipality names find under half of the card's kunta rows.
+
+    Unnamed rows are placed by the vote meant for a few merged ones, and that vote files
+    whole towns under a neighbour when every row goes through it."""
+    named = set(S.kunta_of.values()) | set(S.shared)
+    if len(named) >= NAMED_ROWS * len(S.tree):
+        return
+    raise SystemExit('OSM municipality names match %d of the card\'s %d kunta rows; settle.spellings() or '
+                     '[addr] admin_level does not fit this country' % (len(named), len(S.tree)))
 
 
 def counts(rows, out, fold):

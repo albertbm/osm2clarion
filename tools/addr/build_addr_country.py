@@ -332,6 +332,7 @@ def by_settlement(P, ic, factory, found, fmt, municipalities, osm, remap=None):
         tree, _ = settle.area_tree(ic, P.country, fmt.codec)
         recs = settle.factory_records(factory, fmt, tree)
     S = settle.Settler(tree, recs, municipalities.names, fold, town_first=bool(P.raw['addr'].get('town_first')))
+    settle.enough_named(S)
     names = {k: {i: n for n, i in s.items()} for k, (_, s) in tree.items()}
 
     class Places:
@@ -433,6 +434,8 @@ def main():
     municipalities = addr_sources.osm_municipalities(a.pbf, level) if not municipality or osm else None
     trim('boundaries')
     found, outline = rows(P, a.pbf, area, addresses, municipalities)
+    if municipalities is not None:
+        municipalities.at_home(outline, {r['svf'] for r in found})
     trim('addresses')
     settled = None
     street_ladders = None
