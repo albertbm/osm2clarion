@@ -23,6 +23,12 @@ class Number(unittest.TestCase):
         self.assertEqual(shape_index.label_number('E 6; E 75 ;E 6'), 'E6:E75')
         self.assertEqual(shape_index.label_number('o 2091'), 'O2091')
 
+    def test_the_signs_the_stock_card_writes_stay(self):
+        # Spain, France and Britain on the stock card's level 4
+        for ref in ('A-1', 'D104 A', 'A1(M)', 'SP1/A'):
+            self.assertEqual(shape_index.label_number(ref), ref)
+        self.assertEqual(shape_index.label_number('AP-15;E-82'), 'AP-15:E-82')
+
     def test_what_is_no_number_is_left_out(self):
         # Swedish link numbers, a name typed as a ref, a Russian number with a Cyrillic letter
         self.assertEqual(shape_index.label_number('E 6.20;158'), '158')
@@ -55,6 +61,10 @@ class Spelling(unittest.TestCase):
         self.assertEqual(self.spelt('Rosenkrantz’ gate'), "1=ROSENKRANTZ' GATE")
         self.assertEqual(clarion_format.X08_03.text('Vaasa–Umeå'), 'Vaasa–Umeå'.encode())    # a UTF-8 card keeps them
 
+    def test_a_question_mark_in_the_osm_name_is_left_out(self):
+        self.assertEqual(self.spelt('??? skogen 1-10'), '1=SKOGEN 1-10')
+        self.assertEqual(self.spelt('???'), '')
+
     def test_sami_letters_with_the_nordic_profiles(self):
         import clarion_profile
         for name in ('finland', 'sweden', 'norway', 'denmark'):
@@ -65,7 +75,7 @@ class Spelling(unittest.TestCase):
     def test_a_script_the_card_lacks_is_left_out(self):
         self.assertEqual(self.spelt('ЦУМ skogen 1-10'), '1=SKOGEN 1-10')
         self.assertEqual(self.spelt('Киркенес'), '')
-        self.assertEqual(self.spelt('Hvor?'), '1=HVOR?')
+        self.assertEqual(self.spelt('Hvor?'), '1=HVOR')
 
 
 class Rule(unittest.TestCase):

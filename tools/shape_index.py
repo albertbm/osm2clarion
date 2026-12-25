@@ -22,13 +22,21 @@ def label_text(name):
     return name.replace(':', "'")
 
 
+# One road number as the 2014 QY7 card writes it over all of Europe: capitals and digits, and in some countries
+# a hyphen (A-1), a suffix after a space (D104 A), brackets (A1(M)), a slash or a dot, and Ü once (MÜ32). Of
+# 7,967 level-4 labels none has a space between the letters and the digits they stand before.
+NUMBER_PART = re.compile(r'[A-Z0-9Ü][A-Z0-9Ü ()./-]*')
+LINK_NUMBER = re.compile(r'E[0-9]+\.[0-9]+')   # Sweden's numbers for the side roads of an E-road; the stock card has none
+
+
 def label_number(ref):
     """A way's ref tag as a road label writes it: 'E 20;26' is E20:26, None when nothing is left.
 
-    The stock card's road numbers are capitals and digits, joined by a colon where a road has
-    several. A part that is more than that once its spaces are gone (E 6.20, a name) is left out."""
-    parts = (re.sub(r'\s+', '', p).upper() for p in (ref or '').split(';'))
-    return ':'.join(dict.fromkeys(p for p in parts if re.fullmatch(r'[A-Z0-9]+', p))) or None
+    Several numbers are joined by a colon, and the space after a number's letters goes. A part
+    with any other sign than NUMBER_PART has (a name, a Cyrillic letter) is left out, and so
+    is a LINK_NUMBER."""
+    parts = (re.sub(r'(?<=[A-Z]) +(?=[0-9])', '', ' '.join(p.upper().split())) for p in (ref or '').split(';'))
+    return ':'.join(dict.fromkeys(p for p in parts if NUMBER_PART.fullmatch(p) and not LINK_NUMBER.fullmatch(p))) or None
 
 
 def label_name(label):
