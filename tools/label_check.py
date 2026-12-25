@@ -4,7 +4,7 @@
 
     label_check.py --names BG.pickle ... --tiles TILE ... [--lev LEV3456R.DAT]
                    [--base-tiles TILE ... [--base-lev LEV3456R.DAT]]
-                   [--before-tiles TILE ... [--before-lev LEV3456R.DAT]] [--json]
+                   [--before-tiles TILE ... [--before-lev LEV3456R.DAT]] [--bays all] [--json]
     label_check.py --scan --tiles TILE ... [--lev LEV3456R.DAT]
 
 BG.pickle is the bg_osm extract of a built country: its outline and its named shapes. Three
@@ -38,7 +38,15 @@ nearest (SEA_CLEAR, in parcel units, land being what the record's own sea polygo
 level has no more names for each parcel with water than stock (SEA_MOST). The base card's own
 names are left out.
 
-Exit status: 0 when all five pass, 1 otherwise.
+label_bays: every bay, fjord and strait of the extract that a level names (bg_osm.BAY_KM; with
+--bays all, as the build's [build] background_bays, every named one on levels 1 and 2) has its
+name on that level, under the bay code or the sea's. One with no water wide enough for a name,
+or whose place another name has, is counted and passes; one off the files read is left out. An
+extract made before bays were read fails. With --bays all a named bay is on the wide band of
+levels 1 and 2 as well, unless none of its names is far enough off land for that band or
+another name of that band stands beside each.
+
+Exit status: 0 when all six pass, 1 otherwise.
 """
 import argparse
 import collections
@@ -137,10 +145,15 @@ class Names:
         self.outlines, self.names, boxes = [], [], []
         self.places = []        # (kind, name, lon, lat, place_size) of the cities and towns
         self.airports = []      # (name, lon, lat) of the airports with an IATA code
+        self.bays = []          # (name, shape) of the bays, fjords and straits
+        self.no_bays = []       # the extracts made before bays were read
         kinds = {k for r in bg_osm.LABELS for k in r[0]}
         for p in paths:
             with open(p, 'rb') as f:
                 d = pickle.load(f)
+            if 'bays' not in d:
+                self.no_bays.append(p)
+            self.bays += [(it[2], shapely.from_wkb(it[1])) for it in d['items'] if it[0] == 'bay' and len(it) > 2 and it[2]]
             g = shapely.from_wkb(d['inside'])
             shapely.prepare(g)
             self.outlines.append(g)
@@ -294,6 +307,98 @@ def check_sea(seas, base=()):
     return st, bad
 
 
+def check_bays(labels, parcels, seas, names, codec, levels, every=False, slots=()):
+    """(counts, missing, gave way) of the bays a level owes a name: missing [(level, name, lon,
+    lat, why)], gave way [(level, name, the label that has its place)]. every: --bays all."""
+    import math
+    import shapely
+    from shapely.geometry import Point, Polygon, box
+    st, bad, gave = collections.Counter(), [], []
+    codes = (bg_osm.BAY_LABEL, SEA_LABEL)
+    bay_texts = {spelling(name, codec, slots) for name, _g in names.bays}
+    rect = box(0, 0, bg_osm.UNITS - 1, bg_osm.UNITS - 1)
+    at, others = collections.defaultdict(list), collections.defaultdict(list)
+    for level, lon, lat, raw, typ, *_ in labels:
+        text = raw.decode(codec, 'replace')
+        if typ & 0xff in codes:
+            at[level, text].append((lon, lat, typ))
+        if typ & 0xff != SEA_LABEL or text in bay_texts:      # the sea's own name gives way to a bay's
+            others[bg_osm.parcel_key(level, lon, lat)].append((lon, lat, text, typ))
+    lands = {}
+
+    def land(key):
+        """A record's land in units from mesh 0, as check_sea reads it; None where no record was read."""
+        if key not in lands:
+            ps = [Polygon(r) for r in seas.get(key, (None, ()))[0] or () if len(r) >= 4]
+            sea = shapely.union_all([q if q.is_valid else q.buffer(0) for q in ps])
+            lands[key] = shapely.affinity.translate(rect.difference(sea.buffer(1.5)), key[1] * bg_osm.UNITS, key[2] * bg_osm.UNITS) if key in parcels else None
+        return lands[key]
+
+    def room(level, px, py, nudge, clear=bg_osm.BAY_CLEAR):
+        """Whether a name fits at a spot, or with nudge at one the build may move it to."""
+        for qx, qy in bg_osm.bay_spots(px, py, nudge):
+            col, r = math.floor(qx / bg_osm.UNITS), math.floor(qy / bg_osm.UNITS)
+            around = [land((level, col + i, r + j)) for i in (-1, 0, 1) for j in (-1, 0, 1)]
+            # a record that is all sea has no land to keep off
+            if around[4] is not None and all(g is None or g.is_empty or g.distance(Point(qx, qy)) >= clear for g in around):
+                return True
+        return False
+
+    lengths = bg_osm.whole_lengths([(g, name) for name, g in names.bays])
+    twins = bg_osm.bay_areas(lengths)
+    for level in sorted(set(levels) & set(bg_osm.BAY_KM)):
+        w, h = bg_osm.PARCEL[level]
+        reach = max(bg_osm.BAY_NUDGE) + 5
+        for g, name, km in lengths:
+            if not (every and level in bg_osm.BAY_ALL) and bg_osm.bay_km(g, km) < bg_osm.BAY_KM[level]:
+                continue
+            spots = bg_osm.bay_points(level, g, False)[0]
+            if not spots or bg_osm.bay_twice(g, name, twins):
+                continue
+            lon, lat, _wide = spots[0]
+            key = bg_osm.parcel_key(level, lon, lat)
+            if key not in parcels:
+                st['off the files read'] += 1
+                continue
+            st['owed'] += 1
+            text = spelling(name, codec, slots)
+            x0, y0, x1, y1 = g.bounds
+            mx, my = MARGIN[level] + reach * w / bg_osm.UNITS, MARGIN[level] + reach * h / bg_osm.UNITS
+            wide = bg_osm.CHAR_W * bg_osm.stretch(lat) * w / bg_osm.UNITS
+            high = bg_osm.CHAR_H * h / bg_osm.UNITS
+
+            def beside(x, y, band=0xffff):
+                """Another name of the band whose text would meet this one's there, wherever either starts."""
+                k = bg_osm.parcel_key(level, x, y)
+                return next((t for i in (-1, 0, 1) for j in (-1, 0, 1) for ox, oy, t, typ in others.get((level, k[1] + i, k[2] + j), ())
+                             if (t != text or typ & 0xff not in codes) and typ & band and abs(ox - x) < max(len(t), len(text)) * wide + mx and abs(oy - y) < high + my), None)
+
+            mine = [(x, y, typ) for x, y, typ in at.get((level, text), ()) if x0 - mx <= x <= x1 + mx and y0 - my <= y <= y1 + my]
+            if mine:
+                st['named'] += 1
+                far = bg_osm.LABEL_BANDS[level][1]
+                if every and level in bg_osm.BAY_ALL and far is not None:
+                    if any(typ & far for _x, _y, typ in mine):
+                        st['on the wide band'] += 1
+                    elif any(room(level, (x + 924) / w * bg_osm.UNITS, y / h * bg_osm.UNITS, False, bg_osm.BAY_CLEAR_WIDE)
+                             and beside(x, y, far) is None for x, y, _typ in mine):
+                        bad.append((level, name, lon, lat, 'room on the wide band and no name there'))
+                    else:
+                        st['near band alone'] += 1
+                continue
+            if not any(room(level, (x + 924) / w * bg_osm.UNITS, y / h * bg_osm.UNITS, True) for x, y, _ in spots):
+                st['no water wide enough'] += 1
+                continue
+            other = beside(lon, lat)
+            if other is not None:
+                st['gave way'] += 1
+                gave.append((level, name, other))
+                continue
+            bad.append((level, name, lon, lat, 'no name'))
+    st['missing'] = len(bad)
+    return st, bad, gave
+
+
 def check_airports(labels, icons, parcels, names, codec, levels, slots=()):
     """(counts, missing) of the airports inside the outlines against the levels that name them:
     [(level, name, lon, lat, why)]. levels: the levels the files given hold."""
@@ -392,6 +497,7 @@ def main(argv):
     ap.add_argument('--base-lev')
     ap.add_argument('--before-tiles', nargs='*', default=[], help='the build\'s tiles before its background step')
     ap.add_argument('--before-lev')
+    ap.add_argument('--bays', choices=['all'], help='the build\'s [build] background_bays')
     ap.add_argument('--scan', action='store_true', help='print the label_forms.json table of stock files')
     ap.add_argument('--json', action='store_true')
     args = ap.parse_args(argv)
@@ -457,10 +563,23 @@ def main(argv):
     print('[%s] label_sea      %s' % ('FAIL' if wrong else 'PASS', counts(sst)))
     for line in wrong:
         print('    ' + line)
-    ok = ok and not missing and not odd and not lacking and not wrong
+    bst, unnamed, yielded = check_bays(labels, parcels, seas, names, fmt.codec, levels, args.bays == 'all', slots)
+    print('[%s] label_bays     %s' % ('FAIL' if unnamed or names.no_bays else 'PASS', counts(bst)))
+    for path in names.no_bays:
+        print('    %s was made before bays were read: run from the background step' % path)
+    for level, name, beside in yielded[:40]:
+        print('    level %d: %s gave way to %s' % (level, name, beside))
+    if len(yielded) > 40:
+        print('    ... and %d more gave way' % (len(yielded) - 40))
+    for level, name, lon, lat, why in unnamed[:60]:
+        print('    level %d %.4f,%.4f: %s: %s' % (level, lat, lon, name, why))
+    if len(unnamed) > 60:
+        print('    ... and %d more' % (len(unnamed) - 60))
+    ok = ok and not missing and not odd and not lacking and not wrong and not unnamed and not names.no_bays
     if args.json:
         print(json.dumps(dict(passed=ok, counts=st, bad=bad[:1000], places=pst, missing=missing[:1000], gave_way=gave[:1000], forms=fst,
-                              odd=[[level, what, n] for (level, what), (n, _) in sorted(odd.items())], airports=ast, airports_missing=lacking[:1000], sea=sst, sea_wrong=wrong),
+                              odd=[[level, what, n] for (level, what), (n, _) in sorted(odd.items())], airports=ast, airports_missing=lacking[:1000], sea=sst, sea_wrong=wrong,
+                              bays=bst, bays_missing=unnamed[:1000], bays_gave_way=yielded[:1000]),
                          ensure_ascii=False))
     return 0 if ok else 1
 

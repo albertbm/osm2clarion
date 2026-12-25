@@ -102,6 +102,9 @@ background_border = true   # the country border along OSM's
 # Vestfirðir, Austurland.
 background_seats = ["Selfoss", "Akranes", "Ísafjörður", "Egilsstaðir"]
 background_level6 = true   # level 6 from OSM
+# Every named bay, fjord and cove at the 50 m to 1 km scales. The stock card names the long
+# fjords only; without this a bay is named from 6 km.
+background_bays = "all"
 version_label = true       # the build's label (IS-NNN-) on the Navigation Version screen
 house = true               # building-scale map (HOUSE001)
 write = "lev,tiles,addr"   # what is written onto the card; the rest is only checked
