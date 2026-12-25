@@ -107,7 +107,7 @@ JOIN_CAP_M = 5000    # left-out way a part may always take to reach the net
 JOIN_OPEN = OPEN | {'destination', 'customers'}
 
 
-def within_reach(road, chain, cap=JOIN_CAP_M):
+def within_reach(road, chain, cap: float = JOIN_CAP_M):
     """Whether a cut-off part with `road` metres of road is joined over `chain` metres of left-out way.
 
     Up to the cap always, and past it while the chain is no longer than the road it joins, so
@@ -124,7 +124,7 @@ def joiner(tags, hw):
     return said is None or said in JOIN_OPEN
 
 
-def joiners(kept, spare, cap=JOIN_CAP_M, every=None, landed=None):
+def joiners(kept, spare, cap: float = JOIN_CAP_M, every=None, landed=None, land_cap=None):
     """(stretches of spare ways, parts joined, parts still cut off) for the kept net.
 
     kept is a list of (node ids, metres, is a road), spare one of (node ids, metres along the
@@ -145,7 +145,7 @@ def joiners(kept, spare, cap=JOIN_CAP_M, every=None, landed=None):
     one ends on no road and no other ferry, the shortest spare way from there to a road is kept
     too, up to the cap. The stock card lands every ferry on a road (4 loose ends on its Nordic
     tiles, all at the edge of the tiles read). landed takes (metres, or None with no way within
-    the cap) per such end."""
+    the cap) per such end. land_cap is the cap for those ways where it is not the parts' cap."""
     import heapq
     import numpy as np
     ways = kept + spare
@@ -178,7 +178,7 @@ def joiners(kept, spare, cap=JOIN_CAP_M, every=None, landed=None):
     for w in range(nk):
         if kept[w][2]: road[find(w)] += kept[w][1]
     if not road: return [], 0, []
-    quays = ferry_ends(kept, spare, at, first, spare_at, len(met), cap, landed) if spare_at is not None else {}
+    quays = ferry_ends(kept, spare, at, first, spare_at, len(met), land_cap or cap, landed) if spare_at is not None else {}
     net = max(road, key=lambda r: road[r])
 
     # the search runs over meeting nodes; all those of one part are one place, since a kept way costs nothing

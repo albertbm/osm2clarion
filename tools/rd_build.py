@@ -589,6 +589,12 @@ def whole_set(rpath, skip, coarse, P, report, l2=None):
                       '%d ferry ends landed on a level-2 road, %d left loose'
                       % (lifted, joined, len(left), sum(p[0] for p in left) / 1000,
                          sum(m is not None for m in landed), sum(m is None for m in landed)))
+        if coarse:
+            for level, (took, joined, left, on, loose, off) in sorted(join_levels(ways, l2).items()):
+                report.append('level %d: %d ways put on it to join %d parts to its net; %d ways of small parts nothing '
+                              'reaches taken off it; %d parts still apart, %.1f km'
+                              % (level, took, joined, off, len(left), sum(p[0] for p in left) / 1000)
+                              + ('; %d ferry ends landed on a level-4 road, %d left loose' % (on, loose) if on or loose else ''))
     return ways
 
 def lift_ways(ways, l2, landed=None):
@@ -616,6 +622,66 @@ def lift_ways(ways, l2, landed=None):
     picked, joined, left = osm_roads.joiners(upper, lower, landed=[] if landed is None else landed)
     for k in {k for k, _, _ in picked}: which[k]['lift'] = True
     return len({k for k, _, _ in picked}), joined, left
+
+def joined_minor(w):
+    """Whether a way below class 6 is on level 4, where join_levels put it: it is class 6 then (fa_encode.RAMPS)."""
+    return (7 <= fa_encode.CLASSES.get(w['hw'], fa_encode.DEFAULT)[1] <= 9
+            and bool(fa_encode.coarse_levels(w['hw'], w.get('ref'), w.get('junction'), w['id'])))
+
+
+def join_levels(ways, l2):
+    """Put the level-2 ways that join a part of level 4 to the rest of it on level 4, then the
+    level-4 ways that do so for level 5 on level 5 (fa_encode.JOINED). Returns {level: (ways
+    put on it, parts joined, parts left, ferry ends landed, ferry ends left loose, ways taken
+    off it)}.
+
+    The coarse levels take roads by route number, so an island's main road, or a ferry that
+    lands on a harbour street, is a part of its own there and a long route cannot use it.
+    The factory's are close to one net: over the Nordic tiles of the 2014 QY7 card 107 of
+    73,597 km of level 4 lie outside the largest part and no ferry is a part by itself. The
+    chain is the shortest by osm_roads.joiners. On level 4 it may be any length: the roads it
+    takes are level-2 roads, and a numbered road that reaches the rest only over a longer one
+    of a lower class is cut off otherwise (Norway's 221, 22 km, behind 218). On level 5 it
+    stays within osm_roads.within_reach, so a far part does not pull a long road up. Ferry
+    ends are landed where the format's stock card lands them (Format.ferries_land4), over
+    osm_roads.JOIN_CAP_M at most. A part no chain reaches, with less road than that, comes
+    off the level: nothing gets to it there, and fa_encode.pick_level5 does the same with the
+    small parts of level 5. A longer one stays and is counted as left. A way in two pieces
+    under one id is never taken: the levels go by id, and the other piece would come along
+    and lie on the level by itself. Call it after lift_ways."""
+    l2 = set(l2) | {fa_encode.UNNUMBERED[h] for h in l2 if h in fa_encode.UNNUMBERED}
+    loops = {k for k, kind in ramp_kinds(ways, slip_ways(ways)).items() if kind == 'loop'}
+    rings = ring_kinds(ways, l2)
+    fa_encode.RING_LEVELS.clear()           # main() fills it again, cell by cell
+    on2 = [w for w in ways if w['id'] not in loops and rings.get(w['id'], 'ring7') != 'ring9'
+           and (w['id'] in rings or w['hw'] in l2 or w.get('lift'))]
+    pieces = collections.Counter(w['id'] for w in ways)
+    ids, out = {}, {}
+    for level, land in ((4, FMT.ferries_land4), (5, False)):
+        upper, lower, which, held = [], [], [], []
+        for w in on2:
+            on = fa_encode.coarse_levels(w['hw'], w.get('ref'), w.get('junction'), w['id'])
+            if level not in on and level == 5 and 4 not in on: continue
+            refs = [ids.setdefault(tuple(p), len(ids)) for p in w['nodes']]
+            if level in on:
+                upper.append((refs, 1000 * fa_encode.way_km(w['nodes']), w['hw'] != 'ferry')); held.append(w)
+            elif pieces[w['id']] == 1:
+                lower.append((refs, osm_roads._along(w['nodes']))); which.append(w)
+        landed = [] if land else None
+        picked, joined, left = osm_roads.joiners(upper, lower, math.inf if level == 4 else osm_roads.JOIN_CAP_M,
+                                                 landed=landed, land_cap=osm_roads.JOIN_CAP_M)
+        took = {k for k, _, _ in picked}
+        for k in took: fa_encode.JOINED[which[k]['id']] = (5, 4) if level == 5 else (4,)
+        off = 0
+        for part in [p for p in left if p[0] < osm_roads.JOIN_CAP_M]:
+            for k in part[2]:
+                # a ferry stays on level 4, where the check counts a ferry by itself apart
+                if level == 4 and not upper[k][2]: continue
+                fa_encode.JOINED[held[k]['id']] = (4,) if level == 5 else (); off += 1
+            left.remove(part)
+        out[level] = (len(took), joined, left, sum(m is not None for m in landed or ()), sum(m is None for m in landed or ()), off)
+    return out
+
 
 def carriageway_links(ways):
     """Give a motorway_link that is the road itself its road's class and number, and return the
@@ -2155,10 +2221,11 @@ def main():
     hws = {w['hw'] for w in ways}
     for w in ways:
         if w['id'] in kinds: w['hw'] = kinds[w['id']] + ':' + w['hw']
+        elif joined_minor(w): w['hw'] = 'lift6:' + w['hw']
         elif w.get('lift'): w['hw'] = 'lift:' + w['hw']
     report.append('one-way streets written as class 9: %d' % street_kinds(ways, l2))
     l2 |= {k + ':' + h for h in l2 if h.endswith('_link') for k in ('slip', 'slip6', 'connector')}   # a loop is a level-1 road: 11,206 of 11,209
-    l2 |= {k + ':' + h for h in hws for k in ('ring6', 'ring7', 'lift')}   # a ring's kind says whether level 2 has it
+    l2 |= {k + ':' + h for h in hws for k in ('ring6', 'ring7', 'lift', 'lift6')}   # a ring's kind says whether level 2 has it
     tally = collections.Counter(kinds.values())
     report.append('ramps: %d slips on level 4, %d below it, %d connectors, %d loops' % (tally['slip6'], tally['slip'], tally['connector'], tally['loop']))
     report.append('rings: %d ways on level 4, %d on level 2, %d on level 1; %d ways of rings whose ways disagreed about a level' % (

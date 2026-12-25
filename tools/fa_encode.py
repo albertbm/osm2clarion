@@ -82,6 +82,9 @@ RAMPS = {'slip6': ((6, 6), 6, 6), 'slip': ((6, 7), 7, 7), 'connector': ((7, 2), 
 RAMPS.update(ring6=((6, 6), 6, 6), ring7=((6, 7), 7, 7), ring9=((4, 9), 7, 7))
 # A minor way level 2 needs to be one net (rd_build.lift_ways) is class 7 on both levels, as a level-2 road must be.
 RAMPS.update(lift=((6, 7), 7, 7))
+# A minor way that joins a part of level 4 to the rest of it (rd_build.join_levels) is class 6 there, as the
+# road a factory ferry lands on is: 276 of 579 level-4 landings on the 2014 QY7 card, which has 137 km above class 6.
+RAMPS.update(lift6=((6, 6), 6, 6))
 # a one-way street: the factory has no one-way class-8 link, 0 of 4,991,469 steps on QY8 B50R058R, 18% of class 9
 RAMPS.update(oneway9=((4, 9), 7, 7))
 
@@ -218,6 +221,7 @@ ON5 = frozenset()      # pick_level5 sets it: ways off the level-5 routes by the
 # {way id: levels} of a road set made of countries picked one by one (way_levels); when set,
 # it is the pick, and LEVEL5_ROUTES, PIECES and the rest are not read
 WAY_LEVELS: dict | None = None
+JOINED: dict = {}      # rd_build.join_levels sets it: {way id: levels} of the ways that join a part of level 4 or 5 to its net
 RING_LEVELS = {}       # rd_build.ring_kinds sets it: {way id: levels} of the ways of a ring whose ways disagreed
 # A numbered secondary road (class 5) is a level-2 road: on the factory tiles 0.1 to 2.2% of
 # class-5 link ends have a level above in Finland and Britain, 10 and 24% on two Norwegian
@@ -237,6 +241,7 @@ def coarse_levels(hw, ref=None, junction=None, wid=None):
     if hw.startswith('loop:'): return ()    # factory code 6 has no upper link: 11,408 of 11,411
     if wid in RING_LEVELS: return RING_LEVELS[wid]
     if WAY_LEVELS is not None and wid is not None: return WAY_LEVELS.get(wid, ())
+    if wid in JOINED: return JOINED[wid]
     hw = highway(hw)                        # a ramp goes up with the roads it joins, whatever its own class
     cls = CLASSES.get(hw, DEFAULT)[1]
     if cls not in NUMBERED and cls != 10 or wid in OFF4: return ()
@@ -253,12 +258,14 @@ def coarse_levels(hw, ref=None, junction=None, wid=None):
 def level5_state(state=None):
     """What pick_level5 decided, as JSON can hold it; given one, set it. A build picks once
     for all its cells and each cell's process takes the pick from there."""
-    global LEVEL5_ROUTES, PIECES, OFF5, OFF4, ON5, WAY_LEVELS
+    global LEVEL5_ROUTES, PIECES, OFF5, OFF4, ON5, WAY_LEVELS, JOINED
     if state is None:
         return dict(routes=None if LEVEL5_ROUTES is None else sorted(LEVEL5_ROUTES),
                     pieces=None if PIECES is None else [[k, list(v)] for k, v in PIECES.items()],
                     off5=sorted(OFF5), off4=sorted(OFF4), on5=sorted(ON5),
+                    joined=[[k, list(v)] for k, v in JOINED.items()],
                     ways=None if WAY_LEVELS is None else [[k, list(v)] for k, v in WAY_LEVELS.items()])
+    JOINED = {k: tuple(v) for k, v in state.get('joined', ())}
     WAY_LEVELS = None if state.get('ways') is None else {k: tuple(v) for k, v in state['ways']}
     LEVEL5_ROUTES = None if state['routes'] is None else set(state['routes'])
     PIECES = None if state['pieces'] is None else {k: tuple(v) for k, v in state['pieces']}
@@ -369,8 +376,8 @@ def pick_level5(ways, share=LEVEL5_SHARE):
     level 5 takes whole routes, LEVEL5_FIRST and the E-roads, then the better class first by
     route_rank, until it has `share` of the level-4 road km, then the pieces between its own roads and the ferries that
     land on them. Returns (level-5 km, level-4 km), ferries counted in both."""
-    global LEVEL5_ROUTES, PIECES, OFF5, OFF4, ON5
-    LEVEL5_ROUTES, PIECES, OFF5, OFF4, ON5 = set(), {}, frozenset(), frozenset(), frozenset()
+    global LEVEL5_ROUTES, PIECES, OFF5, OFF4, ON5, JOINED
+    LEVEL5_ROUTES, PIECES, OFF5, OFF4, ON5, JOINED = set(), {}, frozenset(), frozenset(), frozenset(), {}
     numbered = [w for w in ways if w.get('ref') and coarse_levels(w['hw'], w['ref'])]
     ferries = [w for w in ways if not w.get('ref') and w['hw'] == 'ferry']
     pieces = [w for w in ways if not w.get('ref') and CLASSES.get(w['hw'], DEFAULT)[1] in NUMBERED]

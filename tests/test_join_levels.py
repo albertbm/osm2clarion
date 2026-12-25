@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The ways rd_build puts on level 4 and level 5 so that each is one net. No card needed."""
+import os, sys, unittest
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tools'))
+import clarion_format, fa_encode, rd_build
+
+try:
+    import numpy
+except ImportError:
+    numpy = None
+
+L2 = {'primary', 'secondary', 'tertiary', 'ferry'}
+
+
+def way(wid, hw, *pts, **tags):
+    """A way along the given (x, y) points, in units of about 100 m."""
+    return dict(id=wid, hw=hw, nodes=[[-20 + x / 500, 64 + y / 1000] for x, y in pts], **tags)
+
+
+def levels(w):
+    return fa_encode.coarse_levels(w['hw'], w.get('ref'), w.get('junction'), w['id'])
+
+
+@unittest.skipUnless(numpy, 'needs numpy')
+class JoinLevels(unittest.TestCase):
+    def setUp(self):
+        self.fmt = rd_build.FMT
+
+    def tearDown(self):
+        rd_build.FMT = self.fmt
+        fa_encode.pick_level5([])
+        fa_encode.LEVEL5_ROUTES = fa_encode.PIECES = None
+
+    def pick(self, ways, fmt=clarion_format.X08_02):
+        rd_build.FMT = fmt
+        fa_encode.pick_level5(ways, 1.0)
+        return rd_build.join_levels(ways, L2)
+
+    def test_the_street_between_two_numbered_roads_goes_on_level_4(self):
+        ways = [way(1, 'primary', (0, 0), (100, 0), ref='1'), way(2, 'primary', (130, 0), (400, 0), ref='2'),
+                way(3, 'tertiary', (100, 0), (130, 0)), way(4, 'tertiary', (100, 0), (100, 40))]
+        out = self.pick(ways)
+        self.assertEqual(out[4][:2], (1, 1))
+        self.assertEqual(out[4][2], [])
+        self.assertEqual(out[5][:2], (1, 1))       # both roads are level-5 routes here, so level 5 takes it too
+        self.assertEqual([levels(w) for w in ways[2:]], [(5, 4), ()])
+        self.assertTrue(rd_build.joined_minor(ways[2]))
+        self.assertFalse(rd_build.joined_minor(ways[3]))
+
+    def test_a_joined_street_is_class_6_on_every_level(self):
+        for hw in ('tertiary', 'residential', 'service'):
+            self.assertEqual(fa_encode.layer_class('lift6:' + hw, 1), (6, 6))
+            self.assertEqual(fa_encode.layer_class('lift6:' + hw, 2), (6, 6))
+
+    def test_a_way_below_level_2_is_never_taken(self):
+        ways = [way(1, 'primary', (0, 0), (100, 0), ref='1'), way(2, 'primary', (130, 0), (400, 0), ref='2'),
+                way(3, 'residential', (100, 0), (130, 0))]
+        out = self.pick(ways)
+        self.assertEqual(out[4][:2], (0, 0))
+        self.assertEqual(len(out[4][2]), 1)
+        ways[2]['lift'] = True          # lift_ways put it on level 2
+        self.assertEqual(self.pick(ways)[4][:2], (1, 1))
+
+    def test_a_way_in_two_pieces_is_not_taken(self):
+        # the levels go by way id: the far piece would be on level 4 with nothing beside it
+        ways = [way(1, 'primary', (0, 0), (100, 0), ref='1'), way(2, 'primary', (130, 0), (400, 0), ref='2'),
+                way(3, 'tertiary', (100, 0), (130, 0)), way(3, 'tertiary', (500, 50), (520, 50))]
+        out = self.pick(ways)
+        self.assertEqual(out[4][0], 0)
+        self.assertEqual(levels(ways[2]), ())
+
+    def test_a_small_part_nothing_reaches_comes_off_the_level(self):
+        ways = [way(1, 'primary', (0, 0), (400, 0), ref='1'), way(2, 'primary', (0, 30), (20, 30), ref='2'),
+                way(3, 'primary', (0, 300), (400, 300), ref='3')]
+        out = self.pick(ways)
+        self.assertEqual(out[4][5], 1)
+        self.assertEqual(len(out[4][2]), 1)             # the long one stays and is counted
+        self.assertEqual([levels(w) for w in ways], [(5, 4), (), (5, 4)])
+
+    def test_a_ferry_end_is_landed_where_the_stock_card_lands_them(self):
+        ways = [way(1, 'primary', (0, 0), (50, 0), (100, 0), ref='1'), way(2, 'tertiary', (50, 0), (50, 10)),
+                way(3, 'ferry', (50, 10), (50, 300))]
+        self.assertEqual(self.pick(ways, clarion_format.X08_03)[4], (0, 0, [], 0, 0, 0))
+        self.assertEqual(levels(ways[1]), ())
+        out = self.pick(ways, clarion_format.X08_02)
+        self.assertEqual((out[4][0], out[4][3]), (1, 1))
+        self.assertEqual(levels(ways[1]), (4,))
+
+    def test_the_pick_keeps_the_joined_ways(self):
+        ways = [way(1, 'primary', (0, 0), (100, 0), ref='1'), way(2, 'primary', (130, 0), (400, 0), ref='2'),
+                way(3, 'tertiary', (100, 0), (130, 0))]
+        self.pick(ways)
+        self.assertIn([3, [5, 4]], fa_encode.way_levels(ways))
+        state = fa_encode.level5_state()
+        fa_encode.JOINED = {}
+        fa_encode.level5_state(state)
+        self.assertEqual(fa_encode.JOINED, {3: (5, 4)})
+
+    def test_a_level_5_part_takes_the_level_4_road_between(self):
+        ways = [way(1, 'trunk', (0, 0), (2000, 0), ref='E 1'), way(2, 'trunk', (2030, 0), (3000, 0), ref='E 2'),
+                way(3, 'primary', (2000, 0), (2030, 0), ref='30'), way(4, 'primary', (2000, 0), (2000, 900), ref='31')]
+        rd_build.FMT = clarion_format.X08_02
+        fa_encode.pick_level5(ways, 0.5)
+        if levels(ways[2]) != (4,) or levels(ways[0]) != (5, 4) or levels(ways[1]) != (5, 4):
+            self.skipTest('the pick put the roads elsewhere: %r' % [levels(w) for w in ways])
+        out = rd_build.join_levels(ways, L2 | {'trunk'})
+        self.assertEqual(out[5][:2], (1, 1))
+        self.assertEqual(levels(ways[2]), (5, 4))
+        self.assertEqual(levels(ways[3]), (4,))
+
+
+if __name__ == '__main__':
+    unittest.main()
