@@ -1250,6 +1250,17 @@ def make_config(P, local, cells, base, osm, work) -> GenerateConfig:
     return cfg
 
 
+def poi_check_args(card, cfg, areas, work, stage):
+    """poi_check.py's arguments for a generated card: its POINT file, genre list and icons
+    against the OSM places of the built areas. stage is the icons step's folder."""
+    pois = os.path.join(stage, 'pois_%s.json' % ('capital' if areas == ['capital'] else 'area'))
+    relations = sorted({r for a in areas for r in cfg['areas'][a]['relations']})
+    return ['--card', card, *[os.path.join(work, 'check', n + '.DAT') for n in cfg['road_tiles']], '--pois', pois,
+            *(['--fold', cfg['poicap']['fold']] if cfg['poicap'].get('fold') else []),
+            *(['--genres', cfg['poi_genres']] if cfg['poi_genres'] else []),
+            '--osm', cfg['data']['pbf'], '--relations', ','.join(map(str, relations))]
+
+
 def generate_steps(P, prof, base, out, work, areas, osm, local, args):
     """The steps for a profile in generate mode: the chain every Iceland card is built by."""
     B = merge(P.raw, local).get('build', {})    # the local file's [build] wins
@@ -1434,10 +1445,13 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
             *(['--prev', args['prev']] if args.get('prev') else []), env=env)
         cut = os.path.join(work, 'roads', 'cut_off.json')
         run(py, tool('drive_check.py'), '--card', part, '--profile', prof, *(['--cut-off', cut] if full and os.path.exists(cut) else []), env=env)
-        labels = generate_label_check(work, cfg['road_tiles'], B.get('background'), B.get('background_bays')) if full else []
-        if labels:
+        if full:
             shutil.rmtree(os.path.join(work, 'check'), ignore_errors=True)
             card_files(part, os.path.join(work, 'check'))
+            run(py, tool('poi_check.py'), *poi_check_args(part, cfg, area_arg.split(','), work,
+                                                          os.path.join(stage, 'poicap-' + unit)), env=env)
+        labels = generate_label_check(work, cfg['road_tiles'], B.get('background'), B.get('background_bays')) if full else []
+        if labels:
             run(py, tool('label_check.py'), *labels, env=env)
         groups = (args.get('write') or B['write']).split(',')
         towns = ['--towns'] if args.get('map-from') or args.get('restamp-from') or 'addr' in groups else []
