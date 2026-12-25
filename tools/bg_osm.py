@@ -383,11 +383,14 @@ SEA_LABEL = 0x89            # the cards step writes the sea's name on a grid of 
 
 
 def code_rank(code):
-    """Where a label the record already has stands in RANK, by its code: a place label as a
-    city, the sea's name last, a code of the card's own that is not written here just below a
-    village, so a city, town or village does not give way to it."""
+    """Where a label the record already has stands in RANK, by its code: a place label between
+    a city and a village, since most on the card are villages and farms, the sea's name last, a
+    code of the card's own that is not written here just below a village, so a city, town or
+    village does not give way to it."""
     if code == SEA_LABEL:
         return len(RANK)
+    if code == PLACE_LABEL:
+        return RANK.index('city') + 0.5
     return min((RANK.index(r[0][0]) for r in LABELS if r[1] == code), default=RANK.index('village') + 0.5)
 
 
@@ -1256,6 +1259,8 @@ def place_labels(areas, level, cands, own=None):
     out = {}
     named, named_wide = set(), set()       # the bays that have a name so far, and one on the wide band
     far = LABEL_BANDS[level][1]
+    # stock QY7 writes an airport's name and a town's across each other; QY8 moves the town's instead
+    crossing = {RANK.index('p_airport'), RANK.index('city')} if areas.fmt != QY8 else None
 
     def put(rank, key, lon0, lat0, row, pt, name, wide, skip=()):
         """The type words of the labels the name got at this point, [] for none. skip: the
@@ -1288,8 +1293,8 @@ def place_labels(areas, level, cands, own=None):
             for off in positions(areas.fmt, level, row, group[0][2]):
                 b = label_box(xw, y, text, off, areas.unicode, scale, pt.y)
                 geo = (lon0 + b[0] / UNITS * w, lat0 + b[1] / UNITS * h, lon0 + b[2] / UNITS * w, lat0 + b[3] / UNITS * h, text, rank, band)
-                if not any(boxes_meet(geo, o) and same_band(geo, o) for o in given) and not any(
-                        boxes_meet(geo, o) and same_band(geo, o) and o[5] <= rank for o in card):
+                meets = lambda o: boxes_meet(geo, o) and same_band(geo, o) and {rank, o[5]} != crossing
+                if not any(map(meets, given)) and not any(meets(o) and o[5] <= rank for o in card):
                     break
             else:
                 continue
