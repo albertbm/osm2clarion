@@ -343,6 +343,13 @@ class TestFerryWater(unittest.TestCase):
         w.update(dict(country=country) if country else dict(water=True))
         return w
 
+    def quay(self, wid, p, country):
+        """A road that ends where a ferry lands."""
+        return self.way(wid, [p, (p[0], p[1] + 0.01)], country, hw='primary')
+
+    def ferries(self, ways):
+        return [w for w in ways if w['hw'] == 'ferry']
+
     def test_stretches_past_the_edge_are_what_cut_leaves(self):
         inside = lambda p: p[0] <= 1
         cross = lambda a, b: (1.0, 0.0)
@@ -352,42 +359,66 @@ class TestFerryWater(unittest.TestCase):
 
     def test_the_middle_stays_and_the_tail_to_an_unlisted_shore_goes(self):
         line = [(float(x), 60.0) for x in range(7)]
-        fi = [self.way(1, line[:2], 246), self.way(1, line[1:])]
-        se = [self.way(1, [(3.5, 60.0), (4.0, 60.0), (4.5, 60.0)], 752),
+        fi = [self.quay(8, line[0], 246), self.way(1, line[:2], 246), self.way(1, line[1:])]
+        se = [self.quay(9, (4.5, 60.0), 752), self.way(1, [(3.5, 60.0), (4.0, 60.0), (4.5, 60.0)], 752),
               self.way(1, line[:4] + [(3.5, 60.0)]), self.way(1, [(4.5, 60.0)] + line[5:])]
         ways, report = roads_join.join([fi, se])
         self.assertFalse([w for w in ways if w.get('water')])
-        got = sorted((w['country'], [tuple(p) for p in w['nodes']]) for w in ways)
+        got = sorted((w['country'], [tuple(p) for p in w['nodes']]) for w in self.ferries(ways))
         self.assertEqual(got, [(246, line[:2]), (752, line[1:4] + [(3.5, 60.0)]),
                                (752, [(3.5, 60.0), (4.0, 60.0), (4.5, 60.0)])])
         self.assertIn('ferry water: 2 stretches in no listed country, 1 kept (1 to country 752), 1 dropped', report)
 
     def test_the_nearer_shore_names_the_country(self):
         line = [(20.0, 60.0), (20.1, 60.0), (22.0, 60.0), (23.0, 60.0)]
-        fi = [self.way(1, line[2:], 246), self.way(1, line[:3])]
+        fi = [self.quay(8, line[-1], 246), self.way(1, line[2:], 246), self.way(1, line[:3])]
         se = [self.way(1, line[:1] + [(19.0, 60.0)], 752, hw='primary')]
         ways, _ = roads_join.join([se, fi])
         self.assertEqual([w['country'] for w in ways if w['hw'] == 'ferry' and len(w['nodes']) == 3], [752])
 
     def test_a_ferry_to_an_unlisted_country_is_dropped(self):
-        fi = [self.way(1, [(24.0, 60.0), (24.0, 59.9)], 246), self.way(1, [(24.0, 59.9), (24.5, 59.5)])]
+        fi = [self.quay(8, (24.0, 60.0), 246), self.way(1, [(24.0, 60.0), (24.0, 59.9)], 246),
+              self.way(1, [(24.0, 59.9), (24.5, 59.5)])]
         ways, report = roads_join.join([fi])
-        self.assertEqual(len(ways), 1)
+        self.assertEqual([w['id'] for w in ways], [8], 'its piece from the quay to the border leads nowhere')
         self.assertIn('ferry water: 1 stretches in no listed country, 0 kept (none), 1 dropped', report)
+        self.assertIn('ferry: 1 pieces left out, on no line from road to road', report)
+
+    def test_a_ferry_stays_only_from_road_to_road(self):
+        # SCAN-004: Klaipeda to Kiel past Bornholm, Vuosaari's two lines on one pier, Helsinki to the border
+        a, b, c, d = (24.0, 60.0), (24.5, 60.0), (25.0, 60.0), (25.5, 60.0)
+        roads = [self.quay(1, a, 246), self.quay(2, b, 246)]
+        crossing, call = self.way(10, [a, b], 246), self.way(11, [b, c], 246)
+        through = self.way(12, [(14.5, 54.9), (15.5, 55.0)], 208)
+        pier = [self.way(13, [d, (25.4, 59.9)], 246), self.way(14, [(25.6, 59.9), d], 246)]
+        e, f, g = (26.0, 60.0), (26.5, 60.0), (26.2, 59.9)
+        ring = [self.way(15, [e, f], 246), self.way(16, [f, g], 246), self.way(17, [g, e], 246)]    # they hold only each other
+        ways, report = roads_join.join([roads + [crossing, call, through] + pier + ring])
+        self.assertEqual([w['id'] for w in self.ferries(ways)], [10])
+        self.assertIn('ferry: 7 pieces left out, on no line from road to road', report)
+        plan = {}
+        roads_join.join([roads + [crossing, call, through] + pier + ring], decided=plan)
+        self.assertEqual(sorted(k[0] for k in plan['gone']), [11, 12, 13, 14, 15, 16, 17])
+
+    def test_a_ferry_between_two_quays_by_way_of_another_stays(self):
+        a, b, c = (24.0, 60.0), (24.5, 60.0), (25.0, 60.0)
+        ways = [self.quay(1, a, 246), self.quay(2, c, 246), self.way(10, [a, b], 246), self.way(11, [b, c], 246)]
+        self.assertEqual(roads_join.adrift(ways), set())
+        self.assertEqual(roads_join.adrift(ways[1:]), {1, 2}, 'with one quay gone neither runs from road to road')
 
     def test_a_stretch_through_a_cell_that_is_not_built_goes_with_what_it_strands(self):
         # Travemünde to Helsinki: Finnish waters, open sea across B50R050R, Swedish waters, open sea, Swedish waters
         line = [(23.0, 59.6), (21.0, 58.7), (19.4, 57.5), (18.1, 56.7), (16.8, 56.1), (15.7, 55.7)]
         quay = self.way(9, [(25.0, 60.2), (25.1, 60.2)], 246, hw='primary')
         fi = [quay, self.way(1, [(25.0, 60.2), line[0]], 246), self.way(1, line)]
-        se = [self.way(1, line[2:4], 752), self.way(1, line[4:], 752),
+        se = [self.quay(8, line[-1], 752), self.way(1, line[2:4], 752), self.way(1, line[4:], 752),
               self.way(1, [(25.0, 60.2)] + line[:3]), self.way(1, line[3:5])]
         ways, report = roads_join.join([fi, se])
         self.assertEqual(len([w for w in ways if w['id'] == 1]), 5, 'with no cells named the crossing is whole')
         ways, report = roads_join.join([fi, se], ['B58R050R', 'B50R058R'])
-        self.assertEqual([[tuple(p) for p in w['nodes']] for w in ways if w['id'] == 1], [[(25.0, 60.2), line[0]]])
+        self.assertEqual([w for w in ways if w['id'] == 1], [])
         self.assertIn('ferry water: 1 ferries with a stretch through a cell that is not built, left out', report)
-        self.assertIn('ferry water: 3 pieces of those ferries meet no road now and are left out', report)
+        self.assertIn('ferry: 4 pieces left out, on no line from road to road', report)
         ways, _ = roads_join.join([fi, se], ['B58R050R', 'B50R058R', 'B50R050R'])
         self.assertEqual(len([w for w in ways if w['id'] == 1]), 5, 'every cell on its way is built')
 
@@ -395,13 +426,13 @@ class TestFerryWater(unittest.TestCase):
         line = [(23.0, 59.6), (21.0, 58.7), (19.4, 57.5), (18.1, 56.7), (16.8, 56.1), (15.7, 55.7)]
         quay = self.way(9, [(25.0, 60.2), (25.1, 60.2)], 246, hw='primary')
         fi = [quay, self.way(1, [(25.0, 60.2), line[0]], 246), self.way(1, line)]
-        se = [self.way(1, line[2:4], 752), self.way(1, line[4:], 752),
+        se = [self.quay(8, line[-1], 752), self.way(1, line[2:4], 752), self.way(1, line[4:], 752),
               self.way(1, [(25.0, 60.2)] + line[:3]), self.way(1, line[3:5])]
         plan = {}
         roads_join.join([fi, se], ['B58R050R', 'B50R058R'], decided=plan)
-        self.assertEqual(len(plan['gone']), 3)
-        alone, _ = roads_join.join([se])
-        self.assertEqual(len([w for w in alone if w['id'] == 1]), 3, 'Sweden alone cannot see the crossing')
+        self.assertEqual(len(plan['gone']), 4)
+        alone, _ = roads_join.join([se], plan=dict(water=[], gone=[]))
+        self.assertEqual(len([w for w in alone if w['id'] == 1]), 2, 'a cell\'s join decides nothing about a ferry')
         part = roads_join.near(json.loads(json.dumps(plan)), (15.0, 55.0, 20.0, 58.0), 1.0)
         ways, report = roads_join.join([se], plan=part)
         self.assertEqual([w for w in ways if w['id'] == 1], [])
@@ -411,22 +442,24 @@ class TestFerryWater(unittest.TestCase):
         a = self.way(1, [(5.0, 59.0), (5.05, 59.02), (5.1, 59.0)], 578)
         b = self.way(2, [(5.1, 59.0), (5.05, 59.03), (5.0, 59.0)], 578)
         c = self.way(3, [(5.0, 59.0), (5.2, 59.1)], 578)
-        ways, report = roads_join.join([[a, b, c]])
-        self.assertEqual(sorted(w['id'] for w in ways), [1, 3])
+        quays = [self.quay(7 + k, q, 578) for k, q in enumerate([(5.0, 59.0), (5.1, 59.0), (5.2, 59.1)])]
+        ways, report = roads_join.join([[a, b, c] + quays])
+        self.assertEqual(sorted(w['id'] for w in self.ferries(ways)), [1, 3])
         self.assertIn('1 ferry pieces left out, between the same two points as another ferry way', report)
 
     def test_a_crowded_quay_keeps_its_shortest_legs(self):
         hub = (5.88, 59.17)
         legs = [self.way(10 + k, [hub, (5.88 + 0.01 * (k + 1), 59.2 + 0.01 * k)], 578) for k in range(8)]
+        legs += [self.quay(20 + k, w['nodes'][1], 578) for k, w in enumerate(legs)] + [self.quay(30, hub, 578)]
         ways, report = roads_join.join([legs])
-        self.assertEqual(sorted(w['id'] for w in ways), list(range(10, 16)))
+        self.assertEqual(sorted(w['id'] for w in self.ferries(ways)), list(range(10, 16)))
         self.assertIn('ferry: 2 ways left out at quays with more than 6 ferry ends', report)
         plan = {}
         roads_join.join([legs], decided=plan)
         self.assertEqual(sorted(k[0] for k in plan['gone']), [16, 17])
 
     def test_a_set_without_water_joins_as_before(self):
-        a = [self.way(1, [(0.0, 0.0), (1.0, 0.0)], 246)]
+        a = [self.way(1, [(0.0, 0.0), (1.0, 0.0)], 246, hw='primary')]
         self.assertEqual(roads_join.join([a])[1], ['country 246: 1 pieces',
                                                    '0 ways lie in more than one country, 0 border points where their pieces meet'])
 
@@ -435,10 +468,11 @@ class TestFerryChangesWayAtSea(TestFerryWater):
     def test_two_ways_meeting_off_a_listed_shore_are_dropped(self):
         out = [self.way(1, [(24.0, 60.0), (24.0, 59.9)], 246), self.way(1, [(24.0, 59.9), (24.5, 59.5)])]
         back = [self.way(2, [(24.01, 59.9), (24.01, 60.0)], 246), self.way(2, [(24.5, 59.5), (24.01, 59.9)])]
-        ways, report = roads_join.join([out + back])
-        self.assertEqual(sorted(w['id'] for w in ways), [1, 2])
-        self.assertTrue(all(w['country'] == 246 and len(w['nodes']) == 2 and w['nodes'][0][1] >= 59.9 for w in ways))
+        quays = [self.quay(8, (24.0, 60.0), 246), self.quay(9, (24.01, 60.0), 246)]
+        ways, report = roads_join.join([out + back + quays])
+        self.assertEqual(self.ferries(ways), [])
         self.assertIn('ferry water: 2 stretches in no listed country, 0 kept (none), 2 dropped', report)
+        self.assertIn('ferry: 2 pieces left out, on no line from road to road', report)
 
 
 class TestJoinedBuild(unittest.TestCase):
