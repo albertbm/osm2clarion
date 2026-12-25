@@ -29,9 +29,22 @@ class TestEmptyInputs(unittest.TestCase):
 
     def test_run_all_on_nothing(self):
         checks = card_check.run_all({}, {}, {}, {}, {})
-        self.assertEqual(len(checks), 28)
+        self.assertEqual(len(checks), 29)
         for c in checks:
             self.assertTrue(c['passed'], c['name'])
+
+
+class CoarseCountries(unittest.TestCase):
+    def test_a_record_that_names_another_country_fails(self):
+        same = ('road', 3, 1, 2, [578, 752], [578, 752])
+        self.assertTrue(card_check.check_coarse_countries({'countries': [same]})['passed'])
+        lead = ('graph', 4, 1, 2, [246], [578, 752])
+        r = card_check.check_coarse_countries({'countries': [same, lead]})
+        self.assertFalse(r['passed'])
+        self.assertEqual(r['counts']['L4 graph records with other countries'], 1)
+
+    def test_no_coarse_file_passes(self):
+        self.assertTrue(card_check.check_coarse_countries(None)['passed'])
 
 
 class TestBaseRules(unittest.TestCase):

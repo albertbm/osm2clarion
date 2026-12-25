@@ -81,6 +81,22 @@ def drop_inside(path):
     return gone
 
 
+def listed_countries(levels, country):
+    """{(level, (row, col)): countries} of the level-4 and level-5 parcels whose background
+    record names any (lev_roads.parcel_countries)."""
+    out = {}
+    for level in (4, 5):
+        for D in levels.get(level, ()):
+            per = D['pairs'] // D['cols']
+            for row, recs in enumerate(D['rows']):
+                for col in range(D['cols'] if recs else 0):
+                    bg = recs[col * per + per - 1]
+                    plain = bg.get('plain', b'') if bg else b''
+                    if len(plain) >= 44: out[level, (row, col)] = lev_roads.parcel_countries(plain, country)
+        if len(levels.get(level, ())) > 1: raise SystemExit('level %d has more than one directory' % level)
+    return out
+
+
 def add(src, out, P, ways, l2_tiles=(), cells=None):
     """cells: the cells cut from src, the profile's when None. A kept parcel inside them is
     taken for cut and is not sealed, so an area build passes the area's."""
@@ -95,7 +111,7 @@ def add(src, out, P, ways, l2_tiles=(), cells=None):
     if l2_tiles:
         import lev_build
         import lev_graph
-        dirs, gstats = lev_graph.build(ways, P, list(l2_tiles))
+        dirs, gstats = lev_graph.build(ways, P, list(l2_tiles), listed=listed_countries(levels, P.country))
         # the route line is drawn from the shape of each graph link, so both come from one graph
         stats.update({k: v[:4] for k, v in lev_roads.graph_build(levels, gstats.shapes, P.country, keep=True).items()})
         had_graph = any(L['dirs'] for L in lev_file.section(lev, 1)['levels'])

@@ -226,6 +226,7 @@ def load_lev_shapes(path, errors=None):
     data = path if isinstance(path, (bytes, bytearray)) else open(path, 'rb').read()
     out = {}
     lev = lev_file.read(data, decode=True)
+    out['countries'] = coarse_countries(lev)
     for layer in lev_file.section(lev, 0)['levels']:
         level = layer['level']
         if level not in (3, 4, 5):
@@ -266,6 +267,50 @@ def load_lev_shapes(path, errors=None):
                             end = nxt[1] if nxt else len(pts) - 1
                             if end - at >= 2:
                                 places.append((geo[(at + end) // 2], way[(at + end) // 2]))
+    return out
+
+
+def coarse_countries(lev):
+    """[(kind, level, row, col, the record's countries, its parcel's background record's)] of
+    the road records of levels 3 and 4 and the graph records of levels 4 and 5, where the
+    background record names a country."""
+    import lev_roads
+    out, ground = [], {}
+    for layer in lev_file.section(lev, 0)['levels']:
+        level = layer['level']
+        if level not in (3, 4, 5):
+            continue
+        for k, d in enumerate(layer['dirs']):
+            per = d['pairs'] // d['cols']
+            for row, rr in enumerate(d['rows']):
+                if not rr:
+                    continue
+                for col in range(d['cols']):
+                    road, bg = rr[col * per], rr[col * per + per - 1]
+                    plain = bg.get('plain', b'') if bg else b''
+                    listed = lev_roads.parcel_countries(plain, 0) if len(plain) >= 44 else [0]
+                    if listed == [0]:
+                        continue
+                    if level != 3 and k == 0:
+                        ground[level, row, col] = listed
+                    plain = road.get('plain', b'') if road else b''
+                    if level != 5 and per > 1 and len(plain) >= 44:
+                        out.append(('road', level, row, col, lev_roads.parcel_countries(plain, 0), listed))
+    sec = next((x for x in lev['sections'] if x['id'] == 2), None)
+    for layer in sec['levels'] if sec else ():
+        level = layer['level']
+        if level not in (4, 5):
+            continue
+        two = two_records(lev['fmt'], level)
+        for d in layer['dirs'][:1]:
+            for row, rr in enumerate(d['rows']):
+                rr = rr or []
+                for col in range(len(rr) // 2 if two else len(rr)):
+                    rec = rr[2 * col] if two else rr[col]
+                    if not rec or (level, row, col) not in ground:
+                        continue
+                    a = clarion_rd.parse_record(lev_file.plain_of(rec) if two else lev_file.raw_of(rec)[0])
+                    out.append(('graph', level, row, col, [c for c in a['countries'] if c], ground[level, row, col]))
     return out
 
 
@@ -1882,6 +1927,23 @@ def check_road_labels(drawn):
     return result('road labels', not notes, st, notes)
 
 
+def check_coarse_countries(coarse):
+    """A coarse record lists the countries of its parcel's background record.
+
+    On the 2014 QY7 card the lists are the same on every road record of levels 3 and 4 (5,368)
+    and every graph record of levels 4 and 5 (838). A parcel whose background record names no
+    country is not compared: a card of one country on a base without it has those."""
+    st, notes = collections.Counter(), []
+    for kind, level, row, col, listed, ground in (coarse or {}).get('countries', ()):
+        st['L%d %s records' % (level, kind)] += 1
+        if list(listed) != list(ground):
+            st['L%d %s records with other countries' % (level, kind)] += 1
+            if len(notes) < LABELS_LISTED:
+                notes.append('level %d %s record, row %d column %d: lists %s, its background record %s'
+                             % (level, kind, row, col, list(listed), list(ground)))
+    return result('coarse countries', not notes, st, notes)
+
+
 def rec_bytes(r):
     return None if r is None else r.get('plain') or b''.join(r['raw'])
 
@@ -2141,6 +2203,7 @@ def run_all(L1, L2, SH1, lev4, lev5, origin=None, coarse=None, fmt=None, drawn=N
     out.append(check_road_continuity(drawn, L1, L2, lev4, lev5))
     out.append(check_parts(L1, L2, lev4, lev5, origin, cut_off))
     out.append(check_road_labels(drawn))
+    out.append(check_coarse_countries(coarse))
     return out
 
 
