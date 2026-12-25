@@ -26,7 +26,7 @@ named road with no address at all, gets one plain row on one link.
 Each row points at a link of the street's own drawn shape in the rebuilt tile, through the
 shape index rd_build.py --shape-index wrote. A street with no road of its name in the tile
 is left out and listed in addr_skipped.json; one whose road carries its name in the other
-language goes to addr_other_language.json.
+language is listed on that road's links (addr_other_language.json, other_names.json).
 No other address file is written here: ZCODE stays the card's, and build_inter.py and
 build_point.py write INTER and POINT.
 
@@ -211,7 +211,7 @@ def place(links, ents, reach=None, join_up=False, points=True):
             elif link is None:
                 skipped.append(dict(street=e['name'], town=e['town'], ladder=e['ladder'], addresses=e['n'],
                                     lat=e['lat'], lon=e['lon'], why='no road of this name in the rebuilt tile',
-                                    rows=e['addresses']))
+                                    rows=e['addresses'], entry=e))
                 continue
             else:
                 e['link'] = link
@@ -278,17 +278,23 @@ def bare_roads(links, ents, municipalities, places, text, inside):
 
 
 def other_language(skipped, placed, text, fold):
-    """(no road of the name, a road with the street's other-language name): skipped entries
-    split by whether the same addresses were placed under their other name."""
-    have = {(e['name'], e['ladder']) for e in placed}
-    missing, other = [], []
+    """(no road of the name, a road with the street's other-language name, the entries to add):
+    skipped entries split by whether the same addresses were placed under their other name.
+    Such a street is listed under this name too, on the links its other name was placed on:
+    the factory lists MANNERHEIMINTIE and MANNERHEIMVÄGEN, both on the road's one label."""
+    have = {(e['name'], e['ladder']): e for e in placed}
+    missing, other, more = [], [], []
     for s in skipped:
-        rs = s.pop('rows')
+        rs, entry = s.pop('rows'), s.pop('entry', None)
         # either language: in a Swedish-speaking town the road carries the Swedish name
-        partner = any(text(n.upper()) != s['street'] and (text(n.upper()), s['ladder']) in have
-                      for r in rs for n in names_of(r, fold))
+        partner = next((have[(text(n.upper()), s['ladder'])] for r in rs for n in names_of(r, fold)
+                        if text(n.upper()) != s['street'] and (text(n.upper()), s['ladder']) in have), None)
         (other if partner else missing).append(s)
-    return missing, other
+        if partner and entry:
+            s['road'] = partner['name']
+            more.append(dict(entry, unmatched=[], **({'ranges': partner['ranges']} if 'ranges' in partner
+                                                     else {'link': partner['link'], 'nums': []})))
+    return missing, other, more
 
 
 def print_municipality_counts(label, keys):
@@ -300,6 +306,7 @@ def print_municipality_counts(label, keys):
 
 
 STREET_LADDERS = 'street_ladders.json'
+OTHER_NAMES = 'other_names.json'
 
 
 def ladders_by_street(found, at):
@@ -468,7 +475,8 @@ def main():
     trim('placed')
     if not ents:
         raise SystemExit('no address matched a road of the rebuilt tile')
-    skipped, other = other_language(skipped, ents, text, settle.folder(fmt))
+    skipped, other, more = other_language(skipped, ents, text, settle.folder(fmt))
+    ents = sorted(ents + more, key=lambda e: (e['key'], e['ladder'] or (), e['town'] or ''))
     far = sum(len(e['unmatched']) for e in ents if 'ranges' in e)
     bare, unkeyed = [], []
     if settled is not None:
@@ -508,13 +516,18 @@ def main():
             json.dump(street_ladders, f, ensure_ascii=False, separators=(',', ':'))
     (od / 'addr_skipped.json').write_text(json.dumps(skipped + odd + links.cut, ensure_ascii=False, indent=1))
     (od / 'addr_other_language.json').write_text(json.dumps(other, ensure_ascii=False, indent=1))
+    # the label a street of the other language lies on: addr_resolve.py --other-names
+    roads = collections.defaultdict(set)
+    for o in other:
+        roads[shape_index.label_text(o['street'])].add(shape_index.label_text(o['road']))
+    (od / OTHER_NAMES).write_text(json.dumps({k: sorted(v) for k, v in sorted(roads.items())}, ensure_ascii=False, indent=0))
     ranged = [e for e in ents if 'ranges' in e]
     per = collections.Counter(e['town'] or '(none)' for e in ents)
     print('addresses in the area %d; streets %d (%d addresses), %d with house-number ranges (%d ranges), %d plain'
           % (len(found), len(ents), sum(e['n'] for e in ents), len(ranged), sum(len(e['ranges']) for e in ranged),
              len(ents) - len(ranged)))
-    print('left out: %d streets with no road of their name (%d addresses), %d with no typeable key, '
-          '%d names whose road is labelled in the other language (%d addresses)'
+    print('left out: %d streets with no road of their name (%d addresses), %d with no typeable key; '
+          'listed on the road of their other-language name: %d names (%d addresses)'
           % (len(skipped), sum(s['addresses'] for s in skipped), len(odd), len(other), sum(s['addresses'] for s in other)))
     print('named roads with no address: %d plain rows, %d names with no typeable key' % (len(bare), len(unkeyed)))
     print('links no record can follow over a parcel line: %d (%d addresses)'

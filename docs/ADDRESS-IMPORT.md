@@ -159,7 +159,9 @@ rebuilt roads. The `ADDRE` file is built like this:
 - a Ryhti row with a Swedish name as well is found under both names, as the factory file
   lists MANNERHEIMINTIE and MANNERHEIMVÄGEN. The factory labels such a road
   `MANNERHEIMINTIE:MANNERHEIMVÄGEN`; ours carry OSM's `name` alone, so the name not on the
-  label is left out and listed in `addr_other_language.json`;
+  label gets the same rows on the same links as the one that is. `addr_other_language.json`
+  lists those names, and `other_names.json` tells `addr_resolve.py` which label each may
+  lie on;
 - a street gets one row per road link with the house numbers along it, as
   `--house-ranges ALL` writes for Iceland, or a plain row when it has no numbers. A row
   holds both sides of its link, the right side first, each as the number at the link's

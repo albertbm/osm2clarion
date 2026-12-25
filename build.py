@@ -941,7 +941,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
                 # every street record of the rewritten file lands on a point of its own road
                 names = os.path.join(addr_dir, 'place_streets.json')
                 share = P.raw.get('addr', {}).get('joined')     # [addr] joined: the check's share for this source
+                other = os.path.join(addr_dir, 'other_names.json')
                 checks.append((4, tool('addr_resolve.py'), part, *(['--place-streets', names] if os.path.exists(names) else []),
+                               *(['--other-names', other] if os.path.exists(other) else []),
                                *(['--joined', str(share)] if share is not None else []), '--only', fn, *land))
                 if country_addr:
                     checks.append((1, tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country), *icode_arg, *scope_limits(P.raw)))
