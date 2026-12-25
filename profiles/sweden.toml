@@ -58,7 +58,6 @@ source = "osm"
 admin_level = 7
 town_first = true
 place_streets = true
-joined = 0.65            # OSM does not know every house, so fewer neighbouring ranges join
 # OSM names about a quarter of the card's street rows (354,573 of 1,532,543 on 22 Dec 2026), so
 # small rural settlements end up with no street. Measured then: 2.77% of the card's rows in
 # newly empty scopes, the largest LÅNGSERUD in Säffle with 1,161. Tighten both as OSM fills in.
