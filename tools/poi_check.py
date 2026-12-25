@@ -4,7 +4,7 @@
 
     poi_check.py POINT.DAT|--card CARD.img [TILE.DAT ...] [--pois pois.json] [--fold Þ=TH,þ=th,Ð=D,ð=d]
                  [--icode ICODE001.DAT] [--osm EXTRACT.osm.pbf --relations ID,ID [--genres eu2011]]
-                 [--fuel-brands JSON] [-v]
+                 [--fuel-brands JSON] [--calling-code 354] [-v]
 
 --card reads REFER001's POINT001 and ICODE001, and BICON001, off a card built by the generate chain.
 
@@ -25,6 +25,10 @@ The OSM side (--osm): each category of extract_pois.py's rules, with --genres th
 list, must have at least MIN_SHARE of the places the extract names inside --relations. One place short
 is let through, none at all never is.
 
+The phone numbers: each must be written as the stock card does, +(354)-4443001, and the two
+longest-number fields must fit them. With --pois each must be its place's own, and with --osm
+and --calling-code MIN_SHARE of the places with a phone tag must have one.
+
 The tile side: every 00ff point in a level-1 or level-2 background record must index a
 12-byte side entry 0000 0000 ffff 0000 2xxx 0000 whose code is the
 sub-category, or the genre's fixed code (hospital 2000, rest area 3272), of a facility of
@@ -42,6 +46,7 @@ import collections
 import json
 import math
 import os
+import re
 import struct
 import sys
 import zlib
@@ -273,8 +278,9 @@ def check_fuel_brands(brands, icode, fac, bicon, problems):
                      for n in brands if brands[n] in picture_codes(bicon)]
 
 
-def osm_places(pbf, relations, genres):
-    """{category: named places} an extract has inside the relations. A way counts where it
+def osm_places(pbf, relations, genres, phones=None):
+    """{category: named places} an extract has inside the relations; phones, a Counter, gets those
+    with a phone tag. A way counts where it
     starts; an area mapped as a relation is not counted (2 of Iceland's 22 shopping centres)."""
     import osmium
     import osmium.filter
@@ -291,6 +297,8 @@ def osm_places(pbf, relations, genres):
         if (cs is not None and extract_pois.place_name(tags, cs[0], more is not None)
                 and at.valid() and shapely.intersects_xy(region, at.lon, at.lat)):
             out[cs[0]] += 1
+            if phones is not None and len(digits(tags.get('phone') or tags.get('contact:phone') or '')) >= 7:
+                phones[cs[0]] += 1
 
     class H(osmium.SimpleHandler):
         def node(self, n):
@@ -301,6 +309,37 @@ def osm_places(pbf, relations, genres):
                 take(w, w.nodes[0].location)
     H().apply_file(pbf, locations=True, filters=[osmium.filter.KeyFilter(*extract_pois.KEYS)])
     return out
+
+
+def digits(s):
+    return ''.join(c for c in s if c in '0123456789')
+
+
+def check_phones(p, fac, pois, asked, problems):
+    """The telephone frame of p. pois are the source places and asked the number of OSM places
+    with a phone tag; None leaves that side out."""
+    texts = [t[4:4 + 2 * t[2]].rstrip(b'\0').decode('ascii', 'replace') for t in p.tels]
+    problems += ['phone %d is %r, not +(354)-4443001' % (i, t) for i, t in enumerate(texts)
+                 if not re.fullmatch(r'\+\([0-9]{1,3}\)-[0-9]{4,12}', t)]
+    longest = max((len(t) // 2 for t in p.tels), default=0), max((t[2] for t in p.tels), default=0)
+    fields = struct.unpack_from('>H', p.df, 0x112)[0], struct.unpack_from('>H', p.df, 0x130)[0]
+    if fields != longest:
+        problems.append('longest phone fields %s, the numbers need %s' % (fields, longest))
+    have = {i: f['tel_idx'] for i, f in fac.items() if f['tel_idx'] is not None}
+    if any(t >= len(texts) for t in have.values()):
+        problems.append('a place has phone %d of %d' % (max(have.values()), len(texts)))
+        return
+    if pois is not None:
+        own = collections.defaultdict(set)
+        for s in pois:
+            own[s['name'], s['cat'], s['sub']].add(digits(s.get('phone') or '')[-6:])
+        for i, t in have.items():
+            f = fac[i]
+            if digits(texts[t])[-6:] not in own[f['name'], f['category'], f['subcategory']]:
+                problems.append('%r has the phone %s, which is not in its source' % (f['name'], texts[t]))
+    print('phones: %d of %d facilities%s' % (len(have), len(fac), '' if asked is None else ', %d in OSM' % asked))
+    if asked and len(have) < MIN_SHARE * asked:
+        problems.append('%d facilities have a phone, %d in OSM' % (len(have), asked))
 
 
 def check_asked(fac, osm, problems):
@@ -563,8 +602,8 @@ def main(argv):
         v = argv[i + 1]
         del argv[i:i + 2]
         return v
-    card, icode_path, osm, relations, genres, brands = (
-        opt(n) for n in ('--card', '--icode', '--osm', '--relations', '--genres', '--fuel-brands'))
+    card, icode_path, osm, relations, genres, brands, calling_code = (
+        opt(n) for n in ('--card', '--icode', '--osm', '--relations', '--genres', '--fuel-brands', '--calling-code'))
     if osm and not relations:
         raise SystemExit('--osm needs --relations')
     if '--pois' in argv:
@@ -595,15 +634,18 @@ def main(argv):
     fac = check_point(point, fold, problems, stats)
     print('POINT: %d facilities, slot 278 %s entries, slot 279 %s entries, slot 15 %s entries'
           % (stats['facilities'], stats['slot 278 entries'], stats['slot 279 entries'], stats['slot 15 entries']))
+    phones = collections.Counter()
     if osm and relations:
-        check_asked(fac, osm_places(osm, [int(r) for r in relations.split(',')], genres), problems)
+        check_asked(fac, osm_places(osm, [int(r) for r in relations.split(',')], genres, phones), problems)
+    pois = json.load(open(pois_path)) if pois_path else None
+    check_phones(point_io.Point(point), fac, pois, phones.total() if osm and calling_code else None, problems)
     if icode:
         check_genre_list(icode, point_io.Point(point), problems, stats)
         print('genre list: %d categories and brands' % stats['genre rows'])
         if brands:
             check_fuel_brands(json.loads(brands), icode, fac, bicon, problems)
     if tiles:
-        originals = source_positions(fac, json.load(open(pois_path)), problems) if pois_path else None
+        originals = source_positions(fac, pois, problems) if pois is not None else None
         check_tiles(tiles, fac, stats, problems, originals)
     print('problems', len(problems))
     for p in problems[:{0: 20, 1: 200}.get(verbose, len(problems))]:
