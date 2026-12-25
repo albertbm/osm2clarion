@@ -566,13 +566,28 @@ def near_cell(ways, cell):
     x0 -= CELL_MARGIN; y0 -= CELL_MARGIN; x1 += CELL_MARGIN; y1 += CELL_MARGIN
     return [w for w in ways if any(x0 <= p[0] <= x1 and y0 <= p[1] <= y1 for p in w['nodes'])]
 
+def home_water(ways):
+    """The ways without the ferry water that leaves the country for good.
+
+    A country's own set has each ferry's stretches past its border (osm_roads.py
+    --ferry-water) for roads_join.py to keep or drop. One with a way of the country at both
+    ends is a crossing at home through open water (Køge to Rønne) and roads_join keeps it
+    whatever the other countries are. The rest run to harbours the set has no road in, where
+    they meet each other: Finland's pick took two Helsinki lines that land on no level-5
+    road for landed, by way of Tallinn."""
+    ends = {tuple(q) for w in ways if w.get('water') for q in (w['nodes'][0], w['nodes'][-1])}
+    if not ends: return ways
+    shore = {q for w in ways if not w.get('water') for q in (tuple(w['nodes'][0]), tuple(w['nodes'][-1])) if q in ends}
+    return [w for w in ways if not w.get('water') or (tuple(w['nodes'][0]) in shore and tuple(w['nodes'][-1]) in shore)]
+
+
 def whole_set(rpath, skip, coarse, P, report, l2=None):
     """The road set, with what only the whole of it can say: which links end a carriageway,
     which minor ways level 2 needs to be one net (l2 is its road kinds) and, for the coarse
     levels, which routes level 5 takes."""
     if not rpath:
         raise SystemExit('no road set: set source.roads in the profile or pass roads.json')
-    ways = [w for w in json.load(open(rpath)) if w['hw'] not in skip]
+    ways = home_water([w for w in json.load(open(rpath)) if w['hw'] not in skip])
     derive_dir(ways)
     ends = carriageway_links(ways)
     if ends: report.append(f'motorway links that are the end of a carriageway: {len(ends)}')

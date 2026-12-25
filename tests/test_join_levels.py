@@ -126,5 +126,21 @@ class JoinLevels(unittest.TestCase):
         self.assertEqual(levels(ways[3]), (4,))
 
 
+class WholeSet(unittest.TestCase):
+    def test_ferry_water_that_leaves_the_country_is_not_read(self):
+        # Helsinki to Tallinn: the stretches past the border met other ferries in Tallinn, and
+        # Finland's pick took two lines that land on no level-5 road for landed
+        import json, tempfile
+        ways = [way(1, 'primary', (0, 0), (100, 0), ref='1', country=246), way(2, 'ferry', (100, 0), (100, 50), country=246),
+                way(2, 'ferry', (100, 50), (100, 900), water=True),
+                # Køge to Rønne: out of the country's waters and back in
+                way(3, 'ferry', (0, 0), (0, 50), country=246), way(3, 'ferry', (0, 50), (0, 500), water=True),
+                way(3, 'ferry', (0, 500), (0, 550), country=246)]
+        with tempfile.NamedTemporaryFile('w', suffix='.json') as f:
+            json.dump(ways, f); f.flush()
+            got = rd_build.whole_set(f.name, set(), False, None, [])
+        self.assertEqual([(w['id'], bool(w.get('water'))) for w in got], [(1, False), (2, False), (3, False), (3, True), (3, False)])
+
+
 if __name__ == '__main__':
     unittest.main()
