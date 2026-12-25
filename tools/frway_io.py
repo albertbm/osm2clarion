@@ -47,7 +47,8 @@ DF_ROUTE, DF_MAIN = (0x24, 0x28), (0x82, 0x86)
 DF_ROUTE_TAIL, DF_MAIN_TAIL = 0x132, 0x152
 DF_ROUTE_MAX, DF_MAIN_MAX, DF_REF_MAX = 0x30, 0x8e, 0x90
 EXIT, ENTRANCE = 0x1000, 0x1800
-NAME_MAX = 38          # the definition region allows 0x13 words
+NAME_MAX = 38          # the definition region allows 0x13 words (Poland; name_limit() reads a file's own)
+DF_NAME_WORDS = 0xfd
 ROUTE_MAX = 4          # and two words of route number (Poland; other countries' regions allow more)
 
 
@@ -214,6 +215,12 @@ def content(routes):
         for j, f in enumerate(recs):
             mrecs.append(main_record(**numbered(f, j)))
     return keys, rows, rrecs, mrecs
+
+
+def name_limit(df):
+    """The longest entrance or exit name a file's definition region allows, in bytes: 28 in
+    the 2014 Danish and Norwegian files, 32 Finnish, 34 Swedish, 38 in the 2011 Polish."""
+    return 2 * df[DF_NAME_WORDS] or NAME_MAX
 
 
 def assemble(template, routes, deflate):
