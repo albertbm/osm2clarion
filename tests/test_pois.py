@@ -1272,5 +1272,131 @@ class TestExtractFilter(unittest.TestCase):
             self.assertTrue(set(tags) & set(extract_pois.KEYS), tags)
 
 
+def genre_file(rows, countries=1):
+    """An ICODE file of one genre list: rows {category: [sub-categories]}, every mask bit set."""
+    import icode_io
+    ones = b'\xff' * 12
+
+    def row(code, off, cnt, extra=b''):
+        r = icode_io.pack_row('X', off, cnt, code, leaf=not cnt) + extra + ones
+        return struct.pack('>H', struct.unpack_from('>H', r)[0] + (len(extra) + 12) // 2) + r[2:]
+    end = icode_io.pack_list([], 0xffffffff)
+    subs = {c: b''.join(row(s, 0, 0) for s in v) + end for c, v in rows.items() if v}
+    at = len(b''.join(row(c, 0, 0, b'\0\0') for c in rows) + end)
+    top = b''
+    for c in rows:
+        n = len(subs.get(c, b''))
+        top += row(c, at // 2, n // 2, struct.pack('>H', c))
+        at += n
+    d = bytearray(0x5d00)
+    struct.pack_into('>HH', d, icode_io.ISO_TABLE, 0, countries)
+    struct.pack_into('>IH', d, 0x800 + 6 * 13, addre_io.addr(0x5c00), 1)
+    struct.pack_into('>HIIIHHBB', d, 0x5c00, 0xffff, addre_io.addr(0x5d00), 0, 0, 0, 0x186, 2, 0)
+    return bytes(d) + top + end + b''.join(subs.values())
+
+
+class TestGenres(unittest.TestCase):
+    """What the card offers under POI search: the genre list's country marks, the kinds the
+    profile asks for, and the icons that go with them."""
+
+    ROWS = {31: [], 2: [400, 403], 72: []}
+
+    def point(self):
+        out, _ = poi_point.merge(TestPoiPoint.base_file(TestPoiPoint()), [
+            dict(name='N1', cat=2, sub=400, lat=65.6815, lon=-18.0900)], TestPoiPoint.FOLD, allow_placeholder_refs=True)
+        return point_io.Point(out)
+
+    def test_a_row_is_marked_for_a_country_that_has_it_and_for_no_other(self):
+        import icode_io
+        p = self.point()
+        d = icode_io.set_genre_countries(genre_file(self.ROWS), {0: point_io.category_counts(p.names)})
+        got = {(c, s): icode_io.genre_masks(d, at) for c, s, at in icode_io.genre_rows(d)}
+        first = 1 << 47
+        self.assertEqual(got, {(31, None): (first, 0), (2, None): (first, 0), (2, 400): (first, 0), (2, 403): (0, 0), (72, None): (0, 0)})
+
+    def test_the_second_mask_starts_at_250(self):
+        import icode_io
+        for n, want in ((249, 0), (250, 1 << 46)):
+            d = icode_io.set_genre_countries(genre_file(self.ROWS), {1: {(72, 0xffff): n}})
+            self.assertEqual([icode_io.genre_masks(d, at) for c, _, at in icode_io.genre_rows(d) if c == 72], [(1 << 46, want)])
+
+    def test_the_check_refuses_another_countrys_marks(self):
+        import icode_io, poi_check
+        p, copied = self.point(), genre_file(self.ROWS)
+        problems = []
+        poi_check.check_genre_list(copied, p, problems, {})
+        text = '\n'.join(problems)
+        self.assertIn('category 72 is marked as having at least 1 places here, the file has 0', text)
+        self.assertIn('category 2 brand 403 is marked', text)
+        self.assertIn('name countries past the 1 the file lists', text)
+        problems = []
+        poi_check.check_genre_list(icode_io.set_genre_countries(copied, {0: point_io.category_counts(p.names)}), p, problems, {})
+        self.assertEqual(problems, [])
+
+    def test_a_kind_osm_has_must_be_on_the_card(self):
+        import contextlib, io
+        import poi_check
+
+        def problems(have, osm):
+            out = []
+            with contextlib.redirect_stdout(io.StringIO()):
+                poi_check.check_asked({i: {'category': 2} for i in range(have)}, {2: osm}, out)
+            return out
+        self.assertTrue(problems(0, 256))
+        self.assertTrue(problems(0, 1), 'a kind with one place, and that one missing')
+        self.assertTrue(problems(220, 256))
+        self.assertEqual(problems(250, 256), [])
+        self.assertEqual(problems(4, 5), [], 'one lost to a twin')
+
+    def test_osm_places_are_counted_by_the_rules_of_the_search(self):
+        import tempfile
+        try:
+            import osmium, shapely
+        except ImportError:
+            raise unittest.SkipTest('needs osmium and shapely')
+        import osm_roads, poi_check
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(osm_roads, 'region', lambda *a: shapely.box(17, 51, 17.15, 51.4)):
+            src = os.path.join(tmp, 'in.osm')
+            Path(src).write_text(OSM)
+            wide = dict(poi_check.osm_places(src, [1], 'eu2011'))
+            base = dict(poi_check.osm_places(src, [1], None))
+        self.assertEqual(wide, {2: 1, 5: 1, 6: 1, 11: 1, 30: 1, 35: 1}, 'the hospital building lies outside')
+        self.assertEqual(base, {5: 1, 6: 1, 11: 1, 30: 1})
+
+    def test_only_kinds_with_a_factory_icon_get_one(self):
+        import json, tempfile
+        import build_poicap
+        self.addCleanup(setattr, build_poicap, 'cb', getattr(build_poicap, 'cb', None))
+        build_poicap.cb = clarion_bg
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'pois.json')
+
+            def icons(cat, sub):
+                Path(path).write_text(json.dumps([dict(name='X', cat=cat, sub=sub, lat=64.1, lon=-21.9)]))
+                return build_poicap.add_icons({}, path)
+            self.assertEqual(icons(14, 0xffff), {}, 'a bank asks for no parcel')
+            for cat, sub in ((2, 400), (11, 0xffff)):
+                with self.assertRaises(SystemExit):
+                    icons(cat, sub)     # no tile given, so an icon has nowhere to go
+
+    def test_the_generate_build_asks_for_the_profiles_genres(self):
+        import build, build_poicap
+        seen = []
+
+        def run(cmd, **_):
+            seen.append(cmd)
+            raise InterruptedError
+        cfg = build_poicap.Settings('', '', 'x.pbf', 'tools', '', 'python', None, {}, {}, '', None, [], 'eu2011')
+        with unittest.mock.patch.object(build_poicap.subprocess, 'run', run), self.assertRaises(InterruptedError):
+            build_poicap.extract_and_filter('w', ['capital'], cfg)
+        self.assertEqual(seen[0][-2:], ['--genres', 'eu2011'])
+        conf = dict(areas={'a': dict(relations=[7, 5])}, road_tiles=['B60R080R'], poicap={'fold': 'Ð=D'}, poi_genres='eu2011',
+                    data={'pbf': 'x.pbf'})
+        args = build.poi_check_args('c.img', conf, ['a'], 'w', 's')
+        self.assertEqual(args[args.index('--genres') + 1], 'eu2011')
+        self.assertEqual(args[args.index('--relations') + 1], '5,7')
+
+
 if __name__ == '__main__':
     unittest.main()

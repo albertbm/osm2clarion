@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Check a POINT file's facilities, their search frames and their icons in the tiles.
 
-    poi_check.py POINT.DAT [TILE.DAT ...] [--pois pois.json] [--fold Þ=TH,þ=th,Ð=D,ð=d] [-v]
+    poi_check.py POINT.DAT|--card CARD.img [TILE.DAT ...] [--pois pois.json] [--fold Þ=TH,þ=th,Ð=D,ð=d]
+                 [--icode ICODE001.DAT] [--osm EXTRACT.osm.pbf --relations ID,ID [--genres eu2011]] [-v]
+
+--card reads REFER001's POINT001 and ICODE001 off a card built by the generate chain.
 
 The POINT side, tiles or not: every facility (non-settlement name record) must be reachable
 from the letter trie under each word of its folded name; slot 278 must hold one CATEGORY
@@ -11,6 +14,13 @@ each with a trie over the facilities' keys and a record run of exactly their rec
 slot-15 nearby tree of each category must list exactly its facilities at their positions.
 The tries are walked here, not through point_io's reader, and the parcel arithmetic is
 GEOMETRY.md's formula rather than the writer's, so a shared mistake shows up.
+
+The genre list (--icode, --card): each row's two country masks must say what the file holds
+(icode_io.genre_rows). A card with another country's masks offered that country's fuel chains.
+
+The OSM side (--osm): each category of extract_pois.py's rules, with --genres those of the wider
+list, must have at least MIN_SHARE of the places the extract names inside --relations. One place short
+is let through, none at all never is.
 
 The tile side: every 00ff point in a level-1 or level-2 background record must index a
 12-byte side entry 0000 0000 ffff 0000 2xxx 0000 whose code is the
@@ -34,12 +44,13 @@ import sys
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import addre_io, clarion_bg, point_io  # noqa: E402
+import addre_io, clarion_bg, extract_pois, icode_io, point_io  # noqa: E402
 from tile_scan import TileScan  # noqa: E402
 
 FIXED = {11: 2000, 30: 3272}        # genres without a sub-category: the side code they draw with
 GENRE = {v: k for k, v in FIXED.items()}
 SETTLEMENT = 0x1f
+MIN_SHARE = 0.9     # of the places OSM names: Iceland has 99% or more in each category, twins being the rest
 
 
 def genre_of(code):
@@ -92,7 +103,7 @@ def walk_trie(d, base, cr, kw):
 
 def folded_words(name, fold):
     """The upper-cased folded name and its word starts, as the trie keys are cut."""
-    s = ' '.join(addre_io.fold_key(name.translate(str.maketrans('.+()', '    ', '"')),
+    s = ' '.join(addre_io.fold_key(name.translate(str.maketrans('.+,()', '     ', '"')),
                                    dict(addre_io.POINT_KEY_FOLD, **(fold or {}))).upper().split())
     starts, p = [], 0
     for w in s.split(' '):
@@ -198,6 +209,69 @@ def check_point(d, fold, problems, stats):
         problems.append('slot 15: categories %s, facilities need %s' % (codes, sorted(cats)))
     stats['slot 15 entries'] = len(codes)
     return fac
+
+
+def check_genre_list(icode, p, problems, stats):
+    """The country masks of every language's genre list against the places of the
+    parsed POINT file p; and no bit for a country the list does not have."""
+    listed = struct.unpack_from('>HH', icode, icode_io.ISO_TABLE)[1]
+    per = point_io.category_counts(p.names)
+    rows, wrong, strange = set(), set(), 0
+    for cat, sub, at in icode_io.genre_rows(icode):
+        rows.add((cat, sub))
+        n = sum(v for (c, s), v in per.items() if c == cat and sub in (None, s))
+        for mask, least in zip(icode_io.genre_masks(icode, at), (1, icode_io.GENRE_MANY)):
+            if (mask >> (47 - p.area) & 1) != (n >= least):
+                wrong.add((cat, sub if sub is not None else -1, least, n))
+            strange += bool(mask & ((1 << (48 - listed)) - 1))
+    for cat, sub, least, n in sorted(wrong):
+        problems.append('genre list: category %d%s is marked as having %s %d places here, the file has %d'
+                        % (cat, '' if sub < 0 else ' brand %d' % sub, 'under' if n >= least else 'at least', least, n))
+    if strange:
+        problems.append('genre list: %d masks name countries past the %d the file lists' % (strange, listed))
+    for cat, sub in sorted(per):
+        if (cat, None if sub == 0xffff else sub) not in rows:
+            problems.append('category %d brand %d is not in the genre list' % (cat, sub))
+    stats['genre rows'] = len(rows)
+
+
+def osm_places(pbf, relations, genres):
+    """{category: named places} an extract has inside the relations. A way counts where it
+    starts; an area mapped as a relation is not counted (2 of Iceland's 22 shopping centres)."""
+    import osmium
+    import osmium.filter
+    import shapely
+    import osm_roads
+    region = osm_roads.region(pbf, set(relations))
+    shapely.prepare(region)
+    more = extract_pois.GENRES[genres] if genres else None
+    out = collections.Counter()
+
+    def take(o, at):
+        tags = {t.k: t.v for t in o.tags}
+        cs = extract_pois.classify_base(tags) or (more(tags) if more else None)
+        if (cs is not None and extract_pois.place_name(tags, cs[0], more is not None)
+                and at.valid() and shapely.intersects_xy(region, at.lon, at.lat)):
+            out[cs[0]] += 1
+
+    class H(osmium.SimpleHandler):
+        def node(self, n):
+            take(n, n.location)
+
+        def way(self, w):
+            if w.is_closed():
+                take(w, w.nodes[0].location)
+    H().apply_file(pbf, locations=True, filters=[osmium.filter.KeyFilter(*extract_pois.KEYS)])
+    return out
+
+
+def check_asked(fac, osm, problems):
+    """Every category OSM has named places of is on the card with about as many."""
+    have = collections.Counter(f['category'] for f in fac.values())
+    for cat, n in sorted(osm.items()):
+        print('  category %d: %d on the card, %d named in OSM' % (cat, have[cat], n))
+        if not have[cat] or (have[cat] < MIN_SHARE * n and n - have[cat] > 1):
+            problems.append('category %d: %d on the card of %d named in OSM' % (cat, have[cat], n))
 
 
 def real_latlon(level, w0, w1, x, y):
@@ -443,6 +517,17 @@ def main(argv):
     argv = [a for a in argv if a != '-v']
     fold = None
     pois_path = None
+
+    def opt(name):
+        if name not in argv:
+            return None
+        i = argv.index(name)
+        v = argv[i + 1]
+        del argv[i:i + 2]
+        return v
+    card, icode_path, osm, relations, genres = (opt(n) for n in ('--card', '--icode', '--osm', '--relations', '--genres'))
+    if osm and not relations:
+        raise SystemExit('--osm needs --relations')
     if '--pois' in argv:
         i = argv.index('--pois')
         pois_path = argv[i + 1]
@@ -451,12 +536,31 @@ def main(argv):
         i = argv.index('--fold')
         fold = dict(kv.split('=') for kv in argv[i + 1].split(','))
         del argv[i:i + 2]
-    point_path, tiles = argv[0], argv[1:]
     stats = collections.Counter()
     problems = []
-    fac = check_point(open(point_path, 'rb').read(), fold, problems, stats)
+    if card:
+        import fatread
+        from card_pack import unwrap
+        tiles = argv
+        with fatread.Fat32(card) as fs:
+            point = unwrap(fs.read('/REFER001/POINT001.DAT.cmp'), fs.read('/REFER001/POINT001.DAT.ind'))
+            icode = fs.read('/REFER001/ICODE001.DAT')
+    else:
+        tiles = argv[1:]
+        with open(argv[0], 'rb') as f:
+            point = f.read()
+        icode = None
+        if icode_path:
+            with open(icode_path, 'rb') as f:
+                icode = f.read()
+    fac = check_point(point, fold, problems, stats)
     print('POINT: %d facilities, slot 278 %s entries, slot 279 %s entries, slot 15 %s entries'
           % (stats['facilities'], stats['slot 278 entries'], stats['slot 279 entries'], stats['slot 15 entries']))
+    if osm and relations:
+        check_asked(fac, osm_places(osm, [int(r) for r in relations.split(',')], genres), problems)
+    if icode:
+        check_genre_list(icode, point_io.Point(point), problems, stats)
+        print('genre list: %d categories and brands' % stats['genre rows'])
     if tiles:
         originals = source_positions(fac, json.load(open(pois_path)), problems) if pois_path else None
         check_tiles(tiles, fac, stats, problems, originals)
