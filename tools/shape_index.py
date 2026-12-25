@@ -5,7 +5,7 @@
 An address record names a point by its word offset from the record's geometry unit
 ; rd_build.py --shape-index writes the sidecar this checks
 tiles against. Link ids restart at 1 per class, so (cls, id) names a link within a record."""
-import json, os, struct, sys, zlib
+import json, os, re, struct, sys, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_format, clarion_tile, fa_encode
 
@@ -20,6 +20,15 @@ def label_text(name):
     """A street name as a road label spells it. A colon parts two names in a label
     (MANNERHEIMINTIE:MANNERHEIMVÄGEN), so the factory writes KAARLE IX'N KATU."""
     return name.replace(':', "'")
+
+
+def label_number(ref):
+    """A way's ref tag as a road label writes it: 'E 20;26' is E20:26, None when nothing is left.
+
+    The stock card's road numbers are capitals and digits, joined by a colon where a road has
+    several. A part that is more than that once its spaces are gone (E 6.20, a name) is left out."""
+    parts = (re.sub(r'\s+', '', p).upper() for p in (ref or '').split(';'))
+    return ':'.join(dict.fromkeys(p for p in parts if re.fullmatch(r'[A-Z0-9]+', p))) or None
 
 
 def label_name(label):

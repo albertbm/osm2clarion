@@ -1056,6 +1056,7 @@ def label(name, ref):
     """The shipped label text: `1=NAME;2=REF`, either part alone when the other is missing."""
     if name and UPPER_NAMES: name = name.upper()
     if name: name = shape_index.label_text(name)
+    ref = shape_index.label_number(ref)
     parts = ([f'1={name}'] if name else []) + ([f'2={ref}'] if ref else [])
     return ';'.join(parts)
 
