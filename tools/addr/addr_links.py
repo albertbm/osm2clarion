@@ -28,6 +28,7 @@ import shape_index  # noqa: E402
 NAME_REACH = 1500.0       # metres from the address centroid to a road of the street's name
 STREET_GAP = 250.0        # metres: links of one name this close are one street, whatever their numbers
 ACCESS_REACH = 500.0      # metres to any road, for a street with no road of its own name
+VOTERS = 8                # houses asked which way a street's numbers rise
 CELL = (0.1, 0.05)        # lon, lat degrees of a cell of the by-name grid, about 5 km
 
 
@@ -494,6 +495,27 @@ def join(street, grouped):
         if a[5] is b[5]:
             return None if a[0] == b[0] else b[0] > a[0]
         return street.way(a[5], a[0], b[5], b[0])[0][1]
+    def upwards(a, above):
+        """Which way the numbers rise from house a, by a vote of some of the houses above it:
+        the next house up alone may stand 40 m off on the wrong side of a."""
+        votes = [x for b in above[::max(1, len(above) // VOTERS)] + above[-1:] for x in [rises(a, b)] if x is not None]
+        return None if not votes else 2 * sum(votes) > len(votes) if 2 * sum(votes) != len(votes) else votes[-1]
+
+    def clear(way, taken):
+        """The way with each link between its ends that holds a house made a straight hop.
+        Such a house is numbered outside the two ends, so filled numbers there would put the
+        link's range across its neighbours'."""
+        out = []
+        for n, piece in enumerate(way):
+            if 0 < n < len(way) - 1 and (piece[0] is None or id(piece[0]) in taken):
+                size = abs(piece[3] - piece[2])
+                if out[-1][0] is None and len(out) > 1:
+                    out[-1] = (None, True, 0.0, out[-1][3] + size)
+                else:
+                    out.append((None, True, 0.0, size))
+            else:
+                out.append(piece)
+        return out
     every = sorted((r for rows in grouped.values() for r in rows if id(r[5]) in street.chains), key=lambda r: r[2])
     nums = collections.defaultdict(set)
     for r in every:
@@ -501,22 +523,40 @@ def join(street, grouped):
     of = street.streets(nums)
     new = []
     # two streets of one name number on their own
-    for parity, s in sorted({(p, of[street.apart[id(r[5])]]) for r in every for p in (0, 1)}):
+    for s in sorted({of[street.apart[id(r[5])]] for r in every}):
         houses = [r for r in every if of[street.apart[id(r[5])]] == s]
-        run = [r for r in houses if r[2] % 2 == parity]
-        for a, b in zip(run, run[1:]):
-            if b[2] - a[2] > 2 and a[5] is not b[5]:
-                way = street.way(a[5], a[0], b[5], b[0])
-                sides = (a[4] if way[0][1] else -a[4], b[4] if way[-1][1] else -b[4])
-                new += spread(way, a[2], b[2], sides, (a[6], b[6]))
-        if run and run[0][2] > 2:
+        taken = {id(r[5]) for r in houses}
+        for parity in (0, 1):
+            # a house of the other parity places the numbers either side of it, across the road
+            across = lambda r: 1 if r[2] % 2 == parity else -1
+            # below the lowest house of this parity the other parity's houses say where a
+            # number lies, and all along a road with houses of one parity only
+            run = [r for r in houses if r[2] % 2 == parity]
+            run = [r for r in houses if not run or r[2] < run[0][2]] + run
+            for a, b in zip(run, run[1:]):
+                low, high = a[2] - (a[2] - parity) % 2, b[2] + (b[2] - parity) % 2
+                if high - low <= 2 or (a[5] is b[5] and a[0] == b[0]):
+                    continue
+                if a[5] is not b[5]:
+                    way = clear(street.way(a[5], a[0], b[5], b[0]), taken)
+                elif across(a) + across(b) < 2:
+                    way = [(a[5], b[0] > a[0], a[0], b[0])]
+                else:
+                    continue    # two houses of the parity on one link
+                sides = ((a[4] if way[0][1] else -a[4]) * across(a), (b[4] if way[-1][1] else -b[4]) * across(b))
+                new += spread(way, low, high, sides, (a[6], b[6]))
             a = run[0]
-            # the next house up says which way the numbers rise, of the other parity if need be
-            up = next((x for b in run[1:] + [r for r in houses if r[2] > a[2]] for x in [rises(a, b)] if x is not None), None)
-            way = street.back(a[5], a[0], up) if up is not None else [(a[5], True, a[0], a[0])]
-            if way:
-                side = a[4] if way[-1][1] else -a[4]
-                new += spread(way, -parity, a[2], (side, side), (a[6], a[6]))
+            high = a[2] + (a[2] - parity) % 2
+            if high + parity > 2:
+                # the houses above say which way the numbers rise
+                up = upwards(a, houses[houses.index(a) + 1:])
+                way = street.back(a[5], a[0], up) if up is not None else [(a[5], True, a[0], a[0])]
+                if way:
+                    # a link behind that holds a house is not below the lowest
+                    cut = max((n + 1 for n, piece in enumerate(way[:-1]) if id(piece[0]) in taken), default=0)
+                    way = way[cut:]
+                    side = (a[4] if way[-1][1] else -a[4]) * across(a)
+                    new += spread(way, -parity, high, (side, side), (a[6], a[6]))
     for r in new:
         grouped[id(r[5])].append(r)
 
@@ -570,6 +610,24 @@ def house_rows(links, e, reach=None):
     return grouped, cands, unmatched
 
 
+SIDED = 0.75      # the share of a link's houses that must stand odd on one side, even on the other
+
+
+def by_side(rows):
+    """A link's rows with each parity on one side, where its houses say the street numbers
+    that way. One address point across the road, or a fill between two houses on different
+    sides, would make a side read 1, 2, 3; the factory has 0.2% such sides in Finland."""
+    if len({(r[4] > 0, r[2] % 2) for r in rows}) < 3:
+        return rows
+    votes = [r for r in rows if r[3] is not None] or rows
+    odd_left = sum((r[4] > 0) == (r[2] % 2 == 1) for r in votes)
+    if max(odd_left, len(votes) - odd_left) < SIDED * len(votes):
+        return rows
+    odd = 1 if 2 * odd_left > len(votes) else -1
+    want = lambda r: odd if r[2] % 2 else -odd
+    return [r if r[4] * want(r) > 0 else r[:4] + (want(r) * (abs(r[4]) or 1),) + r[5:] for r in rows]
+
+
 def records(links, e, grouped, points=True):
     """One range per link from the rows of house_rows: its items the right and left side
     seen along its references. points=False leaves out each range's houses (num, lat, lon,
@@ -582,6 +640,7 @@ def records(links, e, grouped, points=True):
             links.cut.append(dict(street=e['name'], town=e.get('town'), la=R['code'][0], lo=R['code'][1],
                                   link=L['id'], way=L['way'], addresses=len(rows), why=chain['why']))
             continue
+        rows = by_side(rows)
         # the record runs the way the link's numbers rise; a side may still fall
         turn = -1 if falls([(r[0], r[2]) for r in rows]) else 1
         (R, S, L, _), refs = chain_refs(chain, turn)
