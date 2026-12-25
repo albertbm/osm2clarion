@@ -20,7 +20,7 @@ rest drop. lane_fate ports the gates between the reader and the screen (Navi.exe
 --factory relaxes the one check factory data does not meet, that every occurrence of an
 x,y is on one ring; it keeps a flyover's two nodes apart.
 """
-import collections, math, os, struct, sys, zlib
+import collections, math, os, re, struct, sys, zlib
 from collections.abc import Sequence
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_format, fa_encode, sec4_write
@@ -594,6 +594,24 @@ def ring_problem(tally):
     return None
 
 
+def text_problems(text, fmt=clarion_format.DEFAULT):
+    """What a sign text has that the stock card's do not.
+
+    Its fields are 0 (places), 2 (road numbers) and 4 (exit number). A number is capitals and
+    digits; a via road in brackets stands among the places. An underscore is an OSM keyword
+    (rest_area) and a '?' a letter the codec lacks. Every entry is read, a QY7 one too."""
+    t = sec4_write.text_bytes(text).rstrip(b'\0').decode(fmt.codec, 'replace')
+    fields = [f.partition('=') for f in t.split(';')]
+    bad = []
+    if not t or any(k not in ('0', '2', '4') or not eq or not v for k, eq, v in fields):
+        bad.append('a field that is not 0=, 2= or 4= with a value')
+    if any(k == '2' and not all(re.fullmatch(r'[A-Z0-9]+', p) for p in v.split(fmt.sign_sep)) for k, _, v in fields):
+        bad.append('a road number that is more than capitals and digits')
+    if '_' in t: bad.append('an underscore')
+    if '?' in t or '\ufffd' in t: bad.append('a question mark')
+    return bad
+
+
 def check_pair(fa_plain, sec4_plain, sidecar_subs: Sequence[sec4_write.SubRecord] | None = None,
                strict=True, fmt=clarion_format.DEFAULT):
     """Problems in one parcel: the road record alone, then its section-4 record if any."""
@@ -662,6 +680,7 @@ def check_pair(fa_plain, sec4_plain, sidecar_subs: Sequence[sec4_write.SubRecord
                     want = sec4_write.text_bytes(e['text'])
                     if got != (want[:-1] if len(want) > 1 and want.endswith(b'\0') else want):
                         bad.append('sub L=%d dir %04x: the reader returns %r' % (Ls[n], e['dir'], got and got[:24]))
+                bad += ['sub L=%d text %r: %s' % (Ls[n], e['text'][:40], p) for p in text_problems(e['text'], fmt)]
                 if len(e['pairs']) != 1:
                     if strict: bad += ['sub L=%d dir %04x: %s' % (Ls[n], e['dir'], p) for p in list_problems(strings, nodes, base, e, cur)]
                     continue
@@ -681,8 +700,6 @@ def check_pair(fa_plain, sec4_plain, sidecar_subs: Sequence[sec4_write.SubRecord
                 want = sec4_write.APPROACH_FWD if ka < kj else sec4_write.APPROACH_BWD
                 if e['dir'] & 0x0c00 != want and e['dir'] & 0x0c00 in (sec4_write.APPROACH_FWD, sec4_write.APPROACH_BWD):
                     bad.append('sub L=%d dir %04x disagrees with the ref side' % (Ls[n], e['dir']))
-                tb = sec4_write.text_bytes(e['text'])
-                if not tb or tb.rstrip(b'\0')[:2] not in (b'0=', b'2=', b'4='): bad.append('sub L=%d text %r' % (Ls[n], e['text'][:20]))
     for off, G in g_nodes.items():
         if signed.get(off) != G: bad.append('node w%d G=%d names no sub-record with that key' % (off, G))
     if sidecar_subs is not None:

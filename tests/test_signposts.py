@@ -81,8 +81,8 @@ class TestRecordLayout(unittest.TestCase):
         long = f({'destination': ';'.join('Paikkakunta numero %d on pitkä' % i for i in range(5)), 'destination:ref:to': '4;5'})
         self.assertLessEqual(len(sec4_write.text_bytes(long.encode())), sec4_write.MAX_TEXT)
         self.assertTrue(long.startswith('0=(4)\x1f(5)\x1fPaikkakunta numero 0'), long)
-        tight = f({'destination': 'P' * 105, 'destination:ref:to': 'A 1234567;B 1234567;C 1234567'})
-        self.assertEqual(tight, '0=(A 1234567)\x1f' + 'P' * 105, 'via roads go before the one place does')
+        tight = f({'destination': 'P' * 105, 'destination:ref:to': 'A12345678;B12345678;C12345678'})
+        self.assertEqual(tight, '0=(A12345678)\x1f' + 'P' * 105, 'via roads go before the one place does')
 
     def test_sign_text_leaves_out_osm_words_for_no_name(self):
         f = sec4_write.sign_text
@@ -96,7 +96,21 @@ class TestRecordLayout(unittest.TestCase):
         self.assertEqual(f({'destination:ref': 'E 75;4'}), '2=4\x1fE75', 'the bare number first, as on the factory card')
         self.assertEqual(f({'destination:ref': '4', 'destination:int_ref': 'E 75'}), '2=4\x1fE75')
         self.assertEqual(f({'destination:ref': '4;E75'}, fmt=clarion_format.X08_02), '2=4:E75')
-        self.assertEqual(f({'destination': 'Tampere: keskusta'}, fmt=clarion_format.X08_02), '0=Tampere  keskusta')
+        self.assertEqual(f({'destination': 'Tampere: keskusta'}, fmt=clarion_format.X08_02), '0=Tampere keskusta')
+        # a space, a compass letter Latin capitals lack, and what is no number at all
+        self.assertEqual(f({'destination:ref': 'O 2;8Ø;E 45N;Ring 3'}, fmt=clarion_format.X08_02), '2=O2:8:RING3:E45N')
+        self.assertEqual(f({'destination': 'Malmö', 'destination:ref': 'E 6.20;Södra länken'}, fmt=clarion_format.X08_02), '0=Malmö')
+        self.assertEqual(f({'destination:ref': '4', 'destination:ref:to': 'E 18'}, fmt=clarion_format.X08_02), '0=(E18);2=4')
+
+    def test_the_check_reads_every_text_whole(self):
+        import sec4_check
+        f, qy7 = sec4_check.text_problems, clarion_format.X08_02
+        for good in (b'0=STOCKHOLM:(E18);2=E4', b'2=4:E75\0', b'0=KOLDING;2=E20;4=63', b'0=HELSINKI'):
+            self.assertEqual(f(good, qy7), [], good)
+        self.assertEqual(f('0=AKUREYRI\x1fMOSFELLSBÆR;2=1'.encode()), [])
+        # what the Nordic card had: an OSM keyword, a space in a number, a via road among the numbers
+        for bad in (b'0=REST_AREA', b'0=PADBORG;2=401:(E 45)', b'0=X;2=E 18', b'0=BEHRENS? GATE', b'', b'KOLDING', b'0=A;3=B'):
+            self.assertTrue(f(bad, qy7), bad)
 
     def test_sign_text_exit_number_is_one_the_unit_reads(self):
         f = sec4_write.sign_text
