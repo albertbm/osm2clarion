@@ -10,7 +10,7 @@ The factory cases need OSM2CLARION_FACTORY_TILE (B48R060R.DAT, the tile the draf
 and OSM2CLARION_FACTORY_POINT (REFER001/POINT018.DAT inflated, Luxembourg) or they skip.
 Nothing from either is written anywhere.
 """
-import collections, math, os, struct, sys, unittest, unittest.mock, zlib
+import collections, json, math, os, struct, sys, unittest, unittest.mock, zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1291,7 +1291,7 @@ def genre_file(rows, countries=1):
     d = bytearray(0x5d00)
     struct.pack_into('>HH', d, icode_io.ISO_TABLE, 0, countries)
     struct.pack_into('>IH', d, 0x800 + 6 * 13, addre_io.addr(0x5c00), 1)
-    struct.pack_into('>HIIIHHBB', d, 0x5c00, 0xffff, addre_io.addr(0x5d00), 0, 0, 0, 0x186, 2, 0)
+    struct.pack_into('>HIIIHHBBH', d, 0x5c00, 0xffff, addre_io.addr(0x5d00), at // 2, 0, 0, 0x186, 2, 0, 99)
     return bytes(d) + top + end + b''.join(subs.values())
 
 
@@ -1333,6 +1333,84 @@ class TestGenres(unittest.TestCase):
         poi_check.check_genre_list(icode_io.set_genre_countries(copied, {0: point_io.category_counts(p.names)}), p, problems, {})
         self.assertEqual(problems, [])
 
+    BRANDS = {'N1': 444, 'ÓB': 427, 'ORKAN': 428}
+
+    def test_the_brand_list_is_replaced_and_the_rest_stays(self):
+        import icode_io
+        old = genre_file({31: [], 5: [3500, 3501], 2: [400, 401, 403, 407, 410, 414], 72: []})
+        new = icode_io.set_genre_brands(old, 2, 400, self.BRANDS)
+        self.assertEqual(icode_io.genre_brands(new, 2), [[('N1', 444), ('ORKAN', 428), ('ÓB', 427), ('X', 400)]])
+        self.assertEqual(icode_io.genre_brands(new, 5), icode_io.genre_brands(old, 5))
+        self.assertEqual(len(new), len(old), 'nothing on the card moves')
+        row = next(r for r in icode_io.read_list(new, 0x5d00) if r.idx == 2)
+        total, longest = struct.unpack_from('>I', new, 0x5c06)[0], struct.unpack_from('>H', new, 0x5c14)[0]
+        self.assertIn(total - row.roff - row.cnt, (0, 1), 'the frame ends with the list')
+        self.assertEqual(longest, 15, 'ORKAN: a 6-word head, 3 words of name, 6 of marks')
+        self.assertFalse(any(new[0x5d00 + total * 2:]), 'nothing of the old list is left')
+        last = 0x5d00 + (row.roff + row.cnt) * 2
+        self.assertEqual(new[last - 12:last], bytes.fromhex('00060000ffffffff00000000'))
+        self.assertEqual({m for c, s, at in icode_io.genre_rows(new) if c == 2 and s for m in icode_io.genre_masks(new, at)}, {0})
+
+    def test_an_accented_letter_sorts_after_its_plain_one(self):
+        import icode_io
+        names = ['E. LECLERC', 'EKO', 'EXEL', 'ÉCOMARCHÉ', 'FINA', 'PREMIER INN', 'PREMIÈRE CLASSE']
+        self.assertEqual(sorted(reversed(names), key=icode_io.brand_order), names)
+
+    def test_a_station_goes_under_its_chain(self):
+        brands = {extract_pois.fold(n): c for n, c in dict(self.BRANDS, **{'OLÍS': 413}).items()}
+        for want, tags in ((444, dict(name='N1 Hringbraut')), (444, dict(name='Knútsstöð', brand='N1')),
+                           (444, dict(operator='N1')), (427, dict(name='ÓB', brand='ÓB', operator='Olís')),
+                           (427, dict(name='OB Akureyri', operator='Olís')), (413, dict(name='Olis Verslun')),
+                           (413, dict(name='Olís', brand='Olís', operator='ÓB')), (428, dict(name='orkan')),
+                           (400, dict(name='N10')), (400, dict(name='Orkanes')), (400, dict(name='Obs')),
+                           (400, dict(name='N1', brand='Costco')), (400, {})):
+            self.assertEqual(extract_pois.fuel_brand(tags, brands), want, tags)
+
+    def test_the_cards_own_brands_stay_without_the_setting(self):
+        self.addCleanup(extract_pois.set_fuel_brands, None)
+        shell = dict(amenity='fuel', brand='Shell')
+        self.assertEqual(extract_pois.classify_eu2011(shell), (2, 414))
+        extract_pois.set_fuel_brands(self.BRANDS)
+        self.assertEqual(extract_pois.classify_eu2011(shell), (2, 400))
+        self.assertEqual(extract_pois.classify_eu2011(dict(amenity='fuel', brand='ÓB')), (2, 427))
+
+    def test_the_check_holds_the_petrol_list_to_the_profile(self):
+        import contextlib, io
+        import icode_io, poi_check
+        stock = genre_file({2: [400, 401, 403, 407, 410, 414]})
+        ours = icode_io.set_genre_brands(stock, 2, 400, self.BRANDS)
+        full = {i: dict(category=2, subcategory=c) for i, c in enumerate((444, 427, 428, 400))}
+
+        def problems(icode, fac, codes=(400, 403)):
+            bicon = bytearray(0x1200)
+            struct.pack_into('>H', bicon, 0x100a, len(codes))
+            for c in codes:
+                bicon += struct.pack('>4H', 30, 30, 0x1108, c) + b'\x89PNG'
+            out = []
+            with contextlib.redirect_stdout(io.StringIO()):
+                poi_check.check_fuel_brands(self.BRANDS, icode, fac, bytes(bicon), out)
+            return '\n'.join(out)
+        self.assertEqual(problems(ours, full), '')
+        self.assertIn('6 rows, the profile has 4', problems(stock, full))
+        self.assertIn('1 petrol stations carry code 403', problems(ours, {**full, 9: dict(category=2, subcategory=403)}))
+        self.assertIn('petrol chain ÓB has no station', problems(ours, {i: f for i, f in full.items() if i != 1}))
+        self.assertIn("petrol chain N1: code 444 draws another chain's logo", problems(ours, full, (400, 444)))
+
+    def test_a_brand_table_the_list_cannot_carry_is_refused(self):
+        import build
+        good = dict(poi_genres='eu2011', fuel_brands=self.BRANDS)
+        self.assertEqual(build.fuel_brands(good), self.BRANDS)
+        self.assertIsNone(build.fuel_brands(dict(poi_genres='eu2011')))
+        for bad in (dict(good, poi_genres=None), dict(good, fuel_brands={'N1': 400}), dict(good, fuel_brands={'n1': 444}),
+                    dict(good, fuel_brands={'N1': 444, 'ÓB': 444})):
+            with self.assertRaises(SystemExit):
+                build.fuel_brands(bad)
+
+    def test_only_iceland_replaces_the_petrol_chains(self):
+        import tomllib
+        have = {p.stem: tomllib.loads(p.read_text())['build'].get('fuel_brands') for p in (ROOT / 'profiles').glob('*.toml')}
+        self.assertEqual({k: sorted(v) for k, v in have.items() if v}, {'iceland': ['ATLANTSOLÍA', 'N1', 'OLÍS', 'ORKAN', 'ÓB']})
+
     def test_a_kind_osm_has_must_be_on_the_card(self):
         import contextlib, io
         import poi_check
@@ -1365,7 +1443,7 @@ class TestGenres(unittest.TestCase):
         self.assertEqual(base, {5: 1, 6: 1, 11: 1, 30: 1})
 
     def test_only_kinds_with_a_factory_icon_get_one(self):
-        import json, tempfile
+        import tempfile
         import build_poicap
         self.addCleanup(setattr, build_poicap, 'cb', getattr(build_poicap, 'cb', None))
         build_poicap.cb = clarion_bg
@@ -1392,10 +1470,11 @@ class TestGenres(unittest.TestCase):
             build_poicap.extract_and_filter('w', ['capital'], cfg)
         self.assertEqual(seen[0][-2:], ['--genres', 'eu2011'])
         conf = dict(areas={'a': dict(relations=[7, 5])}, road_tiles=['B60R080R'], poicap={'fold': 'Ð=D'}, poi_genres='eu2011',
-                    data={'pbf': 'x.pbf'})
+                    fuel_brands=self.BRANDS, data={'pbf': 'x.pbf'})
         args = build.poi_check_args('c.img', conf, ['a'], 'w', 's')
         self.assertEqual(args[args.index('--genres') + 1], 'eu2011')
         self.assertEqual(args[args.index('--relations') + 1], '5,7')
+        self.assertEqual(json.loads(args[args.index('--fuel-brands') + 1]), self.BRANDS)
 
 
 if __name__ == '__main__':

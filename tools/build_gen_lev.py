@@ -44,7 +44,7 @@ from drstr_add import add as drstr_add, children, dir_records, remove as drstr_r
 from drstr_sizes import set_sizes  # noqa: E402
 from fatedit import Editor  # noqa: E402
 import fatread  # noqa: E402
-import icode_io  # noqa: E402
+import extract_pois, icode_io  # noqa: E402
 import point_io  # noqa: E402
 import buildstamp  # noqa: E402
 import cardcopy  # noqa: E402
@@ -725,6 +725,8 @@ def restamp_from(unit, slug, src, base, number, what, B):
     # the genre list made just now says which kinds of place another country has
     point = point_io.Point(unwrap(files['REFER001/POINT001.DAT.cmp'], files['REFER001/POINT001.DAT.ind']))
     icode, step, size = exp['REFER001/ICODE001.DAT']
+    if CONFIG.get('fuel_brands'):
+        icode = icode_io.set_genre_brands(icode, extract_pois.FUEL, extract_pois.FUEL_OTHER, CONFIG['fuel_brands'])
     exp['REFER001/ICODE001.DAT'] = (icode_io.set_genre_countries(
         icode, {point.area: point_io.category_counts(point.names)}), step, size)
     n, img, base = new_card(unit, slug, base, number)

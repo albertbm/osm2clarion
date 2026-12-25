@@ -3,9 +3,10 @@
 """Check a POINT file's facilities, their search frames and their icons in the tiles.
 
     poi_check.py POINT.DAT|--card CARD.img [TILE.DAT ...] [--pois pois.json] [--fold Þ=TH,þ=th,Ð=D,ð=d]
-                 [--icode ICODE001.DAT] [--osm EXTRACT.osm.pbf --relations ID,ID [--genres eu2011]] [-v]
+                 [--icode ICODE001.DAT] [--osm EXTRACT.osm.pbf --relations ID,ID [--genres eu2011]]
+                 [--fuel-brands JSON] [-v]
 
---card reads REFER001's POINT001 and ICODE001 off a card built by the generate chain.
+--card reads REFER001's POINT001 and ICODE001, and BICON001, off a card built by the generate chain.
 
 The POINT side, tiles or not: every facility (non-settlement name record) must be reachable
 from the letter trie under each word of its folded name; slot 278 must hold one CATEGORY
@@ -16,7 +17,9 @@ The tries are walked here, not through point_io's reader, and the parcel arithme
 GEOMETRY.md's formula rather than the writer's, so a shared mistake shows up.
 
 The genre list (--icode, --card): each row's two country masks must say what the file holds
-(icode_io.genre_rows). A card with another country's masks offered that country's fuel chains.
+(icode_io.genre_rows), and every brand a place has must be a row of it. With --fuel-brands
+(the profile's [build.fuel_brands]) each language's petrol list must be 400 OTHERS and those
+chains, nothing else, each with a station, and none with a logo of its own in BICON001.
 
 The OSM side (--osm): each category of extract_pois.py's rules, with --genres those of the wider
 list, must have at least MIN_SHARE of the places the extract names inside --relations. One place short
@@ -47,6 +50,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import addre_io, clarion_bg, extract_pois, icode_io, point_io  # noqa: E402
 from tile_scan import TileScan  # noqa: E402
 
+PNG = b'\x89PNG'
 FIXED = {11: 2000, 30: 3272}        # genres without a sub-category: the side code they draw with
 GENRE = {v: k for k, v in FIXED.items()}
 SETTLEMENT = 0x1f
@@ -233,6 +237,40 @@ def check_genre_list(icode, p, problems, stats):
         if (cat, None if sub == 0xffff else sub) not in rows:
             problems.append('category %d brand %d is not in the genre list' % (cat, sub))
     stats['genre rows'] = len(rows)
+
+
+def picture_codes(bicon):
+    """The codes BICON001.DAT has a picture for: each PNG follows its entry's code."""
+    out, at = set(), bicon.find(PNG)
+    while at >= 0:
+        out.add(struct.unpack_from('>H', bicon, at - 2)[0])
+        at = bicon.find(PNG, at + 1)
+    if len(out) != struct.unpack_from('>H', bicon, 0x100a)[0]:
+        raise SystemExit('BICON001.DAT: %d pictures found, its table has another number' % len(out))
+    return out
+
+
+def check_fuel_brands(brands, icode, fac, bicon, problems):
+    """The petrol station list is the profile's chains and OTHERS, in every language."""
+    fuel, other = extract_pois.FUEL, extract_pois.FUEL_OTHER
+    want = sorted(brands.items(), key=lambda b: b[1])
+    for i, rows in enumerate(icode_io.genre_brands(icode, fuel)):
+        got = sorted((r for r in rows if r[1] != other), key=lambda b: b[1])
+        if got != want or len(rows) != len(want) + 1:
+            extra = [n for n, _ in got if n not in brands]
+            problems.append('petrol list of language %d: %d rows, the profile has %d; not in the profile: %s; missing: %s'
+                            % (i, len(rows), len(want) + 1, ', '.join(extra[:5]) or 'none',
+                               ', '.join(n for n, c in want if (n, c) not in got) or 'none'))
+    have = collections.Counter(f['subcategory'] for f in fac.values() if f['category'] == fuel)
+    for name, code in [*brands.items(), ('OTHERS', other)]:
+        print('  petrol chain %s (%d): %d stations' % (name, code, have.pop(code, 0)))
+    for code, n in sorted(have.items()):
+        problems.append('%d petrol stations carry code %d, which the profile does not list' % (n, code))
+    there = {f['subcategory'] for f in fac.values() if f['category'] == fuel}
+    problems += ['petrol chain %s has no station' % n for n, c in brands.items() if c not in there]
+    if bicon:
+        problems += ['petrol chain %s: code %d draws another chain\'s logo' % (n, brands[n])
+                     for n in brands if brands[n] in picture_codes(bicon)]
 
 
 def osm_places(pbf, relations, genres):
@@ -525,7 +563,8 @@ def main(argv):
         v = argv[i + 1]
         del argv[i:i + 2]
         return v
-    card, icode_path, osm, relations, genres = (opt(n) for n in ('--card', '--icode', '--osm', '--relations', '--genres'))
+    card, icode_path, osm, relations, genres, brands = (
+        opt(n) for n in ('--card', '--icode', '--osm', '--relations', '--genres', '--fuel-brands'))
     if osm and not relations:
         raise SystemExit('--osm needs --relations')
     if '--pois' in argv:
@@ -544,12 +583,12 @@ def main(argv):
         tiles = argv
         with fatread.Fat32(card) as fs:
             point = unwrap(fs.read('/REFER001/POINT001.DAT.cmp'), fs.read('/REFER001/POINT001.DAT.ind'))
-            icode = fs.read('/REFER001/ICODE001.DAT')
+            icode, bicon = fs.read('/REFER001/ICODE001.DAT'), fs.read('/BICON001/BICON001.DAT')
     else:
         tiles = argv[1:]
         with open(argv[0], 'rb') as f:
             point = f.read()
-        icode = None
+        icode = bicon = None
         if icode_path:
             with open(icode_path, 'rb') as f:
                 icode = f.read()
@@ -561,6 +600,8 @@ def main(argv):
     if icode:
         check_genre_list(icode, point_io.Point(point), problems, stats)
         print('genre list: %d categories and brands' % stats['genre rows'])
+        if brands:
+            check_fuel_brands(json.loads(brands), icode, fac, bicon, problems)
     if tiles:
         originals = source_positions(fac, json.load(open(pois_path)), problems) if pois_path else None
         check_tiles(tiles, fac, stats, problems, originals)

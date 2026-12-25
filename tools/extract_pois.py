@@ -8,12 +8,14 @@ sub-code, hospital 11 and rest area 30 without one. A way or relation takes its 
 Needs osmium and shapely.
 
     extract_pois.py iceland-latest.osm.pbf pois.json [--rest-area-name ÁNINGARSTAÐUR] [--genres eu2011]
-                    [--relations ID,ID] [-v]
+                    [--fuel-brands JSON] [--relations ID,ID] [-v]
 
 --genres eu2011 adds petrol stations (with the brand sub-list), supermarkets, shopping centres,
 pharmacies, banks, cash machines, post offices, police, cinemas, theatres, museums, pubs, and
 railway and bus stations, under the codes of the 2011 European QY7 card. The 2017 QY8 card's
 genre list has every one of these codes with the same meaning.
+--fuel-brands '{"N1": 444}' files petrol stations under these chains instead of the card's own
+({name: sub-category}); accents and case do not count, and the rest go under 400 OTHERS.
 
 A facility without a name is dropped, since a POINT record needs one; --rest-area-name
 gives unnamed rest areas that word (plus the road ref when tagged) instead. A node and an
@@ -24,6 +26,7 @@ a country's extract reaches past its border, and a place over it belongs to the 
 import json
 import math
 import sys
+import unicodedata
 
 RESTAURANT, HOTEL, HOSPITAL, REST_AREA = 6, 5, 11, 30
 NO_SUB = 0xffff
@@ -79,9 +82,36 @@ EU2011_SHOP = {'supermarket': 35, 'mall': 20}
 EU2011_NAMED_BY_BRAND = {FUEL, 14, 34, 35, 72, 71}     # a chain's outlet with no name= goes by its brand
 
 
+_fuel = None       # --fuel-brands, by folded name
+
+
+def fold(s):
+    s = unicodedata.normalize('NFD', s or '')
+    return ' '.join(''.join(c for c in s if not unicodedata.combining(c)).upper().split())
+
+
+def set_fuel_brands(brands):
+    """File petrol stations under brands {name: sub-category}; None: under the card's own."""
+    global _fuel
+    _fuel = {fold(n): c for n, c in brands.items()} if brands else None
+
+
+def fuel_brand(tags, brands):
+    """The sub-category of a petrol station's chain. A brand= settles it. Without one the name
+    comes before the operator: Olís runs the ÓB stations."""
+    for key in ('brand', 'name', 'operator'):
+        v = fold(tags.get(key))
+        got = next((c for n, c in brands.items() if v == n or v.startswith(n + ' ')), None)
+        if got is not None or (v and key == 'brand'):
+            return got or FUEL_OTHER
+    return FUEL_OTHER
+
+
 def classify_eu2011(tags):
     """(category, sub-category) under the wider genre list, or None."""
     a = tags.get('amenity')
+    if a == 'fuel' and _fuel:
+        return FUEL, fuel_brand(tags, _fuel)
     if a == 'fuel':
         b = (tags.get('brand') or tags.get('operator') or tags.get('name') or '').upper().strip()
         return FUEL, FUEL_BRANDS.get(b) or next((c for n, c in FUEL_BRANDS.items() if b.startswith(n + ' ')), FUEL_OTHER)
@@ -205,6 +235,10 @@ def main(argv):
         if argv[i + 1] not in GENRES:
             raise SystemExit('--genres %s: one of %s' % (argv[i + 1], ', '.join(GENRES)))
         _more = GENRES[argv[i + 1]]
+        del argv[i:i + 2]
+    if '--fuel-brands' in argv:
+        i = argv.index('--fuel-brands')
+        set_fuel_brands(json.loads(argv[i + 1]))
         del argv[i:i + 2]
     import shapely
     region = None
