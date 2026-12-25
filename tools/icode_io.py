@@ -120,6 +120,59 @@ def area_frames(d):
         p += 26
 
 
+GENRE_MANY = 250       # facilities from which the second mask has a country's bit
+
+
+def genre_rows(d):
+    """[(category, sub-category or None, offset of its two masks)] of every language's genre list.
+
+    A row of the list (kind 0 in the volume table) ends in two 48-bit masks with a bit per
+    country, the ISO table's first country highest: the countries with a facility of that
+    category or brand, and those with GENRE_MANY or more. Both hold without exception for the
+    33 countries of the 2017 card whose POINT files were counted (8,910 pairs of row and
+    country; the counts nearest the limit are 247 and 250)."""
+    a = struct.unpack_from('>I', d, 0x800 + 6 * 13)[0]
+    p = (a >> 8) * 0x800 + (a & 0xff) * 0x100
+    out = []
+
+    def chain(at):
+        while True:
+            r = read_row(d, at)
+            if r.nlen == 0:
+                return
+            at += r.rlen * 2
+            yield r, at - 12
+    while True:
+        nxt, sa, _tot, _z, _flc, _f20, _lang, kind = struct.unpack_from('>HIIIHHBB', d, p)
+        if kind == 0:
+            base = (sa >> 8) * 0x800 + (sa & 0xff) * 0x100
+            for r, masks in chain(base):
+                out.append((r.idx, None, masks))
+                if not r.nosub and r.cnt:
+                    out += [(r.idx, s.idx, m) for s, m in chain(base + r.roff * 2)]
+        if nxt == 0xffff:
+            return out
+        p += 26
+
+
+def genre_masks(d, at):
+    return int.from_bytes(d[at:at + 6], 'big'), int.from_bytes(d[at + 6:at + 12], 'big')
+
+
+def set_genre_countries(d, counts):
+    """The file with its genre masks written for the countries of counts: {ordinal:
+    {(category, sub-category): facilities}}. Every other country's bit is cleared."""
+    out = bytearray(d)
+    for cat, sub, at in genre_rows(d):
+        some = many = 0
+        for o, per in counts.items():
+            n = sum(v for (c, s), v in per.items() if c == cat and sub in (None, s))
+            some |= (n > 0) << (47 - o)
+            many |= (n >= GENRE_MANY) << (47 - o)
+        out[at:at + 12] = some.to_bytes(6, 'big') + many.to_bytes(6, 'big')
+    return bytes(out)
+
+
 def children(d, base, row):
     """The rows under one row of the frame at `base`."""
     return [] if row.nosub or not row.cnt else read_list(d, base + row.roff * 2)

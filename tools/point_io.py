@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Read and write POINT<nnn>.DAT, the Clarion place-name search family: the same letter
 trie and container as ADDRE, over settlement and facility names rather than streets."""
+import collections
 import struct
 import unicodedata
 import zlib
@@ -51,6 +52,12 @@ def _read_frame(d, base, tail_off):
     raw = b''.join(zlib.decompress(d[base + st * 2:base + st * 2 + cw * 2])
                    for st, cw, uw in blocks)
     return _split_records(raw), blocks, per
+
+
+def category_counts(names):
+    """{(category, sub-category): name records} of a file. Settlements count: the genre list
+    has them as CITY CENTRE."""
+    return collections.Counter((f['category'], f['subcategory']) for f in map(parse_name_record, names))
 
 
 def adm_scopes(d) -> set[tuple[int, ...]]:
