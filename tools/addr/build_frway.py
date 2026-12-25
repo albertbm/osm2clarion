@@ -120,9 +120,10 @@ def in_cells(f, boxes):
     return any(a <= lon < c and b <= lat < d for a, b, c, d in boxes)
 
 
-def build(ramps, ladder, tile_recs, links, old=(), boxes=()):
+def build(ramps, ladder, tile_recs, links, old=(), boxes=(), limit=frway_io.NAME_MAX):
     """([(route bytes, [main record fields])], stats, skipped). links is way_links(); old the
-    card's own [(route, [fields])], of which the records outside the rebuilt cells' boxes stay."""
+    card's own [(route, [fields])], of which the records outside the rebuilt cells' boxes stay.
+    limit: the longest name the card's file allows."""
     st, skipped, kept = collections.Counter(), [], {}
     routes: dict[bytes, list[frway_io.Ramp]] = {}
     for route, recs in old:
@@ -132,7 +133,7 @@ def build(ramps, ladder, tile_recs, links, old=(), boxes=()):
         if stay:
             routes[route] = stay
     for r in ramps:
-        name = latin(r['name'], frway_io.NAME_MAX)
+        name = latin(r['name'], limit)
         route = r['route'].upper().encode('ascii', 'ignore')
         if not name or not route or len(route) > frway_io.ROUTE_MAX:
             skipped.append(dict(r, why='name or route number does not fit'))
@@ -197,7 +198,7 @@ def main():
     boxes = [clarion_profile.cell_box(Path(t).name.split('.')[0]) for t in a.tiles]
     ladders = StreetLadders(a.streets) if a.streets else Ladders(fields)
     routes, st, skipped = build(ramps, ladders, poi_point.road_tile_records(a.tiles), links,
-                                template.routes, boxes)
+                                template.routes, boxes, frway_io.name_limit(template.df))
     if not routes:
         raise SystemExit('no ramp lands on a road of these tiles')
     out = frway_io.assemble(template, routes, P.fmt.deflate)

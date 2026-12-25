@@ -775,7 +775,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         if recipe:
             shutil.copyfile(product('ramps.json'), ramps)
         else:
-            run(tool('extract_frway.py'), need_osm(), ramps, *(['--refs', B['frway_refs']] if B.get('frway_refs') else []))
+            run(tool('extract_frway.py'), need_osm(), ramps, *(['--refs', B['frway_refs']] if B.get('frway_refs') else []),
+                *(['--names', B['frway_names']] if B.get('frway_names') else []))
         run(tool('addr/build_frway.py'), frway_dir, '--profile', prof, '--card', base, '--ramps', ramps, *streets_arg,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in own_cells], '--shapes', *[shapes[c] for c in own_cells])
 

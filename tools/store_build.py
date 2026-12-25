@@ -111,7 +111,7 @@ class Country:
         if B.get('ev'):
             k['ev'] = store.key(['ev', pbf, rel, B.get('ev_plugs'), code('extract_ev.py')])
         if B.get('frway'):
-            k['frway'] = store.key(['frway', pbf, B.get('frway_refs'), code('extract_frway.py')])
+            k['frway'] = store.key(['frway', pbf, B.get('frway_refs'), B.get('frway_names'), code('extract_frway.py')])
         return k
 
     def key(self):
@@ -175,7 +175,8 @@ class Country:
 
         def frway(part):
             run(tool('extract_frway.py'), pbf, os.path.join(part, 'ramps.json'),
-                *(['--refs', B['frway_refs']] if B.get('frway_refs') else []))
+                *(['--refs', B['frway_refs']] if B.get('frway_refs') else []),
+                *(['--names', B['frway_names']] if B.get('frway_names') else []))
 
         made = {'roads': (roads, ['roads.json', 'turns_all.json', 'turns.json']), 'level5': (level5, ['level5.json']),
                 'bg': (bg, ['bg.pickle', 'inside.wkb']), 'cameras': (cameras, ['cameras.json']),
