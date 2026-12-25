@@ -576,6 +576,8 @@ def whole_set(rpath, skip, coarse, P, report, l2=None):
     derive_dir(ways)
     ends = carriageway_links(ways)
     if ends: report.append(f'motorway links that are the end of a carriageway: {len(ends)}')
+    both = two_way_motorways(ways)
+    if both: report.append(f'motorway ways that run both ways, written as trunk roads: {both}')
     for w in ways: w['hw'] = fa_encode.road_kind(w['hw'], w.get('ref'))
     if coarse:
         # from every way, before any cell is cut out, so all cells pick the same routes
@@ -681,6 +683,18 @@ def join_levels(ways, l2):
             left.remove(part)
         out[level] = (len(took), joined, left, sum(m is not None for m in landed or ()), sum(m is None for m in landed or ()), off)
     return out
+
+
+def two_way_motorways(ways):
+    """Class a motorway way that runs both ways as a trunk road, and return how many.
+
+    OSM keeps the motorway tag where the carriageways come together before the motorway ends
+    (Finland's road 4 north of Jyväskylä, road 5 at Heinola). The stock card has no motorway
+    link that runs both ways, 0 of 4,784 ends on the 2014 QY7 tile there, and draws those
+    stretches as class 3. Call it after carriageway_links, which looks for motorway ends."""
+    both = [w for w in ways if w['hw'] == 'motorway' and not w.get('dir') and w.get('junction') not in ('roundabout', 'circular')]
+    for w in both: w['hw'] = 'trunk'
+    return len(both)
 
 
 def carriageway_links(ways):

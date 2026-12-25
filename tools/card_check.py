@@ -879,6 +879,30 @@ def check_l1_link_direction(L1, L2):
                   ['classes 8/9/12 with w4&6 set: %r (want 0)' % dict(never)])
 
 
+def check_class_directions(L1):
+    """No motorway link runs both ways and no class-8 street is one-way.
+
+    The 13 Nordic tiles of the 2014 QY7 card have 0 two-way ends among 19,646 of class 1 and
+    0 one-way ends among 10,496,562 of class 8: where a motorway's carriageways come together
+    the stock card goes on as class 3, and a one-way local street is class 9."""
+    st = collections.Counter()
+    for a in L1.values():
+        for nd in a['nodes']:
+            for z in nd['entries']:
+                if z['cls'] & 0x8000:
+                    continue
+                cls, one_way = z['cls'] & 0xf, bool(z['w5'] & 0xc000)
+                if cls < 2:
+                    st['motorway link ends'] += 1
+                    st['motorway link ends that run both ways'] += not one_way
+                elif cls == 8:
+                    st['class-8 link ends'] += 1
+                    st['class-8 link ends that are one-way'] += one_way
+    bad = st['motorway link ends that run both ways'], st['class-8 link ends that are one-way']
+    return result('class directions', not any(bad), st,
+                  ['motorway link ends that run both ways: %d, class-8 link ends that are one-way: %d (want none of either)' % bad])
+
+
 def check_l2_nflags(L2, fmt=None):
     """L2 nodes carry the hierarchy flags 0x4000/0x2000 (lev_graph.patch_l2_flags). Report
     counts; fail if the tile has L2 nodes at all but neither flag ever appears - a bug
@@ -2204,6 +2228,7 @@ def run_all(L1, L2, SH1, lev4, lev5, origin=None, coarse=None, fmt=None, drawn=N
     out.append(check_hierarchy_blocks(lev4, lev5))
     out.append(check_node_order(lev4, lev5, L1, L2))
     out.append(check_l1_link_direction(L1, L2))
+    out.append(check_class_directions(L1))
     out.append(check_l2_nflags(L2, fmt))
     out.append(check_roundabouts(L1, L2, SH1, fmt))
     out.append(check_shape_link_codes(L1, L2, SH1, SH2))
