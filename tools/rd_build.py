@@ -44,6 +44,7 @@ class EncodeState:
     unpaired: list = dataclasses.field(default_factory=list)
     index: dict = dataclasses.field(default_factory=dict)
     signposts: dict = dataclasses.field(default_factory=dict)
+    oversize: list = dataclasses.field(default_factory=list)     # (parcel, bytes) of level-1 road records past ROAD_RECORD_BYTES
 
 
 @dataclasses.dataclass
@@ -1930,11 +1931,28 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
         fa = fa_encode.build_record(level, pc[0], pc[1], pc[2], pc[3], nodes, chains, name_offs=name_offs, hws=hws,
                                     styles=styles, country=here, dirs=dirs, gs=gs, rings=rings, area=area, uppers=uppers, slips=slips, insides=insides,
                                             countries=lands, areas=areas)
+        if level == 1 and len(fa[0]) > ROAD_RECORD_BYTES: ENC.oversize.append((pc, len(fa[0])))
         ENC.index[pc] = shape_index_record(level, pc, fa_encode.LAST.index, groups, ids, L,
                                                       label_of, no_names)
         section, _ = fa_encode.names_section(labels, fa_encode.LAST.items, base)
         out[pc] = out[pc] + fa + (None if no_names else section,)
     return out
+
+# The largest level-1 road record the stock card writes whole: 32,732 bytes among 432,435 on ten
+# 2014 QY7 tiles. A fuller parcel it divides over several records, which this builder cannot.
+ROAD_RECORD_BYTES = 32768
+
+
+def oversize_lines(oversize):
+    """Report lines for the level-1 road records past ROAD_RECORD_BYTES, largest first."""
+    if not oversize: return []
+    out = ['WARNING level 1: %d road records are larger than the stock card\'s largest (%d bytes). Whether the unit '
+           'reads them is not known: look at each place on the unit' % (len(oversize), ROAD_RECORD_BYTES)]
+    for pc, size in sorted(oversize, key=lambda v: -v[1]):
+        lon, lat, w, h = parcel_geo(1, *pc)
+        out.append('  %d bytes at %.4f,%.4f' % (size, lat + h / 2, lon + w / 2))
+    return out
+
 
 def pairing_fault():
     """Why the level-2 records cannot ship, or None: nodes with no level-1 node at their
@@ -2359,6 +2377,7 @@ def main():
         report.append(f'level {level}: {len(recs)} parcels in {len(lv["dirs"])} dirs, '
                       f'{sum(len(Q["nodes"]) for Q in parcels.values())} nodes, shapes placed {placed}, '
                       f'nodes/parcel median {counts[len(counts)//2]} max {counts[-1]}')
+        report += oversize_lines(ENC.oversize)
         if shapes:
             pts = sorted(1 + sum(len(inner) + 1 for _, _, _, inner in c) for c in shapes)
             multi = sum(1 for c in shapes if len(c) > 1)
