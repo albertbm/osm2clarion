@@ -673,6 +673,7 @@ def join_levels(ways, l2):
         picked, joined, left = osm_roads.joiners(upper, lower, math.inf if level == 4 else osm_roads.JOIN_CAP_M,
                                                  landed=landed, land_cap=osm_roads.JOIN_CAP_M)
         took = {k for k, _, _ in picked}
+        took |= ways_back(held, which, took)
         for k in took: fa_encode.JOINED[which[k]['id']] = (5, 4) if level == 5 else (4,)
         off = 0
         for part in [p for p in left if p[0] < osm_roads.JOIN_CAP_M]:
@@ -695,6 +696,49 @@ def two_way_motorways(ways):
     both = [w for w in ways if w['hw'] == 'motorway' and not w.get('dir') and w.get('junction') not in ('roundabout', 'circular')]
     for w in both: w['hw'] = 'trunk'
     return len(both)
+
+
+def ways_back(upper, lower, took):
+    """The indexes into `lower` of the ways that carry traffic back past each one-way way of `took`.
+
+    osm_roads.joiners picks a chain whatever way its ways run, so of a divided road or of the
+    two arms at a roundabout it takes one side, and a route the other way falls off the level
+    there: SCAN-004 had Finland's 180 on level 4 through Parainen on one arm of each side of
+    a roundabout. For each one-way way taken, the shortest drive from its end back to its
+    start over the level's ways and the lower ones goes on the level too, when it is no more
+    than the way's length and osm_roads.JOIN_CAP_M. upper and lower are ways, took indexes
+    into lower."""
+    import heapq
+    out = collections.defaultdict(list)
+    for k, w in [(-1, w) for w in upper] + list(enumerate(lower)):
+        pts = [tuple(p) for p in w['nodes']]
+        d = w.get('dir') or 0
+        for a, b in zip(pts, pts[1:]):
+            m = osm_roads._metres(a, b)
+            if d >= 0: out[a].append((b, m, k))
+            if d <= 0: out[b].append((a, m, k))
+    more, todo = set(), sorted(took)
+    while todo:
+        w = lower[todo.pop()]
+        if not w.get('dir'): continue
+        a, b = tuple(w['nodes'][0]), tuple(w['nodes'][-1])
+        if w['dir'] < 0: a, b = b, a
+        if a == b: continue
+        most = osm_roads._length(w['nodes']) + osm_roads.JOIN_CAP_M
+        best, before, heap = {b: 0.0}, {}, [(0.0, b)]
+        while heap:
+            m, p = heapq.heappop(heap)
+            if p == a: break
+            if m > best[p]: continue
+            for q, step, k in out[p]:
+                if m + step <= most and m + step < best.get(q, math.inf):
+                    best[q] = m + step; before[q] = (p, k); heapq.heappush(heap, (m + step, q))
+        p = a if a in before else None
+        while p in before:
+            p, k = before[p]
+            if k >= 0 and k not in took and k not in more:
+                more.add(k); todo.append(k)
+    return more
 
 
 def carriageway_links(ways):
