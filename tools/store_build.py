@@ -250,7 +250,7 @@ class Cell:
                                  code('rd_build.py', 'road_strip.py', 'roads_join.py', 'lev_add_roads.py')])}
         k['sec4'] = store.key(['sec4', k['roads'], bool(B.get('sec4')), bool(B.get('signposts')), lead['iso'],
                                code('sec4_write.py', 'sec4_check.py')])
-        k['bg'] = store.key(['bg', k['sec4'], B.get('background'), bool(B.get('background_border')),
+        k['bg'] = store.key(['bg', k['sec4'], B.get('background'), bool(B.get('background_border')), B.get('background_bays'),
                              [q.keys['bg'] for q in self.countries], code('bg_osm.py')])
         k['tile'] = store.key(['tile', k['bg'], [(q.iso, q.keys.get('cameras'), q.keys.get('icons'), q.keys['roads'])
                                                  for q in self.countries],

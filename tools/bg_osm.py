@@ -31,10 +31,14 @@ boundary only, on levels 1 and 2 (the tiles) and 3 to 5 (LEV3456R.DAT):
     borders 11     line      00a    municipality border (admin_level 8)  1-2
     names   -      label     -      the names the record lacks (LABELS)   1-5 (4, 5: cities)
     names   25     point     -      the icon that goes with a name        1-2
+    names   -      label     -      bays, fjords and straits (BAY_KM)     1-3
 
 With --level6, level 6 (one record for the whole card, all of Europe) is drawn again inside the
 boundary: its lakes and rivers (L6_AREA, L6_RIVER); the card's shapes clear of the boundary stay
 as they are.
+A bay's name goes on water the record already draws, also off the boundary where that ends
+at the shore; such a record gets its names and is otherwise left as it is. The sea's own name
+gives its place to a bay's. With --bays all, levels 1 and 2 name every named bay (BAY_KM).
 With --border (extract and apply), the card's country border near OSM's outline is drawn along
 OSM's (country_border, levels 1 to 5, within BORDER_TOL metres), and no region line runs along
 the area's own outline or the coast where the regions end at the shore.
@@ -54,7 +58,7 @@ is left as it is.
 
     bg_osm.py extract PBF OUT.pickle --relation ID[,ID] [--admin 4,6,8] [--border] [--clip] [--seats NAME,NAME]
     bg_osm.py merge OUT.pickle IN.pickle [IN.pickle ...] [--box LON0,LAT0,LON1,LAT1]
-    bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,borders,names] [--levels 5] [--border] [--level6] [--jobs N (default: the cores; 1 draws in this process)] FILE_IN FILE_OUT ...
+    bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,borders,names] [--levels 5] [--border] [--level6] [--bays all] [--jobs N (default: the cores; 1 draws in this process)] FILE_IN FILE_OUT ...
 
 --clip cuts every shape at the relation's own boundary, so the extracts of two countries
 that share a border hold each piece once (an extract reaches past its country). merge joins
@@ -240,7 +244,29 @@ LABELS = [
     (('p_townhall',), 0xcb, 0, 0x4800, (1,), None, 0x6e, 0x2c00),
     (('p_museum',), 0xd1, 0, 0x4800, (1,), None, 0x64, 0x2c00),
     (('p_cemetery',), 0x95, 0x100, 0x4800, (1,), None, None, 0x2c00),
+    (('bay',), 0x87, 0x100, 0x2800, (1, 2, 3), None, None, None),      # 0x89 where the sea polygon is under it (bay_points)
 ]
+# Bays, fjords and straits (natural=bay, natural=strait: an area, a way along the water or a
+# node). Stock QY8 (2017 card, the Bergen and Trondheim tile and the coarse file) against OSM
+# Norway. The code goes by the shape under the name: all 3,719 labels of 0x87 on level 1 lie on
+# a layer-7 shape of class 0x14, and a fjord that is part of the sea polygon has its own name
+# under the sea's code, 0x89 (155 names: SILDEGAPET, SIRAFJORDEN, STAVFJORDEN). Levels 1 and 2
+# repeat a name at the sea name's spacing, the wide band at twice that; a name with one label is
+# on the near band alone (51 of 51), and so is every name on level 3 (34 labels, 28 names).
+# Levels 4 and 5 have none. No name is nearer to land than 46 units on the near band and 93 on
+# the wide one, as the sea's (bg_encode.SEA_CLEAR). The 2014 QY7 card has one label a name on
+# each level (136 of 144 names), on both bands (c187 on 149 of 152, 5087 on 119 of 132).
+# Stock names the long fjords: of the ways along a fjord 15 of 1,026 under 3 km, 42 of 192
+# from 3 to 6 km, 179 of 341 from 6 km on level 1, much the same on level 2, and 5 of 88 of
+# 50 km or more on level 3; of 3,741 nodes it names 6. BAY_KM is the smallest a level names, a
+# way by its length and an area by the longer side of its box; a node has no size. With
+# apply --bays all (the profile's [build] background_bays) levels 1 and 2 name every one, and
+# a bay with no name on the wide band's spacing gets one there where it has room. That is not
+# stock's: a small cove would show at 50 and 100 m and at 500 m, and not at 200 m or 1 km.
+BAY_KM = {1: 6, 2: 6, 3: 50}
+BAY_ALL = (1, 2)
+BAY_LABEL, BAY_SHAPE = 0x87, (7, 0x14)      # the label code and the (layer, class) of a fjord drawn apart from the sea
+BAY_REACH = 1.0                             # degrees: extract keeps a bay this far off the boundary, which may end at the shore
 ICON_LAYER = 25
 # A label is left out where its text would run into another: the unit draws every label it is
 # given. A character is taken as CHAR_W x CHAR_H parcel units around the label's point (measured
@@ -299,7 +325,7 @@ X_SCALE = 12
 # near band alone (310 labels, none on the wide band).
 WIDE_PLACE, WIDE_LAKE = 15000, 150000
 QY8_NEAR_ONLY = ('suburb', 'p_cemetery', 'natpark')
-QY8_NEAR_ONLY_AT = {3: ('lake', 'p_airport')}
+QY8_NEAR_ONLY_AT = {3: ('lake', 'p_airport', 'bay')}
 
 
 def s8(b):
@@ -351,7 +377,7 @@ def label_entries(fmt, level, row, text, wide):
     return [(band | (bits if level == 1 else 0) | code, flags, off)], [band | icon] if icon is not None else []
 
 
-RANK = ('p_airport', 'city', 'village', 'lake', 'river', 'natpark', 'park', 'suburb', 'hamlet', 'p_castle', 'p_stadium',
+RANK = ('p_airport', 'city', 'village', 'lake', 'river', 'natpark', 'park', 'suburb', 'hamlet', 'bay', 'p_castle', 'p_stadium',
         'p_museum', 'p_university', 'p_mall', 'p_fun', 'p_golf', 'p_townhall', 'p_airfield', 'p_cemetery', 'canal', 'stream')
 SEA_LABEL = 0x89            # the cards step writes the sea's name on a grid of its own; it gives way to every name
 
@@ -469,6 +495,7 @@ WATER_AS = {'river': 'riverarea', 'stream': 'riverarea', 'canal': 'canalarea', '
 
 
 PLACES = {'city': 'city', 'town': 'town', 'village': 'village', 'hamlet': 'hamlet', 'suburb': 'suburb'}
+BAYS = ('bay', 'strait')            # natural=*: named water that is part of the sea
 POI_RULES = [
     ('leisure', {'golf_course'}, 'p_golf'), ('shop', {'mall'}, 'p_mall'), ('leisure', {'stadium'}, 'p_stadium'),
     ('historic', {'castle'}, 'p_castle'), ('tourism', {'theme_park'}, 'p_fun'), ('leisure', {'water_park'}, 'p_fun'),
@@ -610,6 +637,7 @@ def extract(argv):
     import osmium.geom
     from shapely import wkb
     from shapely.geometry import Point
+    from shapely.prepared import prep
     rel = set()
     levels = ADMIN
     if '--admin' in argv:
@@ -627,7 +655,7 @@ def extract(argv):
     if not rel:
         raise SystemExit('extract wants --relation ID: the boundary the background is redrawn inside')
     fab = osmium.geom.WKBFactory()
-    items, inside, count, admin = [], {}, {}, {}
+    items, inside, count, admin, bays = [], {}, {}, {}, []
     floor = MIN_AREA[1] * min(AREA_FACTOR.values()) * PARCEL[1][0] * PARCEL[1][1] / UNITS ** 2 / 4
 
     def keep(kind, g, tags=None):
@@ -644,12 +672,16 @@ def extract(argv):
             kind = PLACES.get(tags.get('place', '')) or poi_kind(tags)
             if kind:
                 keep(kind, Point(n.location.lon, n.location.lat), tags)
+            elif tags.get('natural') in BAYS:
+                bays.append((Point(n.location.lon, n.location.lat), tags['name']))
 
         def way(self, w):
             tags = {t.k: t.v for t in w.tags}
             runway = tags.get('aeroway') == 'runway'
             kind = 'runway' if runway else classify_way(tags)
-            if kind is None:
+            # a closed way comes again as an area
+            bay = kind is None and tags.get('natural') in BAYS and tags.get('name') and not w.is_closed()
+            if kind is None and not bay:
                 return
             try:
                 g = wkb.loads(fab.create_linestring(w), hex=True)
@@ -663,7 +695,9 @@ def extract(argv):
                 keep('runway', g.buffer(max(15.0, min(100.0, width)) / 2 / 111320 * 1.3, cap_style='flat'))
                 return
             g = g.simplify(SIMPLIFY)
-            if not g.is_empty:
+            if bay:
+                bays.append((g, tags['name']))
+            elif not g.is_empty:
                 keep(kind, g, tags)
 
         def area(self, a):
@@ -676,7 +710,8 @@ def extract(argv):
             kinds = classify(tags)
             poi = poi_kind(tags)
             level = tags.get('admin_level') if tags.get('boundary') == 'administrative' and not a.from_way() else None
-            if not kinds and not poi and level not in levels:
+            bay = tags.get('natural') in BAYS and tags.get('name')
+            if not kinds and not poi and level not in levels and not bay:
                 return
             try:
                 g = wkb.loads(fab.create_multipolygon(a), hex=True)
@@ -686,6 +721,8 @@ def extract(argv):
                 admin.setdefault(level, []).append(g)
             if poi:
                 keep(poi, valid(g).representative_point(), tags)
+            if bay:
+                bays.append((g.simplify(SIMPLIFY * 4), tags['name']))
             g = g.simplify(SIMPLIFY)
             if g.is_empty or g.area < floor:
                 return
@@ -705,12 +742,18 @@ def extract(argv):
         n = len(items)
         items[:] = clip_items(items, edge)
         print('clipped at the boundary: %d of %d shapes kept' % (len(items), n))
+    # after the clip: a bay lies off the shore, where many a boundary ends
+    waters = prep(edge.simplify(0.01).buffer(BAY_REACH))
+    for g, name in bays:
+        if not g.is_empty and waters.intersects(g):
+            keep('bay', g, {'name': name})
     near = edge.simplify(0.01).buffer(0.06)          # the outline in full detail takes very long to buffer
     for kind, ls in border_lines({k: [p for p in v if p.intersects(near)] for k, v in admin.items()}, edge, levels, shared).items():
         for l in ls:
             keep(kind, l)
     with open(dest, 'wb') as f:
-        pickle.dump(dict(inside=edge.wkb, items=items), f)
+        # bays: an extract made before bays were read has no such entry (label_check)
+        pickle.dump(dict(inside=edge.wkb, items=items, bays=count.get('bay', 0)), f)
     print('background areas', len(items), dict(sorted(count.items())), 'inside %.2f deg2' % edge.area)
 
 
@@ -758,11 +801,12 @@ def merge(argv):
     if len(argv) < 2:
         sys.exit(__doc__)
     dest, srcs = argv[0], argv[1:]
-    edges, items = [], []
+    edges, items, bays = [], [], []
     for src in srcs:
         with open(src, 'rb') as f:
             d = pickle.load(f)
         edges.append(wkb.loads(d['inside']))
+        bays.append(d.get('bays'))
         if area is None:
             items += d['items']
             continue
@@ -771,7 +815,7 @@ def merge(argv):
     if area is not None:
         edge = edge.intersection(area.buffer(1.0, join_style='mitre'))
     with open(dest + '.tmp', 'wb') as f:
-        pickle.dump(dict(inside=edge.wkb, items=items), f)
+        pickle.dump(dict(inside=edge.wkb, items=items, **({} if None in bays else dict(bays=sum(bays)))), f)
     os.replace(dest + '.tmp', dest)
     print('background areas', len(items), 'from', len(srcs), 'extracts, inside %.2f deg2' % edge.area)
 
@@ -815,6 +859,10 @@ class Areas:
         self.cands = {}                 # level -> the names its parcels could carry (note_file), for plan_labels
         self.plan = None                # parcel_key -> [(label, icon or None)] once plan_labels has run
         self.sizes = {}                 # id of a place's point -> its place_size
+        self.bays: str | None = None    # 'all': levels 1 and 2 name every bay (apply --bays all); None: BAY_KM
+        self.shore = {}                 # (level, column, row) -> a record's land and fjord shapes (note_shore)
+        self.seas = {}                  # parcel_key -> [(type, x, y, box)] of the sea names its record carries
+        self.stone = {}                 # parcel_key -> {(type, x, y)} of the sea names a bay's name takes the place of
         self.middles = {}               # id of a named shape -> (the shape, its representative point), see middle()
         from shapely.strtree import STRtree
         with open(path, 'rb') as f:
@@ -1167,7 +1215,7 @@ def parcel_candidates(areas, level, rect, land, lon0, lat0, w, h, places=True):
 
     for row in LABELS:
         kinds, floor = row[0], row[5]
-        if level not in row[4]:
+        if level not in row[4] or kinds[0] == 'bay':      # bay_candidates has the bays
             continue
         by_name = {}
         for kind in kinds:
@@ -1206,14 +1254,19 @@ def place_labels(areas, level, cands, own=None):
     where note_labels has not been told of them."""
     w, h = PARCEL[level]
     out = {}
-    for rank, _order, key, lon0, lat0, row, pt, name, wide in sorted(cands, key=lambda c: (c[0], c[1], c[7], c[2])):
+    named, named_wide = set(), set()       # the bays that have a name so far, and one on the wide band
+    far = LABEL_BANDS[level][1]
+
+    def put(rank, key, lon0, lat0, row, pt, name, wide, skip=()):
+        """The type words of the labels the name got at this point, [] for none. skip: the
+        bands it has from an earlier point."""
         code = row[1]
         text = fold(name, areas.unicode)
         have, lakes, boxes = (own or {}).get(key) or (*areas.texts.get(key, ((), ())), ())
         if not text or text in have or (code == LAKE_LABEL and lake_key(text) in lakes):
-            continue
+            return []
         if areas.fmt == QY8 and len(text.decode('utf-8', 'replace')) > MAX_LETTERS:
-            continue
+            return []
         x = max(0, min(UNITS - 1, round((pt.x - lon0) / w * UNITS)))
         y = max(0, min(UNITS - 1, round((pt.y - lat0) / h * UNITS)))
         entries, icons = label_entries(areas.fmt, level, row, text, wide)
@@ -1226,8 +1279,11 @@ def place_labels(areas, level, cands, own=None):
         card = [o for k in near for o in areas.had.get(k, ())] + list(boxes)
         # QY8 decides each band on its own, as stock does; QY7's one entry holds both bands
         groups = [([e], icons[i:i + 1]) for i, e in enumerate(entries)] if per_band else [(entries, icons)]
+        done = []
         for group, group_icons in groups:
             band = group[0][0] & 0xff00 if per_band else None
+            if band in skip:
+                continue
             scale = band_scale(level, band) if per_band else 1.0
             for off in positions(areas.fmt, level, row, group[0][2]):
                 b = label_box(xw, y, text, off, areas.unicode, scale, pt.y)
@@ -1237,13 +1293,220 @@ def place_labels(areas, level, cands, own=None):
                     break
             else:
                 continue
-            if code != PLACE_LABEL and any(o[4] == text and o[5] == rank and same_band(geo, o) for o in given + card):
+            if row[0][0] == 'bay':
+                # a bay's name repeats over its water; the card's own name of it, under either code, stands
+                if any(o[4] == text and same_band(geo, o) for o in card):
+                    continue
+                for k in near:
+                    for typ, sx, sy, sbox in areas.seas.get(k, ()):
+                        if boxes_meet(geo, sbox) and same_band(geo, sbox):
+                            areas.stone.setdefault(k, set()).add((typ, sx, sy))
+            elif code != PLACE_LABEL and any(o[4] == text and o[5] == rank and same_band(geo, o) for o in given + card):
                 continue
             areas.placed.setdefault(key, []).append(geo)
             given.append(geo)
             got = out.setdefault(key, [])
             got += [((typ, flags, xw, y, text, off), None) for typ, flags, _off in group]
             got += [(None, (typ, x, y)) for typ in group_icons]
+            done += [typ for typ, _flags, _off in group]
+        return done
+
+    for c in sorted(cands, key=lambda c: (c[0], c[1], c[7], c[2])):
+        rank, _order, key, lon0, lat0, row, pt, name, wide = c[:9]
+        more = c[9] if len(c) > 9 else None       # a bay's other points (bay_candidates)
+        if more and more['spare'] and more['bay'] in named:
+            continue
+        got = set()         # the bands this candidate has its name on
+        for k, x0, y0, r, at, roomy in [(key, lon0, lat0, row, pt, more['roomy'] if more else False), *(more['others'] if more else ())]:
+            # with every bay named, a bay not yet on the wide band goes there at its next place with room
+            also = roomy and more is not None and more['bay'] not in named_wide
+            types = put(rank, k, x0, y0, r, at, name, wide or also, got)
+            got |= {t & 0xff00 for t in types}
+            if types and more:
+                named.add(more['bay'])
+                if far is not None and any(t & far for t in types):
+                    named_wide.add(more['bay'])
+            # each band of a bay's one name looks for its own place: the wide band's letters are twice as wide
+            if got and not (more and areas.fmt == QY8 and areas.bays == 'all' and level in BAY_ALL and more['bay'] not in named_wide
+                            or not got - {far}):
+                break
+    return out
+
+
+def note_shore(areas, plain, level, lon0, lat0, w, h):
+    """Keep what a bay's name needs of a record: its land as a sea name sees it (all but the
+    sea polygons), its land as a fjord's name sees it (all but those and the BAY_SHAPE
+    shapes), and the BAY_SHAPE shapes; in parcel units counted from mesh 0."""
+    import shapely
+    from shapely.affinity import translate
+    from shapely.geometry import Polygon, box
+    try:
+        rec, _fix = parse_whole(split_extra(plain)[0])
+    except AssertionError:
+        return
+    def union(layer, cls=None):
+        ps = [Polygon(sh['pts']) for g in subs_of(rec['layers'].get(layer)) if 'raw' not in g for sh in g['shapes']
+              if len(sh['pts']) >= 4 and (cls is None or (g['kind'] == POLY and sh['type'] & 0xff == cls))]
+        return shapely.union_all([p if p.is_valid else p.buffer(0) for p in ps])
+    sea, fjord = union(1), union(*BAY_SHAPE)
+    _, col, row = parcel_key(level, lon0, lat0)
+    rect = box(0, 0, UNITS - 1, UNITS - 1)
+    # the buffer closes the hairlines between a record's polygons
+    areas.shore[level, col, row] = tuple(translate(g, col * UNITS, row * UNITS) for g in (
+        rect.difference(sea.buffer(1.5)), rect.difference(shapely.union_all([sea, fjord]).buffer(1.5)), fjord.buffer(2)))
+
+
+def bay_km(g, km):
+    """How big a bay is: a way's whole length, the longer side of an area's box, 0 for a node."""
+    import math
+    if km is not None:
+        return km
+    if g.geom_type == 'Point':
+        return 0.0
+    x0, y0, x1, y1 = g.bounds
+    return 111.2 * max(y1 - y0, (x1 - x0) * math.cos(math.radians((y0 + y1) / 2)))
+
+
+def bay_points(level, g, grid) -> tuple[list[tuple[float, float, bool]], bool]:
+    """([(lon, lat, on the wide band too)], repeat) where a bay could carry its name on a level.
+    repeat: the name goes on every point, an area's on the sea name's points (grid,
+    bg_encode.SEA_GRID). Else it goes on the first point with room: the node, the middle of the
+    way, the spot of the area furthest from its edge and then the sea name's points in it."""
+    import bg_encode
+    import shapely
+    if g.geom_type == 'Point':
+        return [(g.x, g.y, False)], False
+    if g.geom_type in ('LineString', 'MultiLineString'):
+        p = g.interpolate(0.5, normalized=True)
+        return [(p.x, p.y, False)], False
+    w, h = PARCEL[level]
+    sx, sy = bg_encode.SEA_GRID[level][0] * w, bg_encode.SEA_GRID[level][1] * h
+    x0, y0, x1, y1 = g.bounds
+    cand = bg_encode.grid_points(x0, y0, x1 - x0, y1 - y0, sx, sy)
+    pts: list[tuple[float, float, bool]] = []
+    if cand:
+        hit = shapely.contains_xy(g, [p[0] for p in cand], [p[1] for p in cand])
+        pts = [(x, y, round(x / sx) % 2 == 0 and round(y / sy) % 2 == 0) for (x, y), ok in zip(cand, hit) if ok]
+    if grid and pts:
+        return pts, True
+    big = max(polygons(valid(g)), key=lambda p: p.area, default=None)
+    if big is None:
+        return [], False
+    p = shapely.get_point(shapely.maximum_inscribed_circle(big), 0)
+    return [(p.x, p.y, False)] + [(x, y, False) for x, y, _ in pts], False
+
+
+BAY_NUDGE = (0, 45, 90, 135)        # parcel units a one-point name may move off its point to keep clear of land
+
+
+def bay_areas(items):
+    """name -> the bays of that name that are ways or areas, of [(shape, name, ...)]."""
+    out = {}
+    for g, name, *_ in items:
+        if g.geom_type != 'Point':
+            out.setdefault(name, []).append(g)
+    return out
+
+
+def bay_twice(g, name, areas_of):
+    """Whether a bay's node stands for a bay OSM also has as a way or an area (bay_areas)."""
+    return g.geom_type == 'Point' and any(o.distance(g) < 0.02 for o in areas_of.get(name, ()))
+
+
+def bay_spots(px, py, nudge):
+    """The places tried for a name at a point, the point first; nudge: those around it too."""
+    import math
+    return [(px + d * math.cos(a * math.pi / 4), py + d * math.sin(a * math.pi / 4))
+            for d in (BAY_NUDGE if nudge else (0,)) for a in range(8 if d else 1)]
+
+
+BAY_CLEAR, BAY_CLEAR_WIDE = 45, 90  # bg_encode.SEA_CLEAR: units off land on the near band and on the wide one
+BAY_SPOTS = 24                      # the places a one-name bay may try
+
+
+def bay_candidates(areas, level):
+    """The bay names of one level, each a candidate(): on water the records draw (note_shore),
+    as far from land as stock's nearest (bg_encode.SEA_CLEAR), under BAY_LABEL on a fjord's own
+    shape and under the sea's code on the sea polygon. Where names repeat, a point inside two
+    bays is the smaller one's and the smallest bay comes first, so a cove keeps its name inside
+    a fjord; where a bay has one name the biggest comes first. A candidate has a tenth entry for
+    place_labels: the bay, its other places, whether it is spare (only for a bay that got no
+    name from its repeated ones), and whether its place is roomy (spot)."""
+    import math
+    import bg_encode
+    from shapely.geometry import Point
+    row = label_row('bay', level)
+    items = areas.named.get('bay', ((), None))[0]
+    if row is None or not items or not any(k[0] == level for k in areas.shore):
+        return []
+    w, h = PARCEL[level]
+    every = areas.bays == 'all' and level in BAY_ALL
+    grid = areas.fmt == QY8 and level in BAY_ALL
+    clear, clear_wide = BAY_CLEAR, BAY_CLEAR_WIDE
+    rows = {BAY_LABEL: row, SEA_LABEL: (*row[:1], SEA_LABEL, *row[2:])}
+    whole = bay_areas(items)
+
+    def room(px, py):
+        """(units to the nearest land, the code) at a point, or None off the records read."""
+        col, r = math.floor(px / UNITS), math.floor(py / UNITS)
+        own = areas.shore.get((level, col, r))
+        if own is None:
+            return None
+        p = Point(px, py)
+        i, code = (1, BAY_LABEL) if own[2].contains(p) else (0, SEA_LABEL)
+        around = [areas.shore.get((level, col + a, r + b)) for a in (-1, 0, 1) for b in (-1, 0, 1)]
+        return min(s[i].distance(p) for s in around if s is not None and not s[i].is_empty) if any(
+            s is not None and not s[i].is_empty for s in around) else float('inf'), code
+
+    out, seen, owner = [], set(), {}
+    spot_of = lambda lon, lat: ((lon + 924) / w * UNITS, lat / h * UNITS)
+    owed = [it for it in items if every or bay_km(it[0], it[2]) >= BAY_KM[level]]
+    points = {id(g): bay_points(level, g, grid) for g, _name, _km in owed}
+    for g, _name, _km in sorted(owed, key=lambda it: it[0].area):
+        for lon, lat, _wide in points[id(g)][0] if points[id(g)][1] else ():
+            owner.setdefault(tuple(map(round, spot_of(lon, lat))), id(g))
+
+    def spot(qx, qy, got):
+        """(parcel_key, lon0, lat0, row, point, roomy) of a place in units from mesh 0. roomy:
+        with every bay named, the place is far enough off land for the wide band too."""
+        pt = Point(qx / UNITS * w - 924, qy / UNITS * h)
+        key = parcel_key(level, pt.x, pt.y)
+        return key, key[1] * w - 924, key[2] * h, rows[got[1]], pt, every and got[0] >= clear_wide
+
+    for g, name, km in sorted(owed, key=lambda it: (-bay_km(it[0], it[2]), it[1])):
+        size = bay_km(g, km)
+        if bay_twice(g, name, whole):
+            continue
+        pts, repeat = points[id(g)]
+        order = size if grid else -size
+        for lon, lat, wide in pts if repeat else ():
+            px, py = spot_of(lon, lat)
+            got = room(px, py)
+            at = (name, round(px), round(py))
+            if owner.get(at[1:], id(g)) != id(g) or got is None or got[0] < clear or at in seen:
+                continue
+            seen.add(at)
+            both = areas.fmt != QY8 or (wide and got[0] >= clear_wide)      # QY7 has one entry for both bands
+            key, lon0, lat0, row, pt, roomy = spot(px, py, got)
+            # the names of the wide band's own spacing first
+            out.append((*candidate(row, (order,) if both else (order, 0), key, lon0, lat0, pt, name, both),
+                        dict(bay=id(g), spare=False, others=(), roomy=roomy)))
+        # one name: the first place with room, and the others for when a town or a smaller bay
+        # has that one. An area whose repeated names all lost their place gets one too
+        spots = []
+        for i, (lon, lat, _wide) in enumerate(pts if not repeat else bay_points(level, g, False)[0]):
+            for qx, qy in bay_spots(*spot_of(lon, lat), True):
+                got = room(qx, qy)
+                if got is not None and got[0] >= clear:
+                    spots.append(spot(qx, qy, got))
+                    if i:       # a point of the grid: one place is enough
+                        break
+            if len(spots) >= BAY_SPOTS:
+                break
+        if spots:
+            key, lon0, lat0, row, pt, roomy = spots[0]
+            out.append((*candidate(row, (order, 1), key, lon0, lat0, pt, name, areas.fmt != QY8),
+                        dict(bay=id(g), spare=repeat, others=spots[1:BAY_SPOTS], roomy=roomy)))
     return out
 
 
@@ -1252,9 +1515,10 @@ def plan_labels(areas):
     gets does not hang on which record is redrawn first. The places come from the whole
     extract, whatever files were given: two runs on two cells agree on them at the cells' edge."""
     areas.plan = {}
-    for level in sorted(areas.cands):
+    # a level may have water off the boundary and no record inside it
+    for level in sorted(set(areas.cands) | {k[0] for k in areas.shore}):
         w, h = PARCEL[level]
-        cands = list(areas.cands[level])
+        cands = list(areas.cands.get(level, ()))
         for kind in PLACE_KINDS:
             row = label_row(kind, level)
             for pt, name, _km in areas.named.get(kind, ((), None))[0] if row else ():
@@ -1263,6 +1527,7 @@ def plan_labels(areas):
                     key = parcel_key(level, pt.x, pt.y)
                     cands.append(candidate(row, place_order(kind, name, size), key, key[1] * w - 924, key[2] * h, pt, name,
                                            wide_place(level, kind, size)))
+        cands += bay_candidates(areas, level)
         areas.plan.update(place_labels(areas, level, cands))
 
 
@@ -1326,6 +1591,8 @@ def note_labels(areas, plain, level, lon0, lat0, w, h, gone=None):
         b = label_box(x, y, text, off, areas.unicode, band_scale(level, band) if band else 1.0, lat0)
         boxes.append((lon0 + b[0] / UNITS * w, lat0 + b[1] / UNITS * h, lon0 + b[2] / UNITS * w,
                       lat0 + b[3] / UNITS * h, text, code_rank(typ & 0xff), band))
+        if typ & 0xff == SEA_LABEL:
+            areas.seas.setdefault(parcel_key(level, lon0, lat0), []).append((typ, x & X_BITS, y, boxes[-1]))
         texts.add(text)
         if typ & 0xff == LAKE_LABEL:
             lakes.add(lake_key(text))
@@ -1404,9 +1671,9 @@ def country_border(layer, outline, rect, lon0, lat0, w, h):
     return subs[0], len(card), len(drawn)
 
 
-def tombstone_labels(sec, gone):
+def tombstone_labels(sec, gone, pick=None):
     """The names section with the card's place, water and POI labels for which gone(x, y)
-    holds turned into road labels nobody points at, entry for entry and byte for byte the
+    holds (or pick(type, x, y), when given) turned into road labels nobody points at, entry for entry and byte for byte the
     same length: the road labels after them are addressed by offset, so nothing may move.
     (section, how many) or (None, 0) when the section is not in a form this reads."""
     got = read_names(sec)
@@ -1418,7 +1685,7 @@ def tombstone_labels(sec, gone):
     p, n = 24, 0
     for typ, flags, x, y, off, text in ents:
         size = 10 + (2 if flags & 0x4000 else 0) + len(text)
-        if typ != ROAD_LABEL and gone(x & X_BITS, y):
+        if typ != ROAD_LABEL and (pick(typ, x & X_BITS, y) if pick else gone(x & X_BITS, y)):
             out[p:p + size] = struct.pack('>HHHHH', ROAD_LABEL, road_flags, 0, 0, size - 10) + bytes(size - 10)
             n += 1
         p += size
@@ -1492,16 +1759,19 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
     if not specs and 'names' not in areas.themes:
         return None
     rect = box(lon0, lat0, lon0 + w, lat0 + h)
+    key = parcel_key(level, lon0, lat0)
+    # a bay's name may lie off the boundary: such a record gets its names and nothing else
+    names_only = 'names' in areas.themes and areas.plan is not None and bool(areas.plan.get(key) or areas.stone.get(key))
+    offshore = False
     if areas.inside.contains(rect):
         land, whole = rect, True
-    elif areas.inside.intersects(rect):
-        land, whole = areas.land(rect), False
-        if land.is_empty or land.area < 1e-4 * rect.area:
-            st['outside'] += 1
-            return None
     else:
-        st['outside'] += 1
-        return None
+        land, whole = (areas.land(rect) if areas.inside.intersects(rect) else Polygon()), False
+        if land.is_empty or land.area < 1e-4 * rect.area:
+            if not names_only:
+                st['outside'] += 1
+                return None
+            land, offshore, specs = Polygon(), True, []
     whole_plain = plain
     plain, extra = split_extra(plain)
     try:
@@ -1605,7 +1875,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
         return layers, nin, nout, by_theme
 
     def border_of(layers):
-        if areas.border and 'borders' in areas.themes and 11 in layers:
+        if areas.border and 'borders' in areas.themes and 11 in layers and not offshore:
             return country_border(layers[11], areas.outline, rect, lon0, lat0, w, h)
         return None
 
@@ -1626,6 +1896,14 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
         if stoned and sec2 is not None:
             rec = rec.copy()
             rec['sections'] = {**rec['sections'], 'names': sec2}
+    sea_gone = areas.stone.get(key)
+    if sea_gone and 'names' in areas.themes and fix is None and rec['sections'].get('names'):
+        # the sea's name gives its place to a bay's
+        sec2, n = tombstone_labels(rec['sections']['names'], None, lambda typ, x, y: (typ, x, y) in sea_gone)
+        if n and sec2 is not None:
+            rec = rec.copy()
+            rec['sections'] = {**rec['sections'], 'names': sec2}
+            stoned += n
     scales, names = {}, None
     placed, nplaced = None, 0
     while True:
@@ -1652,7 +1930,6 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
             else:
                 if names is None:
                     # decided once: a thinning retry redraws the shapes and keeps the names
-                    key = parcel_key(level, lon0, lat0)
                     if areas.plan is not None:
                         planned = areas.plan.get(key, ())
                         names = [l for l, _ in planned if l is not None], [i for _, i in planned if i is not None]
@@ -1674,7 +1951,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                 # --drop-names) left those labels out, or they were stoned. An icon at a label the
                 # record still has stays: the card's beside a label outside the area, or one an
                 # earlier pass gave an OSM name, so a second pass changes nothing
-                drop = True
+                drop = not offshore
                 named = {(e[2] & X_BITS, e[3]) for e in got[0] if e[0] != ROAD_LABEL}
                 if icons or (drop and ICON_LAYER in layers):
                     from shapely.geometry import Point
@@ -1711,14 +1988,14 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
     st['names_added'] += names_added
     st['names_dropped'] += stoned
     st['icons_added'] += icons_added
-    st['redrawn' if whole else 'mixed'] += 1
+    st['redrawn' if whole else 'offshore' if offshore else 'mixed'] += 1
     st['shapes_in'] += nin; st['shapes_out'] += nout
     new = join_extra(new, extra)
     return None if new == whole_plain else new
 
 
 def new_stats():
-    return dict(records=0, redrawn=0, mixed=0, outside=0, kept_odd=0, kept_big=0, thinned=0, shapes_in=0, shapes_out=0,
+    return dict(records=0, redrawn=0, mixed=0, offshore=0, outside=0, kept_odd=0, kept_big=0, thinned=0, shapes_in=0, shapes_out=0,
                 names_added=0, names_odd=0, icons_added=0, icons_odd=0, names_dropped=0, border=0)
 
 
@@ -1821,6 +2098,9 @@ def note_file(areas, d, fmt, lev=False):
             # redraw takes the card's own names inside the boundary out of a coarse record
             gone = lambda x, y, land=land: land is rect or land.contains(Point(lon0 + x / UNITS * w, lat0 + y / UNITS * h))
         note_labels(areas, plain, level, *geo, gone)
+        if 'bay' in areas.named and label_row('bay', level) and not (areas.levels and level not in areas.levels) and areas.named_near(
+                'bay', rect.buffer(0.15 * w)):       # further than a name moves and keeps off land
+            note_shore(areas, plain, level, *geo)
         if land is not None:
             areas.cands.setdefault(level, []).extend(parcel_candidates(areas, level, rect, land, *geo, places=False))
 
@@ -1923,6 +2203,11 @@ def main(argv):
     if level6: argv.remove('--level6')
     border = '--border' in argv
     if border: argv.remove('--border')
+    bays = None
+    if '--bays' in argv:
+        i = argv.index('--bays'); bays = argv[i + 1]; del argv[i:i + 2]
+        if bays != 'all':
+            raise SystemExit('--bays takes all: every named bay on levels 1 and 2')
     if set(themes) - set(THEMES):
         raise SystemExit('themes are %s' % ', '.join(THEMES))
     if len(argv) < 3 or len(argv) % 2 != 1:
@@ -1931,6 +2216,7 @@ def main(argv):
     areas.levels = levels
     areas.level6 = level6
     areas.border = border
+    areas.bays = bays
     areas.prefix = {**PREFIX, **FORMAT_PREFIX.get(P.fmt.name, {})}
     areas.min_area = {**MIN_AREA, **FORMAT_MIN_AREA.get(P.fmt.name, {})}
     areas.specs = format_specs(areas.specs, P.fmt.name)

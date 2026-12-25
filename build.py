@@ -342,6 +342,7 @@ def background_apply(prof, areas_file, B, pairs):
     run(tool('bg_osm.py'), 'apply', '--profile', prof, areas_file, '--themes', B['background'],
         *(['--level6'] if B.get('background_level6') else []),
         *(['--border'] if B.get('background_border') else []),       # the card's country border along OSM's
+        *(['--bays', B['background_bays']] if B.get('background_bays') else []),
         '--jobs', jobs_for(B, os.cpu_count() or 1, 1.5),    # forked, so the shapes are shared: about 0.2 GB each on Finland
         *[f for pair in pairs for f in pair])
 
@@ -994,7 +995,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             # every label drawn from OSM reads as its name, letter for letter
             checks.append((4, tool('label_check.py'), '--names', *extracts, '--tiles', *ours, '--lev', lev_out,
                            '--base-tiles', *[os.path.join(fac, c + '.DAT') for c in cells],
-                           '--base-lev', os.path.join(fac, 'LEV3456R.DAT')))
+                           '--base-lev', os.path.join(fac, 'LEV3456R.DAT'),
+                           *(['--bays', B['background_bays']] if B.get('background_bays') else [])))
         checks += search_checks()
         for _, _, _, sub in others:
             checks += sub['checks']()
@@ -1131,7 +1133,7 @@ def consent_ok(code, output):
     return code == 0 or (code == 1 and 'already patched' in output)
 
 
-def generate_label_check(work, tiles, themes):
+def generate_label_check(work, tiles, themes, bays=None):
     """label_check.py's arguments for a generate build, [] when its background draws no names:
     the card's files in WORK/check against the extract, the files before the background step
     (the cards step's sea names) as --before."""
@@ -1142,7 +1144,8 @@ def generate_label_check(work, tiles, themes):
         raise SystemExit('check failed: no background extract (%s); run from the background step' % extract)
     at = lambda d, n: os.path.join(work, *d, n + '.DAT')
     return ['--names', extract, '--tiles', *[at(['check'], n) for n in tiles], '--lev', at(['check'], 'LEV3456R'),
-            '--before-tiles', *[at(['bg', 'in'], n) for n in tiles], '--before-lev', at(['bg', 'in'], 'LEV3456R')]
+            '--before-tiles', *[at(['bg', 'in'], n) for n in tiles], '--before-lev', at(['bg', 'in'], 'LEV3456R'),
+            *(['--bays', bays] if bays else [])]
 
 
 # the post steps of the full chain, appended to the manifest only when each one succeeds
@@ -1429,7 +1432,7 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
             *(['--prev', args['prev']] if args.get('prev') else []), env=env)
         cut = os.path.join(work, 'roads', 'cut_off.json')
         run(py, tool('drive_check.py'), '--card', part, '--profile', prof, *(['--cut-off', cut] if full and os.path.exists(cut) else []), env=env)
-        labels = generate_label_check(work, cfg['road_tiles'], B.get('background')) if full else []
+        labels = generate_label_check(work, cfg['road_tiles'], B.get('background'), B.get('background_bays')) if full else []
         if labels:
             shutil.rmtree(os.path.join(work, 'check'), ignore_errors=True)
             card_files(part, os.path.join(work, 'check'))
@@ -1550,7 +1553,7 @@ KIND_KEYS = {'generate': ('landuse', 'house', 'write', 'road_tiles', 'sec4_cells
 PROFILE_ONLY = ('map_letters', 'plain_letters', 'list_letters')     # read with the format, from the profile file
 # [build] keys a joined cell takes from the first country, whatever the others' profiles say
 LEAD_KEYS = ('keep_names', 'upper_names', 'turn_restrictions', 'coarse_graph', 'sec4', 'signposts', 'background',
-             'background_border', 'background_level6', 'map_year')
+             'background_border', 'background_level6', 'background_bays', 'map_year')
 
 
 def unread_settings(mode, raw, local):

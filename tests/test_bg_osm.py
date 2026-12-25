@@ -15,7 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools'))
 import bg_osm
 
 try:
-    from shapely.geometry import box, LineString
+    from shapely import wkb
+    from shapely.geometry import box, LineString, Point
 except ImportError:
     raise unittest.SkipTest('needs shapely')
 HAVE = True
@@ -183,6 +184,139 @@ class TestWholeFile(unittest.TestCase):
         out, st = bg_osm.apply_file(a, self.d, self.fmt)
         self.assertEqual(st['names_added'], 0)
         self.assertEqual(out, self.d)
+
+
+@unittest.skipUnless(HAVE, 'needs shapely')
+class TestBays(unittest.TestCase):
+    """Parcel (3, 4) is inside the boundary, (3, 5) east of it is off the shore."""
+    SEA = {1: [sq(0, 0, 2047, 2047, 0xc112)]}
+
+    def setUp(self):
+        import clarion_bg
+        import clarion_format
+        self.fmt = clarion_format.X08_02
+        self.geo = {c: clarion_bg.parcel_geo(1, 76, 941, 3, c) for c in (4, 5)}
+
+    def at(self, x, y, col=5):
+        lon0, lat0, w, h = self.geo[col]
+        return Point(lon0 + x / 2048 * w, lat0 + y / 2048 * h)
+
+    def apply(self, offshore, bays, every=True, names=None):
+        lon0, lat0, w, h = self.geo[4]
+        a = areas_of(self, bays, inside=box(lon0, lat0, lon0 + w, lat0 + h), themes=('names',))
+        a.bays = 'all' if every else None
+        d = tile({(3, 4): record({}), (3, 5): record(offshore, names)})
+        bg_osm.note_file(a, d, self.fmt)
+        bg_osm.plan_labels(a)
+        out, st = bg_osm.apply_file(a, d, self.fmt)
+        import clarion_tile
+        recs = {geo[0]: plain for _level, geo, plain, _store in bg_osm.tile_parcels(clarion_tile.read_tile(out), self.fmt)}
+        return bg_osm.record_labels(recs[self.geo[5][0]]), st
+
+    def test_a_bay_off_the_boundary_is_named_under_the_seas_code(self):
+        labels, st = self.apply(self.SEA, [('bay', self.at(1000, 1000), 'Víkin')])
+        self.assertEqual([(l[0], l[1], l[2], l[3], l[5]) for l in labels], [(0xc189, 0x2800, 1000, 1000, 'VÍKIN'.encode('latin-1'))])
+        self.assertEqual(st['offshore'], 1)
+
+    def test_a_fjord_with_its_own_shape_takes_the_bay_code(self):
+        layers = {1: [sq(0, 0, 2047, 900, 0xc112)], 7: [sq(0, 900, 2047, 2047, 0xc114)]}
+        labels, _ = self.apply(layers, [('bay', self.at(1000, 1500), 'Fjorden'), ('bay', self.at(1000, 400), 'Vika')])
+        self.assertEqual(sorted((l[0], l[5]) for l in labels), [(0xc187, b'FJORDEN'), (0xc189, b'VIKA')])
+
+    def test_a_name_keeps_to_the_water_and_off_the_shore(self):
+        east = {1: [sq(1024, 0, 2047, 2047, 0xc112)]}       # the west half is land
+        labels, _ = self.apply(east, [('bay', self.at(500, 1000), 'On land'), ('bay', self.at(1024 + 20, 1000), 'Near')])
+        # the one at the shore moves out to stock's distance; the one on land has no water in reach
+        self.assertEqual([l[5] for l in labels], [b'NEAR'])
+        self.assertGreaterEqual(labels[0][2] - 1024, bg_osm.BAY_CLEAR)
+
+    def test_the_seas_name_gives_its_place_to_a_bays(self):
+        sea_names = [(0xc189, 0x2800, 1000, 1000, b'HAF'), (0xc189, 0x2800, 1000, 1900, b'HAF')]
+        labels, st = self.apply(self.SEA, [('bay', self.at(1000, 1000), 'Vika')], names=sea_names)
+        self.assertEqual(sorted((l[5], l[3]) for l in labels), [(b'HAF', 1900), (b'VIKA', 1000)])
+        self.assertEqual(st['names_dropped'], 1)
+
+    def test_a_bay_takes_another_place_where_a_town_has_its_first(self):
+        town = ('town', self.at(2000, 1000, col=4), 'Reykjavikurborg', dict(population=5000))
+        labels, _ = self.apply(self.SEA, [('bay', self.at(100, 1000), 'Vika'), town])
+        self.assertEqual([l[5] for l in labels], [b'VIKA'])
+        self.assertNotEqual((labels[0][2], labels[0][3]), (100, 1000))
+        alone, _ = self.apply(self.SEA, [('bay', self.at(100, 1000), 'Vika')])
+        self.assertEqual((alone[0][2], alone[0][3]), (100, 1000))
+
+    def test_a_small_bay_is_named_only_when_the_build_asks_for_every_bay(self):
+        lon0, lat0, w, h = self.geo[5]
+        long = LineString([(lon0 + 0.5 * w - 0.1, lat0 + 0.3 * h), (lon0 + 0.5 * w + 0.1, lat0 + 0.3 * h)])    # 14 km, its middle here
+        bays = [('bay', self.at(1000, 1000), 'Vika'), ('bay', long, 'Fjorden')]
+        self.assertEqual([l[5] for l in self.apply(self.SEA, bays, every=False)[0]], [b'FJORDEN'])
+        self.assertEqual(bg_osm.label_row('bay', 4), None)
+
+    def test_an_area_repeats_its_name_and_a_cove_inside_keeps_its_own(self):
+        import clarion_format
+        self.fmt = clarion_format.X08_03
+        lon0, lat0, w, h = self.geo[5]
+        fjord = box(lon0, lat0, lon0 + w, lat0 + h)
+        cove = box(lon0, lat0, lon0 + 0.4 * w, lat0 + 0.4 * h)
+        a = areas_of(self, [('bay', fjord, 'Fjorden'), ('bay', cove, 'Vika')], inside=box(0, 0, 1, 1), themes=('names',))
+        a.fmt, a.unicode, a.bays = bg_osm.QY8, True, 'all'
+        d = tile({(3, 5): record(self.SEA)}, self.fmt)
+        bg_osm.note_file(a, d, self.fmt)
+        got = bg_osm.bay_candidates(a, 1)
+        names = [c[7] for c in got]
+        self.assertGreater(names.count('Fjorden'), 1)
+        self.assertIn('Vika', names)
+        self.assertFalse(any(c[7] == 'Fjorden' and cove.contains(c[6]) for c in got))
+        # the form is stock's: no offset word, the wide band's entry first, near band alone on level 3
+        row = bg_osm.label_row('bay', 1)
+        self.assertEqual(bg_osm.label_entries(bg_osm.QY8, 1, row, b'VIKA', True), ([(0x4087, 0x2800, None), (0x8087, 0x2800, None)], []))
+        self.assertEqual(bg_osm.label_entries(bg_osm.QY8, 3, row, b'VIKA', True), ([(0x8087, 0x2800, None)], []))
+        self.assertEqual(bg_osm.label_entries('x08-02', 2, row, b'VIKA', True), ([(0x5087, 0x2800, None)], []))
+
+    def test_with_every_bay_named_a_one_label_name_is_on_the_wide_band_too(self):
+        import clarion_format
+        self.fmt = clarion_format.X08_03
+        cove = ('bay', self.at(1000, 1300), 'Vika')
+        got = {}
+        for every in (True, False):
+            a = areas_of(self, [cove, ('bay', self.at(1000, 175), 'Near')], inside=box(0, 0, 1, 1), themes=('names',))
+            a.fmt, a.unicode, a.bays = bg_osm.QY8, True, 'all' if every else None
+            d = tile({(3, 5): record({1: [sq(0, 100, 2047, 250, 0xc112), sq(0, 600, 2047, 2047, 0xc112)]})}, self.fmt)
+            bg_osm.note_file(a, d, self.fmt)
+            bg_osm.BAY_KM[1], km = 0, bg_osm.BAY_KM[1]
+            try:
+                bg_osm.plan_labels(a)
+            finally:
+                bg_osm.BAY_KM[1] = km
+            got[every] = sorted((l[4].decode(), l[0]) for labs in a.plan.values() for l, _ in labs if l)
+        # the one in a sound 150 units across has room on the near band alone
+        self.assertEqual(got[True], [('NEAR', 0x8089), ('VIKA', 0x4089), ('VIKA', 0x8089)])
+        self.assertEqual(got[False], [('NEAR', 0x8089), ('VIKA', 0x8089)])
+
+    def test_extract_keeps_the_bays_off_the_shore(self):
+        try:
+            import osmium
+        except ImportError:
+            self.skipTest('needs pyosmium')
+        node, way, rel = osmium.osm.mutable.Node, osmium.osm.mutable.Way, osmium.osm.mutable.Relation
+        with tempfile.TemporaryDirectory() as d:
+            src, dest = os.path.join(d, 'a.osm.pbf'), os.path.join(d, 'a.pickle')
+            with osmium.SimpleWriter(src) as w:
+                for i, (x, y) in enumerate(((16, 50), (16, 52), (18, 52), (18, 50), (18.1, 51), (18.1, 51.1), (18.2, 51.1), (18.2, 51)), 1):
+                    w.add_node(node(id=i, location=(x, y)))
+                w.add_node(node(id=10, location=(18.5, 51.0), tags={'natural': 'bay', 'name': 'Vika'}))
+                w.add_node(node(id=11, location=(21.0, 51.0), tags={'natural': 'bay', 'name': 'Far off'}))
+                w.add_node(node(id=12, location=(18.5, 51.5), tags={'natural': 'bay'}))
+                w.add_way(way(id=1, nodes=[1, 2, 3, 4, 1]))
+                w.add_way(way(id=2, nodes=[5, 6, 7, 8, 5], tags={'natural': 'strait', 'name': 'Sundet'}))
+                w.add_way(way(id=3, nodes=[5, 6, 7], tags={'natural': 'bay', 'name': 'Fjorden'}))
+                w.add_relation(rel(id=1, members=[('w', 1, 'outer')], tags={'type': 'boundary', 'boundary': 'administrative'}))
+            with mock.patch('builtins.print'):
+                bg_osm.extract([src, dest, '--relation', '1', '--clip'])
+            with open(dest, 'rb') as f:
+                got = pickle.load(f)
+            bays = {it[2]: wkb.loads(it[1]).geom_type for it in got['items'] if it[0] == 'bay'}
+            self.assertEqual(bays, {'Vika': 'Point', 'Sundet': 'Polygon', 'Fjorden': 'LineString'})
+            self.assertEqual(got['bays'], 3)
 
 
 @unittest.skipUnless(HAVE, 'needs shapely')

@@ -164,6 +164,74 @@ class TestAirports(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE, 'needs shapely')
+class TestBays(unittest.TestCase):
+    SQUARE = [(0, 0), (0, 2047), (2047, 2047), (2047, 0), (0, 0)]
+    VIK = Point(-21.9, 64.2)
+
+    def names(self, items, marked=True):
+        with tempfile.NamedTemporaryFile(suffix='.pickle', delete=False) as f:
+            pickle.dump(dict(inside=box(-25, 63, -13, 67).wkb, items=[(k, g.wkb, n) for k, g, n in items], **({'bays': 1} if marked else {})), f)
+        self.addCleanup(os.unlink, f.name)
+        return label_check.Names([f.name], 'utf-8')
+
+    def run_check(self, labels, rings=SQUARE, levels=(1, 2), every=True, bay=None):
+        bay = bay or ('bay', self.VIK, 'Víkin')
+        pt = bay[1].representative_point()
+        parcels = {bg_osm.parcel_key(level, pt.x, pt.y) for level in levels}
+        seas = {key: ([rings] if rings else None, []) for key in parcels}
+        return label_check.check_bays(labels, parcels, seas, self.names([bay]), 'utf-8', levels, every)
+
+    def label(self, level, text='VÍKIN', typ=0x8089, dx=0.0):
+        return (level, self.VIK.x + dx, self.VIK.y, text.encode(), typ, 0x2800, None)
+
+    BOTH = [(1, 0x8089), (1, 0x4089), (2, 0x4087), (2, 0x1087)]       # near and wide band of each level
+
+    def test_a_bay_named_under_either_code_passes(self):
+        st, bad, _ = self.run_check([self.label(level, typ=typ) for level, typ in self.BOTH])
+        self.assertEqual((bad, st['owed'], st['named'], st['on the wide band']), ([], 2, 2, 2))
+
+    def test_with_every_bay_named_one_with_room_is_on_the_wide_band_too(self):
+        near = [self.label(1), self.label(2, typ=0x4089)]
+        st, bad, _ = self.run_check(near)
+        self.assertEqual([(b[0], b[4]) for b in bad], [(1, 'room on the wide band and no name there'), (2, 'room on the wide band and no name there')])
+        # stock's rule for the others: a name with one label is on the near band
+        self.assertEqual(self.run_check(near, every=False, bay=('bay', Point(-21.9, 64.3).buffer(0.1), 'Víkin'))[1], [])
+        # 60 units off land is enough for the near band and not for the wide one
+        x = round((self.VIK.x + 924) / bg_osm.PARCEL[1][0] * 2048) % 2048 - 60
+        strip = [(x, 0), (x, 2047), (2047, 2047), (2047, 0), (x, 0)]
+        st, bad, _ = self.run_check([self.label(1)], rings=strip, levels=(1,))
+        self.assertEqual((bad, st['near band alone']), ([], 1))
+        # a town's name on that band beside it has the place
+        st, bad, _ = self.run_check([self.label(1), self.label(1, 'REYKJAVÍK', 0x4068, dx=0.0005)], levels=(1,))
+        self.assertEqual((bad, st['near band alone']), ([], 1))
+
+    def test_a_bay_without_its_name_fails(self):
+        level1 = [self.label(1), self.label(1, typ=0x4089)]
+        st, bad, _ = self.run_check(level1)
+        self.assertEqual([(b[0], b[1], b[4]) for b in bad], [(2, 'Víkin', 'no name')])
+        # the sea's own name there is no reason: it gives way
+        st, bad, _ = self.run_check(level1 + [self.label(2, 'ATLANTSHAF', 0x4089)])
+        self.assertEqual(st['missing'], 1)
+
+    def test_one_with_no_water_or_beside_another_name_is_counted(self):
+        st, bad, _ = self.run_check([], rings=None)
+        self.assertEqual((bad, st['no water wide enough']), ([], 2))
+        st, bad, gave = self.run_check([self.label(1, 'REYKJAVÍK', 0x8068, dx=0.0005), self.label(2, typ=0x4089), self.label(2, typ=0x1089)])
+        self.assertEqual((bad, gave), ([], [(1, 'Víkin', 'REYKJAVÍK')]))
+
+    def test_stock_names_the_long_ones_only(self):
+        st, bad, _ = self.run_check([], every=False)
+        self.assertEqual((bad, st['owed']), ([], 0))
+        fjord = ('bay', Point(-21.9, 64.3).buffer(0.1), 'Fjörðurinn')
+        st, bad, _ = self.run_check([], every=False, bay=fjord)
+        self.assertEqual(sorted(b[0] for b in bad), [1, 2])
+
+    def test_an_extract_from_before_bays_were_read_is_told_apart(self):
+        self.assertEqual(self.names([], marked=True).no_bays, [])
+        self.assertEqual(len(self.names([], marked=False).no_bays), 1)
+
+
+@unittest.skipUnless(HAVE, 'needs shapely')
 class TestSea(unittest.TestCase):
     SQUARE = [(0, 0), (0, 2047), (2047, 2047), (2047, 0), (0, 0)]
     EAST = [(1024, 0), (1024, 2047), (2047, 2047), (2047, 0), (1024, 0)]        # the west half is land
