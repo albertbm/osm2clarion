@@ -39,6 +39,8 @@ class Number(unittest.TestCase):
     def test_the_label_takes_it(self):
         self.assertEqual(rd_build.label('Tana bru', 'E 6;E 75'), '1=Tana bru;2=E6:E75')
         self.assertEqual(rd_build.label('Västerleden', 'E 6.20'), '1=Västerleden')
+        self.assertEqual(rd_build.label('Eksjövägen;Björkelundsgatan', 'F 834'), '1=Eksjövägen;2=F834')
+        self.assertEqual(rd_build.label(';Gula spåret; Blå spåret', None), '1=Gula spåret')
         self.assertEqual(rd_build.label(None, 'E 6.20'), '')
 
 
