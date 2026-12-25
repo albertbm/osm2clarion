@@ -21,6 +21,7 @@ sec4 = true                # section 4 on the rebuilt tile: signposts, and the r
 signposts = true           # direction signs at exits and lanes at junctions, from the OSM destination and turn:lanes tags
 inter = true               # intersection search written from the rebuilt roads
 point = true               # POI search: OSM facilities and the card's settlements, on the rebuilt roads
+poi_genres = "eu2011"   # petrol stations, shops, banks and the like, under the codes the card files them by
 
 [source]
 osm = "build/finland-latest.osm.pbf"
