@@ -103,6 +103,13 @@ class Layout(unittest.TestCase):
         self.assertFalse(I.packed)
         self.assertEqual((I.rows, I.first, I.second), (rows, firsts, seconds))
 
+    def test_a_crossing_under_another_town_than_its_street_is_counted(self):
+        import inter_resolve
+        out = self.build()[0]
+        here, levels = (0xaeaf, 0xdadf), (6, 6, 2, 4, 11)
+        streets = {('KATU 00000', *here): {levels}, ('KATU 00001', *here): {(6, 6, 2, 9, 0)}, ('KATU 00002', 1, 2): {levels}}
+        self.assertEqual(inter_resolve.towns(out, streets), (4, 2), 'KATU 00002 is not filed in that parcel')
+
     def test_many_blocks(self):
         out, _keys, _rows, firsts, seconds = self.build(1700)
         I = inter_io.Inter(out)
@@ -122,7 +129,7 @@ class Builder(unittest.TestCase):
         la, lo = clarion_bg.parcel_code(1, 64 * 48, 950 * 32)
         nodes = {(la, lo, 10, 20): {'ATIE', 'BTIE'}, (la, lo, 30, 40): {'ATIE', 'BTIE'},
                  (la, lo, 50, 60): {'ATIE'}, (la, lo, 70, 80): {'ATIE', 'CTIE', 'ÞTIE'}}
-        keys, rows, firsts, seconds, st = build_inter.build(nodes, lambda name, p: ((6, 6, 2, 4, 11), 'name'), 'latin-1')
+        keys, rows, firsts, seconds, st = build_inter.build(nodes, lambda name, p, code: ((6, 6, 2, 4, 11), 'name'), 'latin-1')
         f = [inter_io.parse_first(r) for r in firsts]
         # ÞTIE has no key the keyboard can type, so it is a crossing only
         self.assertEqual([x['name'] for x in f], ['ATIE', 'BTIE', 'CTIE'])
@@ -132,6 +139,39 @@ class Builder(unittest.TestCase):
                          [('BTIE', 10, 20, False), ('CTIE', 70, 80, True), ('ÞTIE', 70, 80, True)])
         self.assertEqual(len(rows), 3)
         self.assertEqual([k[0] for k in keys], [b'A', b'B', b'C'])
+
+
+class TownOfAStreet(unittest.TestCase):
+    """A crossing takes its street's ladder from the street file of the same build."""
+
+    class Near:
+        def __init__(self, on_street, any_street):
+            self.s = self
+            self.on, self.any = on_street, any_street
+
+        def on_street(self, name, lat, lon, km):
+            return self.on.get(name)
+
+        def __call__(self, lat, lon):
+            return self.any
+
+    def ladders(self, on_street, card):
+        L = build_inter.AddressLadders.__new__(build_inter.AddressLadders)
+        L.streets = self.Near(on_street, (6, 9, 9))
+        L.card = lambda name, p: card.get(name, ((6, 0, 0), 'near'))
+        L.filed = {('ASKERVEIEN', 1, 2): {(6, 1, 1), (6, 1, 4)}}
+        return L
+
+    def test_the_street_file_decides_then_the_addresses_then_the_card(self):
+        L = self.ladders({'ASKERVEIEN': (6, 1, 4), 'NYVEIEN': (6, 2, 2)}, {'GAMLEVEIEN': ((6, 3, 3), 'name')})
+        at = (59.8, 10.4)
+        self.assertEqual(L('ASKERVEIEN', at, (1, 2)), ((6, 1, 4), 'street file'), 'of two settlements, the one its addresses went to')
+        self.assertEqual(L('ASKERVEIEN', at, (1, 3)), ((6, 1, 4), 'address'))
+        self.assertEqual(L('NYVEIEN', at, (1, 2)), ((6, 2, 2), 'address'))
+        self.assertEqual(L('GAMLEVEIEN', at, (1, 2)), ((6, 3, 3), 'card'), 'no address: the card knows the name')
+        self.assertEqual(L('SKOGSVEIEN', at, (1, 2)), ((6, 9, 9), 'near'), 'a name the card lacks: the addresses around')
+        other = self.ladders({'ASKERVEIEN': (6, 7, 7)}, {})
+        self.assertEqual(other('ASKERVEIEN', at, (1, 2)), ((6, 1, 1), 'street file'), 'the file, not a namesake 4 km off')
 
 
 if __name__ == '__main__':

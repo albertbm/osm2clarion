@@ -717,7 +717,10 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             print('the profile sets no [build] inter; the card keeps its intersection files')
             return
         same_base()
-        run(tool('addr/build_inter.py'), inter_dir, '--profile', prof, '--card', base, '--roads', roads, *streets_arg,
+        # a kept tree: the crossings take each street's town from the addr step, where one ran
+        ours = not streets_arg and os.path.exists(os.path.join(addr_dir, 'street_ladders.json'))
+        addr_streets = ['--addr-dir', addr_dir] if ours else []
+        run(tool('addr/build_inter.py'), inter_dir, '--profile', prof, '--card', base, '--roads', roads, *streets_arg, *addr_streets,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in own_cells])
 
     def point():
@@ -944,7 +947,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
                     checks.append((1, tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country), *icode_arg, *scope_limits(P.raw)))
             elif fn.startswith('INTER'):
                 # every crossing lands on a node both streets' shapes share
-                checks.append((1, tool('inter_resolve.py'), part, '--only', fn, *land))
+                streets = 'ADDRE' + fn[5:]       # held against the street file, where the build wrote both
+                checks.append((1, tool('inter_resolve.py'), part, *(['--streets', streets] if 'REFER001:' + streets in own_card()[1] else []),
+                               '--only', fn, *land))
             elif fn.startswith('POINT'):
                 # every place lands on a link of our roads, and the search frames hold every place
                 checks.append((1, tool('point_resolve.py'), part, '--only', fn, *land))

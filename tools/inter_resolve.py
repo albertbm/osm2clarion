@@ -12,16 +12,20 @@ each record this reads the card's own tile and checks:
     keys       every 1ST-STREET record has one whole-name row under a key that starts its
                folded name, and every row carries its record's ladder
 
+    towns      with --streets, a crossing's first street has a ladder the card's street
+               file gives that street in that parcel: all but 1% of the crossings whose
+               street is filed there (the factory card's worst file misses 0.9%, Norway)
+
 Reads tiles with clarion_tile.read_tile, so it is for our own cards: whole parcels only.
 
-    inter_resolve.py CARD.img [--verbose] [--country N] [--only INTER007.DAT ...]
+    inter_resolve.py CARD.img [--verbose] [--country N] [--streets ADDRE007.DAT] [--only INTER007.DAT ...]
 
 CARD.img may be a folder laid out as the card. With --country N only that country's roads
 count as a street's shapes.
 """
 import os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import clarion_bg, inter_io, shape_index
+import addre_io, clarion_bg, inter_io, shape_index
 from addr_resolve import Card, code_rc, take_country, unpack_cmp
 
 
@@ -106,17 +110,61 @@ def check_file(card, nodes, d, verbose, codec='latin-1'):
     return n, good, bad
 
 
+OTHER_TOWN = 0.01     # crossings under a ladder their street does not have there; the factory's worst file has 0.9%
+
+
+def filed(addre):
+    """{(street, parcel code): the ladders a street file lists the street under there}."""
+    out = {}
+    a = addre_io.Addre(addre)
+    street = lv = None
+    for r in a.names:
+        f = addre_io.parse_name_record(r, a.fmt)
+        if f['name'] is not None:
+            street, lv = f['name'], tuple(f['levels'])
+        out.setdefault((street, f['lat'], f['lon']), set()).add(lv)
+    return out
+
+
+def towns(d, streets, codec='latin-1'):
+    """(crossings whose first street the street file has in their parcel, those of them under
+    a ladder it does not give the street there)."""
+    I = inter_io.Inter(d)
+    known = other = 0
+    for f in (inter_io.parse_first(r, codec) for r in I.first):
+        for r in I.second[f['second_at']:f['second_at'] + f['count']]:
+            s = inter_io.parse_second(r, codec)
+            lads = streets.get((f['name'], s['la'], s['lo']))
+            if lads:
+                known += 1
+                other += tuple(f['levels']) not in lads
+    return known, other
+
+
 def main(argv):
     if not argv: sys.exit(__doc__)
     card = Card(argv[0], take_country(argv)); verbose = '--verbose' in argv
+    streets = None
+    if '--streets' in argv:
+        i = argv.index('--streets')
+        p = 'REFER001/' + argv[i + 1]
+        streets = filed(card.read(p) if p in card.files else unpack_cmp(card.read(p + '.cmp'), card.read(p + '.ind')))
+        del argv[i:i + 2]
     only = argv[argv.index('--only') + 1:] if '--only' in argv else ()
     nodes = Nodes(card)
     total = ok = 0; fails = 0
     for fn, d in inter_files(card, only).items():
-        n, good, bad = check_file(card, nodes, d, verbose, 'latin-1' if inter_io.Inter(d).packed else 'utf-8')
+        codec = 'latin-1' if inter_io.Inter(d).packed else 'utf-8'
+        n, good, bad = check_file(card, nodes, d, verbose, codec)
         for b in bad[:20]: print('  FAIL ' + b)
         print('%s: %d of %d crossings land on a junction of both streets; %d structural problems' % (fn, good, n, len(bad)))
         total += n; ok += good; fails += len(bad)
+        if streets is not None:
+            known, other = towns(d, streets, codec)
+            far = other > OTHER_TOWN * known
+            print('%s: %d of %d crossings lie under a town the street file does not give their street there, %.2f%% (%s at %d%%)'
+                  % (fn, other, known, 100 * other / max(known, 1), 'FAIL' if far else 'PASS', 100 * OTHER_TOWN))
+            fails += far
     passed = total and ok == total and not fails
     print('all: %d of %d (%s)' % (ok, total, 'PASS' if passed else 'FAIL'))
     return 0 if passed else 1
