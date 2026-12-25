@@ -18,7 +18,7 @@ build's files before the background step, with its sea names). A label passes wh
 its place has a name that reads as the label, letter for letter, once spelt the way the card
 spells (spelling()). A Danish card that drew VGGEN for Væggen fails here. A label with no such
 shape is listed with the name it was most likely drawn for: a shape at its place whose name
-has the same plain letters.
+has the same plain letters. A bay's name may lie as far off its shape as the build moves one.
 
 label_places: every city and town of the extract that a level names (bg_osm.owed) has its place
 label there, at its node. A place may go without one only beside a bigger place whose text
@@ -190,6 +190,11 @@ class Names:
         return {self.names[int(i)] for i in self.tree.query(shapely.box(lon - margin, lat - margin, lon + margin, lat + margin))}
 
 
+def bay_reach(level):
+    """How far off its bay's shape the build may put the name, in degrees (bg_osm.BAY_NUDGE)."""
+    return MARGIN[level] + (max(bg_osm.BAY_NUDGE) + 5) * bg_osm.PARCEL[level][0] / bg_osm.UNITS
+
+
 def check(labels, names, codec, base=()):
     """(counts, [(level, lon, lat, label, the name it was drawn for or None)]) of the labels
     inside the outlines that no shape at their place is named for. base: the base card's labels."""
@@ -199,7 +204,8 @@ def check(labels, names, codec, base=()):
         return st, bad
     inside = names.inside(numpy.array([l[1] for l in labels]), numpy.array([l[2] for l in labels]))
     base = {b[:4] for b in base}
-    for (level, lon, lat, raw, *_form), ours in zip(labels, inside):
+    bays = {name for name, _g in names.bays}
+    for (level, lon, lat, raw, *form), ours in zip(labels, inside):
         if not ours:
             st['outside the built countries'] += 1
             continue
@@ -210,6 +216,10 @@ def check(labels, names, codec, base=()):
         text = raw.decode(codec, 'replace')
         near = names.at(lon, lat, MARGIN[level])
         if any(names.spelt[n] == text for n in near):
+            st['spelt as their name'] += 1
+            continue
+        if form and form[0] & 0xff in (bg_osm.BAY_LABEL, SEA_LABEL) and level in bg_osm.BAY_KM and any(
+                names.spelt[n] == text for n in bays & names.at(lon, lat, bay_reach(level))):
             st['spelt as their name'] += 1
             continue
         lost = sorted(n for n in near if plain(n) == plain(text) or plain(names.spelt[n]) == plain(text))

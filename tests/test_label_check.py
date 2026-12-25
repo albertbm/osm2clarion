@@ -63,6 +63,13 @@ class TestLabels(unittest.TestCase):
         self.assertEqual((st['spelt as their name'], st['letters lost or changed'], st['no shape of that name there']), (1, 1, 1))
         self.assertEqual((st['outside the built countries'], st["the base card's own"]), (1, 1))
 
+    def test_a_bays_name_may_be_nudged_off_its_shape(self):
+        names = self.names([('bay', box(9, 55, 9.1, 55.0001), 'Vig'), ('village', Point(9.0, 55.0), 'By')])
+        at = lambda text, typ: label_check.check([(2, 8.996, 55.0, text, typ, 0x2800, None)], names, 'latin-1')[1]
+        self.assertEqual(at(b'VIG', 0x5087), [])
+        self.assertEqual(len(at(b'VIG', 0x5068)), 1)        # only under a bay's or the sea's code
+        self.assertEqual(len(at(b'BY', 0x5087)), 1)         # and only a bay's name
+
     def test_a_label_far_from_its_shape_is_not_its_name(self):
         names = self.names([('village', Point(11.9, 55.1), 'Væggen')])
         st, bad = label_check.check([(1, 9.0, 57.0, b'V\xc6GGEN')], names, 'latin-1')
