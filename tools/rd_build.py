@@ -1940,7 +1940,7 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
         out[pc] = rd_encode.build_record_edges(level, pc[0], pc[1], pc[2], pc[3], nodes, links, edges,
                                                integrated=integrated, tops=tops,
                                                classes=[l[5] for l in P['links']],
-                                               speeds=[rd_encode.speed_of(l[5], l[7], SPEED_UNIT) for l in P['links']],
+                                               speeds=[rd_encode.travel_kmh(l[5], l[7], SPEED_UNIT) for l in P['links']],
                                                regs=(regs or {}).get(pc), country=here,
                                                dirs=[l[10] for l in P['links']], ids=ids, link_w4=link_w4,
                                                oneway_regs=oneway_regs, l2_twin=l2_flags, l1_pair=l1_pair,

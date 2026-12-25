@@ -47,6 +47,14 @@ def speed_of(hw, maxspeed=None, unit='km/h'):
         if 1 <= v <= 200: return v
     return SPEED_KMH.get(fa_encode.highway(hw), DEFAULT_SPEED_KMH)
 
+def travel_kmh(hw, maxspeed=None, unit='km/h'):
+    """km/h a link's travel time is counted at: speed_of, taken up to the next of the format's
+    speed bands. The stock card writes a speed class, not the posted limit: a road signed 80
+    is counted at 90."""
+    v = speed_of(hw, maxspeed, unit)
+    if hw == 'ferry' or not FMT.speed_bands: return v
+    return next((b for b in FMT.speed_bands if v <= b), FMT.speed_bands[-1])
+
 LENGTH_UNITS = (1, 2, 4, 20)        # metres per value step by multiplier code
 TIME_UNITS = (1, 2, 4, 40)          # tenths of a second per value step by multiplier code
 
