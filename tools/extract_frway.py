@@ -57,7 +57,9 @@ def along(pts, dist):
 
 
 def route_refs(ref, pattern):
-    return [r for r in (x.strip().replace(' ', '') for x in (ref or '').split(';')) if pattern.match(r)]
+    # E 08 is E8: one route, not two
+    refs = (re.sub('^E0+', 'E', x.strip().replace(' ', '')) for x in (ref or '').split(';'))
+    return [r for r in refs if pattern.match(r)]
 
 
 def numbers(ref):

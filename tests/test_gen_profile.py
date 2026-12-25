@@ -56,6 +56,8 @@ class TestRoundTrip(unittest.TestCase):
             hand = tomllib.load(f)
         got = parsed(finland())
         hand['roads'].pop('level5_routes')      # read off the card country by country, not generated
+        for key in ('frway', 'frway_refs', 'frway_names'):      # the routes a card lists differ by country
+            hand['build'].pop(key)
         for key in ('name', 'description', 'country', 'format', 'build', 'source', 'roads', 'targets'):
             self.assertEqual(got[key], hand[key], key)
         # the hand profile derives the grid cells from its boxes; the generated one lists them
