@@ -39,11 +39,13 @@ def _config_path():
     return path
 
 
-from card_pack import ed_read, mmain_card, restamped, wrap  # noqa: E402
+from card_pack import ed_read, mmain_card, restamped, unwrap, wrap  # noqa: E402
 from drstr_add import add as drstr_add, children, dir_records, remove as drstr_remove  # noqa: E402
 from drstr_sizes import set_sizes  # noqa: E402
 from fatedit import Editor  # noqa: E402
 import fatread  # noqa: E402
+import icode_io  # noqa: E402
+import point_io  # noqa: E402
 import buildstamp  # noqa: E402
 import cardcopy  # noqa: E402
 import cards_log  # noqa: E402
@@ -720,6 +722,11 @@ def restamp_from(unit, slug, src, base, number, what, B):
     S = [icode_step(B, UNITS[unit]['icode'])]
     run_steps(S, B, False)
     exp.update(expected(S))
+    # the genre list made just now says which kinds of place another country has
+    point = point_io.Point(unwrap(files['REFER001/POINT001.DAT.cmp'], files['REFER001/POINT001.DAT.ind']))
+    icode, step, size = exp['REFER001/ICODE001.DAT']
+    exp['REFER001/ICODE001.DAT'] = (icode_io.set_genre_countries(
+        icode, {point.area: point_io.category_counts(point.names)}), step, size)
     n, img, base = new_card(unit, slug, base, number)
     ed = Editor(img)
     drs = ed_read(ed, '', 'DRSTR001.DAT')

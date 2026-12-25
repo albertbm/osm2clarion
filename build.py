@@ -1189,6 +1189,7 @@ class GenerateConfig(TypedDict):
     data: dict[str, str]
     cameras: bool
     speed_unit: str
+    poi_genres: str | None
     card_naming: dict[str, Any]
     cards_log: str
     poicap: dict[str, Any]
@@ -1241,6 +1242,7 @@ def make_config(P, local, cells, base, osm, work) -> GenerateConfig:
                for n, a in need('areas').items()},
         dealer=raw.get('dealer'), road_tiles=need('build', 'road_tiles'), data=data,
         cameras=bool(B.get('cameras', True)), speed_unit=raw.get('roads', {}).get('speed_unit', 'km/h'),
+        poi_genres=B.get('poi_genres'),
         card_naming=need('card_naming'),
         cards_log=need('build', 'cards_log'), poicap=need('poicap'),
         roads_poc=need('roads_poc'), addr=need('addr'), allow_leftovers=B.get('allow_leftovers', []),

@@ -12,7 +12,8 @@ Needs osmium and shapely.
 
 --genres eu2011 adds petrol stations (with the brand sub-list), supermarkets, shopping centres,
 pharmacies, banks, cash machines, post offices, police, cinemas, theatres, museums, pubs, and
-railway and bus stations, under the codes of the 2011 European QY7 card.
+railway and bus stations, under the codes of the 2011 European QY7 card. The 2017 QY8 card's
+genre list has every one of these codes with the same meaning.
 
 A facility without a name is dropped, since a POINT record needs one; --rest-area-name
 gives unnamed rest areas that word (plus the road ref when tagged) instead. A node and an
@@ -107,6 +108,11 @@ def classify(tags):
     return classify_base(tags) or (_more(tags) if _more else None)
 
 
+def place_name(tags, cat, wider):
+    """The name a place is listed under, or None. wider: --genres is on."""
+    return tags.get('name') or (tags.get('brand') or tags.get('operator') if wider and cat in EU2011_NAMED_BY_BRAND else None)
+
+
 def classify_base(tags):
     a, t = tags.get('amenity'), tags.get('tourism')
     if a == 'restaurant' or a == 'cafe':
@@ -142,7 +148,7 @@ def phone_text(phone):
 
 DUP_M = 50     # two objects of one category this close with matching names are one facility
 CLEAN = {'\u2018': "'", '\u2019': "'", '\u00b4': "'", '`': "'", '\u201c': '"', '\u201d': '"', '\u00d7': 'x',
-         '\xa0': ' ', '\u2013': '-', '\u2014': '-', '\u200b': ''}   # typographic characters the keyboard cannot reach
+         '\xa0': ' ', '\u2013': '-', '\u2014': '-', '\u200b': '', '\u00b1': ' '}   # typographic characters the keyboard cannot reach
 
 
 def clean_name(name: str):
@@ -221,9 +227,7 @@ def main(argv):
         if region is not None and not shapely.intersects_xy(region, lon, lat):
             outside += 1
             return
-        name = tags.get('name')
-        if not name and _more and cs[0] in EU2011_NAMED_BY_BRAND:
-            name = tags.get('brand') or tags.get('operator')
+        name = place_name(tags, cs[0], _more is not None)
         if not name:
             if cs[0] == REST_AREA and rest_name:
                 name = rest_name + (' ' + tags['ref'] if tags.get('ref') else '')

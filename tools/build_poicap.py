@@ -53,6 +53,7 @@ class Settings:
     fold: str
     addr_only: str | None
     poi_tiles: list[str]
+    genres: str | None
 
 
 def load_config(path):
@@ -172,7 +173,8 @@ def fix_settlements(plain, settlements: dict[str, Settlement]):
 
 def extract_and_filter(workdir, areas, cfg: Settings):
     pois_json = os.path.join(workdir, 'pois.json')
-    subprocess.run([cfg.venv_py, os.path.join(cfg.o2c, 'extract_pois.py'), cfg.pbf, pois_json], check=True)
+    subprocess.run([cfg.venv_py, os.path.join(cfg.o2c, 'extract_pois.py'), cfg.pbf, pois_json,
+                    *(['--genres', cfg.genres] if cfg.genres else [])], check=True)
 
     import pickle
     import osmium
@@ -309,7 +311,10 @@ def add_icons(tile_plains, pois_json, allow_placeholder_refs=False):
     groups = {}
     missing = []
     for poi in pois:
-        code = 0x2000 | (poi['sub'] if poi['sub'] != 0xffff else cb.ICON_CODES[poi['cat']])
+        code = poi['sub'] if poi['sub'] != 0xffff else cb.ICON_CODES.get(poi['cat'])
+        if code is None:      # a shop or a bank: the factory tiles have no icon of these
+            continue
+        code |= 0x2000
         for level in (1, 2):
             row, col, x, y = cb.parcel_of(level, poi['lat'], poi['lon'])
             w0, w1 = cb.parcel_code(level, row, col)
@@ -454,6 +459,12 @@ def main(workdir, args, cfg: Settings):
     new_tiles = add_icons({t: open(p, 'rb').read() for t, p in tiles_in.items()}, pois_json,
                           getattr(args, 'allow_placeholder_refs', False))
 
+    icode_in, icode_out = (os.path.join(workdir, 'ICODE001%s.DAT' % s) for s in ('', '.out'))
+    run(sys.executable, os.path.join(CARD_TOOLS, 'extract.py'), cfg.base_img, 'REFER001/ICODE001.DAT', icode_in)
+    point = point_io.Point(final_plain)
+    with open(icode_in, 'rb') as f, open(icode_out, 'wb') as g:
+        g.write(icode_io.set_genre_countries(f.read(), {point.area: point_io.category_counts(point.names)}))
+
     final_cmp, final_ind = wrap(final_plain)
     tiles_out = {}
     for t, data in new_tiles.items():
@@ -467,7 +478,7 @@ def main(workdir, args, cfg: Settings):
     run(sys.executable, os.path.join(cfg.o2c, 'fatedit.py'), cfg.out_img, '--write',
         *['MAPAL001:%s.DAT=%s' % item for item in tiles_out.items()],
         'REFER001:POINT001.DAT.cmp=%s' % cmp_out,
-        'REFER001:POINT001.DAT.ind=%s' % ind_out)
+        'REFER001:POINT001.DAT.ind=%s' % ind_out, 'REFER001:ICODE001.DAT=%s' % icode_out)
     run(sys.executable, os.path.join(cfg.o2c, 'drstr_refresh.py'), cfg.out_img,
         *['MAPAL001:%s.DAT' % t for t in tiles_out], 'REFER001:POINT001.DAT=%d' % len(final_plain))
 
@@ -477,7 +488,8 @@ def main(workdir, args, cfg: Settings):
         ht, hd = fat_time(cfg.fat_time)
         editor = Editor(cfg.out_img)
         for dirname, name in ((('', 'DRSTR001.DAT'),) + tuple(('MAPAL001', t + '.DAT') for t in tiles_out)
-                              + (('REFER001', 'POINT001.DAT.cmp'), ('REFER001', 'POINT001.DAT.ind'))):
+                              + (('REFER001', 'POINT001.DAT.cmp'), ('REFER001', 'POINT001.DAT.ind'),
+                                 ('REFER001', 'ICODE001.DAT'))):
             entry = editor.find(dirname, name)
             assert entry is not None, name
             entry.short[18:20], entry.short[22:24], entry.short[24:26] = hd, ht, hd
@@ -516,7 +528,7 @@ def parser():
 
 
 def configure(args, p):
-    global point_io, cb, clarion_tile, wrap, poi_point
+    global point_io, cb, clarion_tile, wrap, poi_point, icode_io
     if not args.config:
         p.error('--config PATH is required (or set $O2C_CONFIG)')
     config = load_config(args.config)
@@ -573,11 +585,13 @@ def configure(args, p):
     sys.path.insert(0, CARD_TOOLS)
     import point_io as _point_io, clarion_bg as _cb, clarion_tile as _clarion_tile  # noqa: E402
     from cmp_wrap import wrap as _wrap  # noqa: E402
-    import poi_point as _poi_point  # noqa: E402
+    import poi_point as _poi_point, icode_io as _icode_io  # noqa: E402
     point_io, cb, clarion_tile, wrap, poi_point = _point_io, _cb, _clarion_tile, _wrap, _poi_point
+    icode_io = _icode_io
     cfg = Settings(base_img=base_img, out_img=out_img, pbf=pbf, o2c=o2c, o2c_root=root, venv_py=venv_py,
                    fat_time=fat_time, municipalities=poicap['municipalities'],
-                   settlements=settlements, fold=fold, addr_only=addr_only, poi_tiles=poi_tiles)
+                   settlements=settlements, fold=fold, addr_only=addr_only, poi_tiles=poi_tiles,
+                   genres=config.get('poi_genres'))
     return os.path.abspath(os.path.expanduser(args.workdir)), cfg
 
 
