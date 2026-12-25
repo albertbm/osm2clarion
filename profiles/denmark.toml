@@ -19,6 +19,7 @@ sec4 = true
 signposts = true
 inter = true
 point = true
+poi_genres = "eu2011"
 background = "green,water,built,rail,sites,borders,names"
 background_border = true
 background_level6 = true

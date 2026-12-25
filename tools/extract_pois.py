@@ -75,7 +75,9 @@ FUEL, FUEL_OTHER = 2, 400
 FUEL_BRANDS = {'BP': 403, 'AUCHAN': 408, 'SHELL': 414, 'CARREFOUR': 417, 'TOTAL': 420, 'TOTALENERGIES': 420,
                'E.LECLERC': 426, 'E. LECLERC': 426, 'OMV': 432, 'INTERMARCHE': 446, 'INTERMARCHÉ': 446,
                'LOTOS': 449, 'NESTE': 454, 'ORLEN': 459, 'PKN ORLEN': 459, 'SLOVNAFT': 469, 'STATOIL': 471,
-               'TESCO': 475}
+               'TESCO': 475,
+               # the brands the 2014 card's Finnish, Swedish, Norwegian and Danish files list
+               'ESSO': 407, 'GULF': 410, 'Q8': 427, 'OK': 457, 'OKQ8': 458, 'PREEM': 463, 'TEBOIL': 474, 'UNO-X': 479}
 EU2011_AMENITY = {'bank': 14, 'atm': 34, 'pharmacy': 72, 'post_office': 71, 'police': 12, 'cinema': 47,
                   'theatre': 9, 'pub': 69, 'bar': 69, 'bus_station': 26}
 EU2011_SHOP = {'supermarket': 35, 'mall': 20}

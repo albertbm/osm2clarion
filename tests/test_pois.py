@@ -1307,6 +1307,21 @@ class TestExtractFilter(unittest.TestCase):
             self.assertIsNotNone(extract_pois.classify_base(tags) or extract_pois.classify_eu2011(tags), tags)
             self.assertTrue(set(tags) & set(extract_pois.KEYS), tags)
 
+    def test_nordic_fuel_brands_have_the_cards_codes(self):
+        # sub-codes read off the names in the 2014 card's POINT files: TEBOIL 474, OKQ8 458, UNO-X 479
+        for brand, code in (('Teboil', 474), ('OKQ8', 458), ('Preem', 463), ('Uno-X', 479), ('OK', 457), ('Q8', 427),
+                            ('Esso', 407), ('Shell', 414), ('St1', 400)):
+            self.assertEqual(extract_pois.classify_eu2011({'amenity': 'fuel', 'brand': brand}), (2, code), brand)
+        self.assertEqual(extract_pois.classify_eu2011({'amenity': 'fuel', 'name': 'OK Plus'}), (2, 457))
+
+    def test_every_profile_with_a_poi_search_asks_for_the_wider_genres(self):
+        # the 2014 card lists 58 to 61 categories a country; the four base genres alone leave it 5
+        import clarion_profile
+        for path in sorted((ROOT / 'profiles').glob('*.toml')):
+            build = clarion_profile.load(str(path)).raw.get('build', {})
+            if build.get('mode') == 'generate' or build.get('point') and build.get('mode') == 'area':
+                self.assertEqual(build.get('poi_genres'), 'eu2011', path.name)
+
 
 def genre_file(rows, countries=1):
     """An ICODE file of one genre list: rows {category: [sub-categories]}, every mask bit set."""
