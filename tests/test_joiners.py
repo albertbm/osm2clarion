@@ -168,6 +168,25 @@ class Joiners(unittest.TestCase):
 
 
 
+class QuietFerries(unittest.TestCase):
+    """A ferry whose tags say nothing about cars is a car ferry when it runs from road to road."""
+
+    def test_what_says_nothing_about_cars(self):
+        self.assertTrue(osm_roads.quiet_ferry({'route': 'ferry', 'fee': 'no'}))
+        self.assertTrue(osm_roads.quiet_ferry({'route': 'ferry', 'bicycle': 'yes'}))
+        self.assertFalse(osm_roads.quiet_ferry({'route': 'ferry', 'motor_vehicle': 'yes'}))    # kept already
+        self.assertFalse(osm_roads.quiet_ferry({'route': 'ferry', 'motor_vehicle': 'no'}))
+        self.assertFalse(osm_roads.quiet_ferry({'route': 'ferry', 'access': 'private'}))
+        self.assertFalse(osm_roads.quiet_ferry({'highway': 'residential'}))
+
+    def test_it_needs_a_kept_road_at_both_ends(self):
+        net = [road(1, 2), road(3, 4), ferry(5, 6)]
+        # road to road; road to a pier no road has; pier to pier; onto another ferry; a loop
+        quiet = [(2, 3), (2, 9), (8, 9), (2, 5), (2, 2)]
+        self.assertEqual(osm_roads.road_ferries(quiet, net), [0])
+        self.assertEqual(osm_roads.road_ferries([], net), [])
+
+
 @unittest.skipUnless(numpy, 'needs numpy')
 class FerryEnds(unittest.TestCase):
     """A ferry that ends on a way the filter leaves out is landed on the nearest road."""
