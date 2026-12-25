@@ -202,7 +202,7 @@ class Format:
                  level_count=True, refer_v5=False, style_every_link=False, colon_names=False, slip_code=0x3000,
                  class_flag=0x80, class_plain=10, reg_exit=0, oneway_end_words=True, pairing_by_child=False, next_across=False,
                  sign_sep='\x1f', sign_sorted=False, sign_bare=False, sec4_pad=2, lane_dist=0, lane_tail=(0x8000, 1), lane_one_exit=False,
-                 bg_by_type=True, coarse_x_base=None, coarse_bg=None, ferries_land4=False):
+                 bg_by_type=True, coarse_x_base=None, coarse_bg=None, ferries_land4=False, speed_bands=()):
         self.name, self.unit = name, unit
         self.ident = ident              # UTF-16BE strings by offset
         self.consts = consts            # raw hex by offset, outside the 0xff fill
@@ -239,6 +239,9 @@ class Format:
         # a level-4 ferry ends on a level-4 road: no ferry-only part over the Nordic tiles of the 2014 QY7 card,
         # 877 of 1,136 ferry lines on no road on the QY8 card
         self.ferries_land4 = ferries_land4
+        # the km/h a link's time is counted at: 96% and more of the road km of three 2014 QY7 tiles is at one of
+        # these and none of it at 40, 80 or 110; empty where no stock card was measured
+        self.speed_bands = speed_bands
         self.pairing_by_child = pairing_by_child  # coarse part B lists a child parcel's nodes by child index; level 2 does in both formats
         self.next_across = next_across  # a level-2 link triple may name the twin across a level-1 parcel line, with that parcel's cell
         self.sign_sep = sign_sep        # between the names of one field of a signpost text
@@ -328,7 +331,7 @@ X08_02 = Format(
     level_count=False, refer_v5=True, style_every_link=True, colon_names=True,
     class_flag=0, class_plain=11, reg_exit=3, oneway_end_words=False, pairing_by_child=True, next_across=True,
     sign_sep=':', sign_sorted=True, sign_bare=True, sec4_pad=4, lane_dist=0x7f00, lane_tail=(0xbfe0, 2), lane_one_exit=True,
-    bg_by_type=False, ferries_land4=True)
+    bg_by_type=False, ferries_land4=True, speed_bands=(10, 30, 50, 70, 90, 100, 130, 160))
 
 FORMATS = {f.name: f for f in (X08_03, X08_02)}
 DEFAULT = X08_03
