@@ -122,6 +122,12 @@ class TestPlaces(unittest.TestCase):
         st, bad, gave = self.run_check([self.label(4, self.NEXT)], {4})
         self.assertEqual([b[2] for b in bad], ['Reykjavík', 'Akureyri'])
 
+    def test_a_bigger_places_text_is_longer_on_the_ground_up_north(self):
+        # 9 letters are 0.18 degrees of a level-3 parcel at 52 N and 0.25 at 64 N
+        west = ('town', Point(self.BIG[1].x - 0.22, self.BIG[1].y), 'Vestur', dict(population=100))
+        st, bad, gave = self.run_check([self.label(3, self.BIG)], {3}, [self.BIG, west])
+        self.assertEqual((bad, st['gave way to a bigger place']), ([], 1))
+
     def test_a_level_with_no_record_at_the_place_fails(self):
         st, bad, gave = label_check.check_places([], set(), self.names([self.BIG]), 'utf-8', {5})
         self.assertEqual([b[6] for b in bad], ['no background record read there'])
