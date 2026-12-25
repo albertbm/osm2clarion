@@ -31,8 +31,11 @@ Reads tiles with clarion_tile.read_tile, so it is for our own cards: whole parce
 --place-streets names a JSON list of the place names build_addr_country.py filed village
 addresses under ([addr] place_streets): a record of one of those names may lie on a road
 that has no label at all, and nowhere else but on a road of its own name.
+--other-names names the JSON object build_addr_country.py wrote of the streets it listed on
+the road of their name in the other language: such a record may lie on those labels only.
 
-    addr_resolve.py CARD.img [--verbose] [--place-streets FILE] [--joined 0.9] [--country N] [--only ADDRE007.DAT ...]
+    addr_resolve.py CARD.img [--verbose] [--place-streets FILE] [--other-names FILE] [--joined 0.9] [--country N]
+                    [--only ADDRE007.DAT ...]
 
 CARD.img may be a folder laid out as the card. --country N adds: every group is on a road of
 that country (the shape's names item), for a cell two countries share.
@@ -130,9 +133,10 @@ def parcel_shapes(card, tile, code, rec):
     return got
 
 
-def resolve(card, rec, street, place_streets=frozenset()):
+def resolve(card, rec, street, place_streets=frozenset(), other_names=None):
     """[(group, outcome dict)] and a list of failures for one name record. place_streets: the
-    names a road without a label may carry."""
+    names a road without a label may carry. other_names: {street: the labels it may lie on},
+    for a street listed on the road of its name in the other language."""
     rc = code_rc(rec['lat'], rec['lon'])
     if rc is None: return [], ['sub-parcel code %04x %04x not handled' % (rec['lat'], rec['lon'])]
     row, col = rc; out = []; bad = []; seg = []; segs = [seg]
@@ -165,7 +169,7 @@ def resolve(card, rec, street, place_streets=frozenset()):
         label = s['label']
         parts = {p.strip().upper() for p in shape_index.label_name(label).split(':')}
         name = shape_index.label_text(street.upper())
-        if name not in parts and not (not label and name in place_streets):
+        if name not in parts and not (not label and name in place_streets) and not parts & set((other_names or {}).get(name, ())):
             bad.append('group %s: shape label %r' % (g, label))
         if (flag == 0x40) != (role[0] in ('start', 'end')): bad.append('group %s: flag 0x%02x on a %s' % (g, flag, role[0]))
     if out and len(out) == len(rec['refs']):
@@ -303,6 +307,12 @@ def main(argv):
         with open(argv[i + 1]) as f:
             place_streets = frozenset(json.load(f))
         del argv[i:i + 2]
+    other_names = None
+    if '--other-names' in argv:
+        i = argv.index('--other-names')
+        with open(argv[i + 1]) as f:
+            other_names = json.load(f)
+        del argv[i:i + 2]
     share = JOINED
     if '--joined' in argv:
         i = argv.index('--joined')
@@ -321,7 +331,7 @@ def main(argv):
             rec = addre_io.parse_name_record(r, a.fmt)
             street = rec['name'] if rec['name'] is not None else last
             last = street
-            out, bad = resolve(card, rec, street, place_streets)
+            out, bad = resolve(card, rec, street, place_streets, other_names)
             bad += layout(rec, rows.get(i, ()))
             bad += streets.add(rec, street)
             n += 1; good += not bad

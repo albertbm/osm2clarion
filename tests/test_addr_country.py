@@ -898,10 +898,17 @@ class Bilingual(unittest.TestCase):
         lad = (6, 4, 4, 3, 1)
         r1 = dict(street='Kaupungintalonkatu', street_swe='Rådhusgatan')
         r2 = dict(street='Uusikatu', street_swe='')
-        skipped = [dict(street='KAUPUNGINTALONKATU', ladder=lad, rows=[r1]), dict(street='UUSIKATU', ladder=lad, rows=[r2])]
-        missing, other = build_addr_country.other_language(skipped, [dict(name='RÅDHUSGATAN', ladder=lad)],
-                                                           lambda s: s, fold)
+        entry = dict(street='KAUPUNGINTALONKATU', name='KAUPUNGINTALONKATU', key='KAUPUNGINTALONKATU', ladder=lad, n=1)
+        skipped = [dict(street='KAUPUNGINTALONKATU', ladder=lad, rows=[r1], entry=entry),
+                   dict(street='UUSIKATU', ladder=lad, rows=[r2], entry={})]
+        ranges = [dict(lo=1, hi=9)]
+        missing, other, more = build_addr_country.other_language(
+            skipped, [dict(name='RÅDHUSGATAN', ladder=lad, ranges=ranges)], lambda s: s, fold)
         self.assertEqual(([m['street'] for m in missing], [o['street'] for o in other]), (['UUSIKATU'], ['KAUPUNGINTALONKATU']))
+        self.assertEqual([(e['name'], e['ranges'] is ranges) for e in more], [('KAUPUNGINTALONKATU', True)],
+                         'found under its Finnish name too, on the links of the Swedish label')
+        self.assertEqual(other[0]['road'], 'RÅDHUSGATAN')
+        self.assertNotIn('entry', other[0])
 
 
 if __name__ == '__main__':
