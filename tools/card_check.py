@@ -1790,7 +1790,8 @@ def check_road_continuity(drawn, L1, L2, lev4, lev5):
 
     A shape end on a parcel line needs a shape across it. At levels 2, 4 and 5 a road may fall
     into pieces only where level 1 has it in pieces, read both from the level-1 shapes that
-    name a link of the level and from those of the classes it carries. Level 1 is held against
+    name a link of the level and from those in a class the road itself has there (a way put on
+    the level to join it brings its class for that road alone). Level 1 is held against
     the OSM ways the same way when they are given. At level 1 any gap is a break: each one on
     our Iceland card was a road cut in the graph beside a parcel corner. Above it a gap of GAP
     units passes, as 1,711 of the 1,725 gaps on factory B50R068R are that narrow (a slip road
@@ -1806,6 +1807,13 @@ def check_road_continuity(drawn, L1, L2, lev4, lev5):
         sx, sy = drawn[level]['scale']
         return '%.4f,%.4f' % (p[1] * sy, p[0] * sx - 924)
 
+    keys = {}
+
+    def key_of(label):
+        if label not in keys:
+            keys[label] = road_key(label)
+        return keys[label]
+
     for level in (1, 2, 4, 5):
         D = drawn.get(level)
         if not D or not D['roads']:
@@ -1816,10 +1824,13 @@ def check_road_continuity(drawn, L1, L2, lev4, lev5):
         notes += ['level %d: %s ends on a parcel line at %s with no shape across' % (level, label or 'an unnamed road', where(level, a))
                   for label, a in bad[:20]]
         ok = ok and len(bad) <= OPEN_ENDS[level] * ends
-        classes = {r.cls for r in D['roads']}
+        own = collections.defaultdict(set)
+        for r in D['roads']:
+            own[key_of(r.label)].add(r.cls)
         refs = ([('against OSM', 'OSM has whole', drawn['osm']['roads'], NAMED_BREAKS[1])] if 'osm' in drawn else []) if level == 1 else [
             ('by name', 'level 1 names whole', [r for r in drawn[1]['roads'] if level in r.above], NAMED_BREAKS[level]),
-            ('by class', 'level 1 has whole in these classes', [r for r in drawn[1]['roads'] if r.cls in classes], CLASS_BREAKS[level])]
+            ('by class', 'level 1 has whole in the classes it has here',
+             [r for r in drawn[1]['roads'] if r.cls in own.get(key_of(r.label), ())], CLASS_BREAKS[level])]
         told = set()
         for tag, what, roads, share in refs:
             n, breaks = road_breaks(D, dict(drawn[1], roads=roads, exact=drawn['osm'].get('exact') if level == 1 else None))

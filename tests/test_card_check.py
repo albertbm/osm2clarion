@@ -471,6 +471,24 @@ class TestRoadContinuity(unittest.TestCase):
         r = self.check([('2=54', [(0, 1), (40, 1)]), ('2=54', [(60, 1), (100, 1)])], apart)
         self.assertTrue(r['passed'], r)
 
+    def test_a_stretch_in_a_class_the_road_has_not_on_the_level_is_no_break(self):
+        # SCAN-004, Finland's 387: a ramp and a class-4 end on level 4, 50 km of class 5 between them
+        # that level 4 never had, and class 5 on the level only in another road's joined way
+        R = card_check.Road
+        four = [R('2=387', 6, [(0, 1), (5, 1)], (0, 0), ()), R('2=387', 4, [(80, 1), (100, 1)], (0, 0), ()),
+                R('2=180', 5, [(0, 9), (30, 9)], (0, 0), ())]
+        one = [R('2=387', 6, [(0, 64), (320, 64)], (0, 0), {4}), R('2=387', 5, [(320, 64), (5120, 64)], (0, 0), ()),
+               R('2=387', 4, [(5120, 64), (6400, 64)], (0, 0), {4}), R('2=180', 5, [(0, 576), (1920, 576)], (0, 0), {4})]
+        drawn = {1: dict(self.level([]), roads=one), 4: dict(self.level([], 64), roads=four)}
+        r = card_check.check_road_continuity(drawn, {}, {}, {}, {})
+        self.assertTrue(r['passed'], r)
+        self.assertEqual(r['counts']['L4 breaks by class'], 0)
+        # the same gap in a class the road has on the level is a break
+        drawn[1]['roads'] = [R('2=387', 4, [(0, 64), (6400, 64)], (0, 0), ())] + one[3:]
+        r = card_check.check_road_continuity(drawn, {}, {}, {}, {})
+        self.assertFalse(r['passed'])
+        self.assertEqual(r['counts']['L4 breaks by class'], 1)
+
     def test_the_name_stands_in_where_there_is_no_number(self):
         self.assertEqual(card_check.road_key('1=Vesturvegur;2=54'), '2=54')
         self.assertEqual(card_check.road_key('1=Vesturvegur'), '1=VESTURVEGUR')
