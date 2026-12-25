@@ -366,12 +366,76 @@ class Join(unittest.TestCase):
                          [(1, [(2, 14)]), (2, [(16, 28)]), (3, [(30, 50)])])
 
     def test_numbers_keep_off_a_link_that_has_its_own(self):
-        # 2 and 40 on the west link, 20 on the east: 4 to 18 and 22 to 38 pass the middle link,
-        # and none of them lands back on the west link past 40
+        # 2 and 40 on the west link, 20 on the east: the west link's 2-40 holds every number
+        # between already, so none is filled along the middle link and the east keeps its 20
         got = self.ranges([(2, 10, 'N'), (40, 60, 'N'), (20, 290, 'N')])
         even = {link: [it[1:] for it in items if it[0] == 0x58] for link, items, _ in got}
         self.assertEqual(even[1], [(2, 40)])
-        self.assertEqual((min(even[2][0]) > 2, max(even[3][0]) <= 38), (True, True))
+        self.assertEqual((even.get(2, []), even[3]), ([], [(20, 20)]))
+
+    def twice(self, got):
+        """The numbers two links hold between them, as addr_resolve.py counts them."""
+        import addr_resolve
+        n = 0
+        for parity in (0, 1):
+            spans = []
+            for link, items, _ in got:
+                for flag, first, last in items:
+                    lo, hi = min(first, last), max(first, last)
+                    if flag in addr_resolve.TWO_PARITY or lo % 2 == parity:
+                        a, b = lo + (lo - parity) % 2, hi - (hi - parity) % 2
+                        if a <= b:
+                            spans.append((a, b, link))
+            n += addr_resolve.held(spans)[1]
+        return n
+
+    def test_a_filled_number_does_not_make_a_side_read_1_2_3(self):
+        # a loop: odd houses on both sides of the west link, the even ones from 6 on the middle
+        # link. 2 and 4 filled beside the odd 7 to 11 made that side 2-11, which claims 6 to 10
+        got = self.ranges([(1, 10, 'S'), (3, 40, 'S'), (5, 80, 'S'), (11, 20, 'N'), (9, 50, 'N'), (7, 90, 'N'),
+                           (6, 120, 'N'), (8, 150, 'N'), (12, 200, 'N')])
+        self.assertEqual(self.twice(got), 0, got)
+        self.assertFalse([it for _, items, _ in got for it in items if it[0] in (0x64, 0x68)], got)
+
+    def test_a_filled_number_keeps_off_the_numbers_of_another_link(self):
+        row = lambda n, link, house=False: (0.0, 0.0, n, {'num': n} if house else None, 1, link, None)
+        A, B, C = {'a': 1}, {'b': 1}, {'c': 1}
+        kept = lambda houses, fills: sorted((r[2], 'ABC'[[A, B, C].index(r[5])]) for r in addr_links.keep_off(houses, fills, 1))
+        # a link with no house filled 53 to 63 around the 55 of the next one
+        self.assertEqual(kept([row(55, B, True)], [row(53, A), row(63, A), row(61, B)]), [(53, 'A'), (61, 'B')])
+        # a fill below a link's houses stops at another link's houses, and two fills do not cross
+        self.assertEqual(kept([row(21, A, True), row(9, B, True), row(13, B, True)], [row(1, A), row(19, A), row(3, C), row(7, C)]),
+                         [(3, 'C'), (7, 'C'), (19, 'A')])
+        # the other parity's rows are not its business
+        self.assertEqual(kept([row(20, B, True)], [row(19, A), row(21, A)]), [(19, 'A'), (21, 'A')])
+
+    def test_a_side_gives_up_the_numbers_another_link_has(self):
+        house = lambda n, side: (10.0, 5.0, n, {'num': n}, side, 'link', None)
+        sides = lambda rows, others: sorted((r[2], r[4] > 0) for r in addr_links.clear_sides(rows, lambda p, lo, hi: sum(
+            n % 2 == p and lo <= n <= hi for n in others)))
+        # 4 and 9 at the end of a cul-de-sac read 4-9 as one side; 5 and 7 stand on the next link
+        self.assertEqual(sides([house(4, 1), house(9, 1)], [5, 7]), [(4, True), (9, False)])
+        # no other link in between: the side stays as the houses stand
+        self.assertEqual(sides([house(4, 1), house(9, 1)], [11, 12]), [(4, True), (9, True)])
+        # a ring road starts and ends on one link: 2 and 46, with 4 to 22 on the next link
+        self.assertEqual(sides([house(2, 1), house(46, 1)], [4, 10, 22]), [(2, True), (46, False)])
+        self.assertEqual(sides([house(2, 1), house(46, 1)], [48, 50]), [(2, True), (46, True)])
+        # the split falls in the gap that holds the other link's numbers
+        self.assertEqual(sides([house(2, 1), house(4, 1), house(30, 1), house(32, 1)], [10, 12]),
+                         [(2, True), (4, True), (30, False), (32, False)])
+        # both sides in use by the two parities: nothing to move
+        self.assertEqual(sides([house(2, 1), house(46, 1), house(3, -1)], [4, 10]), [(2, True), (3, False), (46, True)])
+
+    def test_fills_of_both_parities_go_one_to_a_side(self):
+        house, fill = (lambda n, side: (10.0, 5.0, n, {'num': n}, side, 'link', None)), (lambda n, side: (10.0, 0.0, n, None, side, 'link', None))
+        sides = lambda rows: sorted((r[2], r[4] > 0) for r in addr_links.by_side(rows))
+        # a link with no house: 3 and 8 on one side would read 3-8
+        self.assertEqual(sides([fill(3, 1), fill(8, 1)]), [(3, False), (8, True)])
+        # a fill beside houses of the other parity crosses the road, or goes where that is taken too
+        self.assertEqual(sides([house(7, 1), house(9, 1), fill(2, 1)]), [(2, False), (7, True), (9, True)])
+        self.assertEqual(sides([house(13, 1), fill(14, 1), house(15, -1), house(17, -1)]), [(13, True), (15, False), (17, False)])
+        # houses of both parities on a side are the street's own numbering and stay
+        self.assertEqual(sides([house(1, 1), house(2, 1), house(3, 1)]), [(1, True), (2, True), (3, True)])
 
     def test_houses_next_to_each_other_are_left_alone(self):
         self.assertEqual(self.ranges([(1, 50, 'S'), (3, 150, 'S'), (5, 250, 'S')]),

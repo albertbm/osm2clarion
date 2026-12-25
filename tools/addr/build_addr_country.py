@@ -224,7 +224,7 @@ def place(links, ents, reach=None, join_up=False, points=True):
     for e in ents:
         grouped = rows.pop(id(e))[0]        # shared holds what another entry still needs
         grouped.update((link, shared[link]) for link in grouped if link in shared)
-        ranges = addr_links.records(links, e, grouped, points)
+        ranges = addr_links.records(links, e, grouped, points, shared)
         del grouped
         if ranges:
             e['ranges'] = sorted(ranges, key=lambda r: (r['lo'], r['hi']))    # the factory's order
