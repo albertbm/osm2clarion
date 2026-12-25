@@ -29,9 +29,26 @@ class TestEmptyInputs(unittest.TestCase):
 
     def test_run_all_on_nothing(self):
         checks = card_check.run_all({}, {}, {}, {}, {})
-        self.assertEqual(len(checks), 29)
+        self.assertEqual(len(checks), 30)
         for c in checks:
             self.assertTrue(c['passed'], c['name'])
+
+
+class ClassDirections(unittest.TestCase):
+    def rule(self, *entries):
+        return card_check.check_class_directions({(0, 0): dict(nodes=[node(entries=entries)])})
+
+    def test_the_stock_forms_pass(self):
+        # a one-way motorway, a two-way trunk road and street, a one-way class-9 street, a parcel-line entry
+        r = self.rule(entry(cls=1, w5=0x4000), entry(cls=3), entry(cls=8), entry(cls=9, w5=0x8000), entry(cls=0x8001))
+        self.assertTrue(r['passed'], r['notes'])
+        self.assertEqual(r['counts']['motorway link ends'], 1)
+
+    def test_a_two_way_motorway_fails(self):
+        self.assertFalse(self.rule(entry(cls=1))['passed'])
+
+    def test_a_one_way_class_8_street_fails(self):
+        self.assertFalse(self.rule(entry(cls=8, w5=0x4000))['passed'])
 
 
 class CoarseOverTiles(unittest.TestCase):
