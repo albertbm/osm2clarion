@@ -1055,7 +1055,7 @@ UPPER_NAMES = False   # factory labels are upper case, accents kept (1=ÅRHUSVEJ
 def label(name, ref):
     """The shipped label text: `1=NAME;2=REF`, either part alone when the other is missing."""
     if name and UPPER_NAMES: name = name.upper()
-    if name: name = shape_index.label_text(name)
+    if name: name = shape_index.label_text(FMT.spellable(name))
     ref = shape_index.label_number(ref)
     parts = ([f'1={name}'] if name else []) + ([f'2={ref}'] if ref else [])
     return ';'.join(parts)
@@ -1955,7 +1955,7 @@ def shape_index_record(level, pc, ix, groups, ids, links, label_of, no_names):
         keys = [links[g[0]][0]] + [key for k in g for key in links[k][8] + [links[k][1]]]
         assert len(keys) == len(S['points'])
         lab = '' if no_names else (label_of[S['chain']] or '')
-        lab = FMT.label(lab).decode(FMT.codec)    # as the tile spells it: QY7 Latin-1 has no en dash
+        lab = FMT.label(lab).decode(FMT.codec)    # as the tile spells it
         shapes.append(dict(name=links[g[0]][4], label=lab, layer=S['layer'], cls=S['cls'], at=S['at'],
                            links=[dict(id=ids[k], way=links[k][3]) for k in g],
                            points=[dict(word=wd, link=lid, role=role, lon=pt[0], lat=pt[1])

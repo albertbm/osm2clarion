@@ -12,6 +12,7 @@ format = "x08-02"        # QY7 units
 mode = "area"
 keep_names = false       # the card's place, water and POI labels go; the background step writes today's from OSM
 upper_names = true       # Æ, Ø and Å are Latin-1, so they need no map_letters set (as Sweden)
+plain_letters = true       # Sami Ŧ and Ŋ are T and N on this Latin-1 card, not ?
 turn_restrictions = true
 coarse_graph = true
 sec4 = true
