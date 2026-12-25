@@ -173,6 +173,14 @@ class TestAirports(unittest.TestCase):
         # the wide band alone is not enough on level 2, and level 3 has nothing
         self.assertEqual([(b[0], b[4]) for b in bad], [(2, 'no name'), (3, 'no name')])
 
+    def test_a_field_mapped_twice_needs_one_name(self):
+        twin = ('p_airport', Point(self.KEF[1].x + 0.02, self.KEF[1].y), 'Herstöðin')
+        far = ('p_airport', Point(self.KEF[1].x + 0.2, self.KEF[1].y), 'Sandgerði')
+        label, icon = self.entry(3, 0x8091)
+        parcels = {bg_osm.parcel_key(3, self.KEF[1].x, self.KEF[1].y), bg_osm.parcel_key(3, far[1].x, far[1].y)}
+        st, bad = label_check.check_airports([label], [icon], parcels, self.names([self.KEF, twin, far]), 'utf-8', {3})
+        self.assertEqual(([b[1] for b in bad], st["named by the airfield's other name"]), (['Sandgerði'], 1))
+
     def test_a_name_without_its_icon_fails(self):
         label, _ = self.entry(3, 0x8091)
         st, bad = self.run_check([label], [], levels=(3,))

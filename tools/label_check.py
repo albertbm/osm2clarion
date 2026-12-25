@@ -28,7 +28,8 @@ label_forms: the type word, the flags and the text offset word of every label th
 (not the base card's own) are ones the stock card of that format has on that level
 (label_forms.json). --scan prints that table for stock files.
 
-label_airports: every airport of the extract with an IATA code has its name and its icon, at its
+label_airports: every airport of the extract with an IATA code (or another within AIRFIELD_KM of
+it, the same field) has its name and its icon, at its
 point, on the near band of each level that names airports (levels 1 to 3 on the stock cards).
 One that is not on a level's wide band is counted, and passes: stock has 64% of its level-2
 airport names there.
@@ -75,6 +76,7 @@ SEA_LABEL = 0x89
 SEA_CLEAR = {1: (40, 85), 2: (40, 85), 3: (40, 85), 4: (115,), 5: (0,)}
 SEA_MOST = {1: (2.23, 0.56), 2: (2.23, 0.56), 3: (1.63, 0.41), 4: (0.30,), 5: (0.18,)}
 AIRPORT_ICONS = (0x26,)
+AIRFIELD_KM = 3     # OSM maps one field twice (Aalborg and its air station); the card names one
 
 
 def spelling(name, codec='latin-1', slots=()):
@@ -409,6 +411,7 @@ def check_bays(labels, parcels, seas, names, codec, levels, every=False, slots=(
 def check_airports(labels, icons, parcels, names, codec, levels, slots=()):
     """(counts, missing) of the airports inside the outlines against the levels that name them:
     [(level, name, lon, lat, why)]. levels: the levels the files given hold."""
+    import math
     import numpy
     st, bad = collections.Counter(), []
     row = next(r for r in bg_osm.LABELS if AIRPORT in r[0])
@@ -420,6 +423,14 @@ def check_airports(labels, icons, parcels, names, codec, levels, slots=()):
     for level, lon, lat, typ in icons:
         if typ & 0xff == row[6]:
             marks[level].append((lon, lat, typ))
+    def km(a, b):
+        return 111.2 * math.hypot((a[1] - b[1]) * math.cos(math.radians(a[2])), a[2] - b[2])
+
+    def drawn(level, a, what):
+        _name, lon, lat = a
+        m = MARGIN[level]
+        return [t for x, y, t in what if abs(x - lon) <= m and abs(y - lat) <= m and t & bg_osm.LABEL_BANDS[level][0]]
+
     for level in sorted(set(levels) & set(row[4])):
         near, far = bg_osm.LABEL_BANDS[level]
         m = MARGIN[level]
@@ -432,6 +443,10 @@ def check_airports(labels, icons, parcels, names, codec, levels, slots=()):
             icon = [t for x, y, t in marks[level] if abs(x - lon) <= m and abs(y - lat) <= m]
             if bg_osm.parcel_key(level, lon, lat) not in parcels:
                 bad.append((level, name, lon, lat, 'no background record read there'))
+            elif not got and any(a != (name, lon, lat) and km(a, (name, lon, lat)) <= AIRFIELD_KM
+                                 and drawn(level, a, at.get((level, spelling(a[0], codec, slots)), ()))
+                                 and drawn(level, a, marks[level]) for a in names.airports):
+                st['named by the airfield\'s other name'] += 1
             elif not any(t & near for t in got):
                 bad.append((level, name, lon, lat, 'no name'))
             elif not any(t & near for t in icon):
