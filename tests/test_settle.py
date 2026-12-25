@@ -184,6 +184,19 @@ class Rules(unittest.TestCase):
         self.assertEqual(out, [('NASTOLA', 1, 'a: merged kunta by position', 'd: nearest factory record'),
                                ('LAHTI', 0, 'a: municipality number', 'b: one factory settlement')])
 
+    def test_a_merged_kunta_keeps_the_streets_the_factory_gave_it(self):
+        # Asematie is Nastola's, 15 km from this house; Lahti's records are nearer
+        near_lahti = (60.96, 25.80)
+        out, _ = self.assign(row('Asematie', '398', 60.95, 25.95), row('Uusitie', '398', *near_lahti),
+                             row('Asematie', '398', *near_lahti))
+        self.assertEqual([o[0] for o in out], ['NASTOLA', 'LAHTI', 'LAHTI'],
+                         'the street decides within its reach, position beyond it')
+        records = RECORDS + [('NASTOLA', 'RAJATIE', 0, *CITY), ('LAHTI', 'RAJATIE', 0, 60.9, 25.5)]
+        S = settle.Settler(TREE, records, MUNICIPALITIES, self.fold)
+        out, _ = S.assign([row('Rajatie', '398', 60.981, 25.661), row('Kauppakatu', '398', 60.981, 25.661)])
+        self.assertEqual([o[:3] for o in out], [('NASTOLA', 0, 'a: merged kunta by position'),
+                                                 ('LAHTI', 0, 'a: municipality number')])
+
     def test_a_merged_kunta_far_from_every_row_has_no_home(self):
         # rows of Tampere alone, 130 km from Nastola
         out, home = self.assign(row('Hämeenkatu', '837', 61.5, 23.76))
