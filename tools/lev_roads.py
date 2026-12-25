@@ -511,13 +511,27 @@ def road_unit(shapes):
     return unit
 
 
+def parcel_countries(plain, country):
+    """The countries a coarse record lists: those of its parcel's background record, else the
+    profile's. On the 2014 QY7 card the two lists are the same on every record: 5,368 of 5,368
+    road records of levels 3 and 4, 838 of 838 graph records of levels 4 and 5."""
+    w = struct.unpack_from('>22H', plain)
+    first = min([w[i] for i in (7, 9, 11, 13, 15, 17) if w[i] not in (0, 0xffff)] or [11])
+    more = struct.unpack_from('>%dH' % (2 * (first - 11)), plain, 44) if first > 11 else ()
+    return [c for c in w[20:22] + more if c not in (0, 0xffff)] or [country]
+
+
 def record(code, shapes, country):
     """A level-3 or level-4 road-shape record: the level-2 layout, shapes in the layer of
-    their class, word 20 the country (02d4, Spain, on the Canary Islands' records)."""
+    their class, words 20 and 21 the countries (02d4, Spain, on the Canary Islands' records).
+    A third and fourth follow the header and move the unit a dword, as on levels 1 and 2."""
+    import fa_encode
     unit = road_unit(shapes)
-    w = [code[0], code[1], 0x00fa, 0xffff, 0xffff, 0, 0, 11, len(unit) // 2,
-         0xffff, 0, 0xffff, 0, 0xffff, 0, 0xffff, 0, 0xffff, 0, 0, country, 0]
-    return struct.pack('>22H', *w) + struct.pack('>%dH' % len(unit), *unit)
+    codes = fa_encode.country_codes(country)
+    more = codes[2:] + [0] * (len(codes) % 2 if len(codes) > 2 else 0)
+    w = [code[0], code[1], 0x00fa, 0xffff, 0xffff, 0, 0, 11 + len(more) // 2, len(unit) // 2,
+         0xffff, 0, 0xffff, 0, 0xffff, 0, 0xffff, 0, 0xffff, 0, 0, codes[0], codes[1] if len(codes) > 1 else 0]
+    return struct.pack('>%dH' % (22 + len(more) + len(unit)), *w, *more, *unit)
 
 
 def road_block(plain, shapes, country, where=''):
@@ -671,6 +685,9 @@ def put(D, level, row, col, items, country, keep):
     if keep and DROP_NAMES is not None:
         import clarion_bg
         gone = DROP_NAMES(level, *clarion_bg.parcel_geo(level, D['y'], (D['x'] + fa_encode.FMT.x_base) & 0xffff, row, col))
+    listed = parcel_countries(bg['plain'], country) if keep else [country]
+    # a shape's own country is not known here: in a border parcel every item takes one of the list
+    country = country if country in listed else listed[0]
     base, area = kept_names(bg['plain'], country, gone) if keep else ((b'', 0), None)
     NAMED.add((id(D), row, col))
     _, offs = fa_encode.names_section(labels, [], base)
@@ -695,7 +712,7 @@ def put(D, level, row, col, items, country, keep):
     else:
         code = struct.unpack_from('>2H', plain, 0)
         D['rows'][row][col * ppc + ppc - 1] = dict(plain=plain)
-        D['rows'][row][col * ppc] = dict(plain=record(code, shapes, country))
+        D['rows'][row][col * ppc] = dict(plain=record(code, shapes, listed))
     return len(shapes), sum(len(it[2]) for it in items), len(labels)
 
 
