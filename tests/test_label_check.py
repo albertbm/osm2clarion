@@ -244,6 +244,16 @@ class TestBays(unittest.TestCase):
         st, bad, _ = self.run_check(level1 + [self.label(2, 'ATLANTSHAF', 0x4089)])
         self.assertEqual(st['missing'], 1)
 
+    def test_the_base_cards_name_in_the_next_parcel_stands(self):
+        pt = self.VIK
+        labels = [self.label(1), self.label(1, typ=0x4089), self.label(2, dx=bg_osm.PARCEL[2][0])]
+        parcels = {bg_osm.parcel_key(level, pt.x, pt.y) for level in (1, 2)}
+        seas = {key: ([self.SQUARE], []) for key in parcels}
+        names = self.names([('bay', pt, 'Víkin')])
+        st, bad, _ = label_check.check_bays(labels, parcels, seas, names, 'utf-8', (1, 2), True, base=labels[2:])
+        self.assertEqual((bad, st["named by the base card's label"]), ([], 1))
+        self.assertEqual(label_check.check_bays(labels, parcels, seas, names, 'utf-8', (1, 2), True)[0]['missing'], 1)
+
     def test_one_with_no_water_or_beside_another_name_is_counted(self):
         st, bad, _ = self.run_check([], rings=None)
         self.assertEqual((bad, st['no water wide enough']), ([], 2))

@@ -42,7 +42,8 @@ names are left out.
 label_bays: every bay, fjord and strait of the extract that a level names (bg_osm.BAY_KM; with
 --bays all, as the build's [build] background_bays, every named one on levels 1 and 2) has its
 name on that level, under the bay code or the sea's. One with no water wide enough for a name,
-or whose place another name has, is counted and passes; one off the files read is left out. An
+or whose place another name has, or that the base card names in a
+parcel beside it, is counted and passes; one off the files read is left out. An
 extract made before bays were read fails. With --bays all a named bay is on the wide band of
 levels 1 and 2 as well, unless none of its names is far enough off land for that band or
 another name of that band stands beside each.
@@ -326,7 +327,7 @@ def check_sea(seas, base=()):
     return st, bad
 
 
-def check_bays(labels, parcels, seas, names, codec, levels, every=False, slots=()):
+def check_bays(labels, parcels, seas, names, codec, levels, every=False, slots=(), base=()):
     """(counts, missing, gave way) of the bays a level owes a name: missing [(level, name, lon,
     lat, why)], gave way [(level, name, the label that has its place)]. every: --bays all."""
     import math
@@ -343,6 +344,9 @@ def check_bays(labels, parcels, seas, names, codec, levels, every=False, slots=(
             at[level, text].append((lon, lat, typ))
         if typ & 0xff != SEA_LABEL or text in bay_texts:      # the sea's own name gives way to a bay's
             others[bg_osm.parcel_key(level, lon, lat)].append((lon, lat, text, typ))
+    on_card = {l[:4] for l in labels}
+    own = {(*bg_osm.parcel_key(b[0], b[1], b[2]), b[3].decode(codec, 'replace'))
+           for b in base if b[4] & 0xff in codes and b[:4] in on_card}
     lands = {}
 
     def land(key):
@@ -404,6 +408,10 @@ def check_bays(labels, parcels, seas, names, codec, levels, every=False, slots=(
                         bad.append((level, name, lon, lat, 'room on the wide band and no name there'))
                     else:
                         st['near band alone'] += 1
+                continue
+            # the build leaves a name the base card has in a parcel beside it (bg_osm.place_labels)
+            if any((level, key[1] + i, key[2] + j, text) in own for i in (-1, 0, 1) for j in (-1, 0, 1)):
+                st['named by the base card\'s label'] += 1
                 continue
             if not any(room(level, (x + 924) / w * bg_osm.UNITS, y / h * bg_osm.UNITS, True) for x, y, _ in spots):
                 st['no water wide enough'] += 1
@@ -595,7 +603,7 @@ def main(argv):
     print('[%s] label_sea      %s' % ('FAIL' if wrong else 'PASS', counts(sst)))
     for line in wrong:
         print('    ' + line)
-    bst, unnamed, yielded = check_bays(labels, parcels, seas, names, fmt.codec, levels, args.bays == 'all', slots)
+    bst, unnamed, yielded = check_bays(labels, parcels, seas, names, fmt.codec, levels, args.bays == 'all', slots, base)
     print('[%s] label_bays     %s' % ('FAIL' if unnamed or names.no_bays else 'PASS', counts(bst)))
     for path in names.no_bays:
         print('    %s was made before bays were read: run from the background step' % path)
