@@ -274,6 +274,8 @@ def assemble(prefix, df, keys, recs, names, tels, cr, kw, area, nlevel,
     struct.pack_into('>I', d, 0x106, addr(tel_off))                  # telephone frame
     struct.pack_into('>I', d, 0x10a, sum(b[1] for b in tblocks))
     struct.pack_into('>I', d, 0x10e, 0)
+    struct.pack_into('>H', d, 0x112, max((len(t) for t in tels), default=0) // 2)
+    struct.pack_into('>H', d, 0x130, max((t[2] for t in tels), default=0))  # longest number
     struct.pack_into('>I', d, 0x14c, addr(P))
     struct.pack_into('>I', d, 0x150, (4 + 12 * len(nblocks)) // 2)
     struct.pack_into('>H', d, 0x154, NAMES_PER_BLOCK)

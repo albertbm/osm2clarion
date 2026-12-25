@@ -239,6 +239,7 @@ box = [-21.95, 64.13, -21.9, 64.15]
 [poicap]
 poi_tile = "B60R080R"
 fold = "Þ=TH,þ=th,Ð=D,ð=d"
+calling_code = 354         # for the phone numbers OSM has without one
 
 [poicap.municipalities]
 capital = ["Reykjavíkurborg", "Kópavogsbær", "Hafnarfjarðarkaupstaður", "Garðabær", "Mosfellsbær", "Seltjarnarnesbær", "Kjósarhreppur"]

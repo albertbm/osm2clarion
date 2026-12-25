@@ -1274,6 +1274,7 @@ def poi_check_args(card, cfg, areas, work, stage):
             *(['--fold', cfg['poicap']['fold']] if cfg['poicap'].get('fold') else []),
             *(['--genres', cfg['poi_genres']] if cfg['poi_genres'] else []),
             *(['--fuel-brands', json.dumps(cfg['fuel_brands'])] if cfg['fuel_brands'] else []),
+            *(['--calling-code', str(cfg['poicap']['calling_code'])] if cfg['poicap'].get('calling_code') else []),
             '--osm', cfg['data']['pbf'], '--relations', ','.join(map(str, relations))]
 
 

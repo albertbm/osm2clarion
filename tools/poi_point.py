@@ -5,7 +5,7 @@
     poi_point.py POINT001.DAT pois.json out.DAT [--road-tile TILE.DAT] [--road-tile TILE.DAT ...]
                  [--fold Þ=TH,þ=th,Ð=D,ð=d] [--adm-lang 20] [--settlements-yfirst]
                  [--ref-base 0x8000] [--lang 63] [--municipalities ICELAND.osm.pbf]
-                 [--allow-placeholder-refs] [--allow-missing-ladder]
+                 [--calling-code 354] [--allow-placeholder-refs] [--allow-missing-ladder]
 
 The file is taken apart with point_io.Point and put back with every search frame rebuilt:
 the letter trie and data records (one per word of every name, flag 0x4000 on the later
@@ -34,7 +34,9 @@ Either kind of placeholder, or a facility whose municipality has no POINT node, 
 exit non-zero unless --allow-placeholder-refs / --allow-missing-ladder says to proceed
 anyway - stderr, not silence either way, because no card we have shows what the factory
 does there (facility_refs' docstring) and a silently wrong ladder is the bug this replaced.
-No address, no telephone, a data id past the highest one in the file. --fold adds keyboard
+A facility's phone, if it has one, goes in the telephone frame as the factory writes it
+(phone_number.phone_text); --calling-code is for the numbers without a country code. No
+address, a data id past the highest one in the file. --fold adds keyboard
 foldings to addre_io.fold_key for the trie keys; --adm-lang is the language the ADM rows
 carry (20 where the country's language is none of the 18 menu languages).
 """
@@ -48,6 +50,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import addre_io, clarion_bg, frames, point_io, shape_index  # noqa: E402
+from phone_number import phone_text  # noqa: E402
 
 PARCEL_DEG = (1 / 48, 1 / 32)    # level-1 parcel height and width in degrees
 EARTH_M = 111320                 # metres per degree of latitude (osm_roads.py, house_encode.py, rd_build.py)
@@ -338,7 +341,7 @@ def add_frames(out, names, keys, recs, fold, adm_lang):
 
 def merge(d, pois, fold=None, adm_lang=20, ref_base=0x8000, lang=point_io.LANG_LOCAL,
           road_tiles=None, settlements_yfirst=False, problems=None,
-          allow_placeholder_refs=False, municipalities=None, allow_missing_ladder=False):
+          allow_placeholder_refs=False, municipalities=None, allow_missing_ladder=False, calling_code=None):
     """Bytes of the POINT file d with the facilities of pois added. road_tiles, paths to
     our own built level-1 tiles, gives every facility real refs (facility_refs) and snaps
     its search position to the foot of the chosen link (the factory's own facilities sit
@@ -399,7 +402,7 @@ def merge(d, pois, fold=None, adm_lang=20, ref_base=0x8000, lang=point_io.LANG_L
             hits.setdefault(k, []).append((w[6], w[14] << 16 | w[15], p.rec(i)))
     next_id = 1 + max([struct.unpack_from('>I', p.rec(i), 32)[0] for i in range(p.nrec)
                        if struct.unpack_from('>I', p.rec(i), 32)[0] != 0xffffffff] + [0])
-    names = list(p.names)
+    names, tels = list(p.names), list(p.tels)
     for poi in pois:
         idx = len(names)
         la, lo, y, x = addre_io.parcel_point(poi['lat'], poi['lon'])
@@ -414,8 +417,12 @@ def merge(d, pois, fold=None, adm_lang=20, ref_base=0x8000, lang=point_io.LANG_L
         else:
             refs, (fx, fy) = result
             x, y = max(0, min(2047, round(fx))), max(0, min(2047, round(fy)))
+        phone, tel_idx = phone_text(poi.get('phone') or '', calling_code), None
+        if phone:
+            tel_idx = len(tels)
+            tels.append(point_io.tel_record(phone))
         names.append(point_io.name_record(poi['name'], lv, p.nlevel, poi['cat'], poi['sub'], lat=la, lon=lo, x=x, y=y,
-                                          refs=refs))
+                                          refs=refs, tel_idx=tel_idx))
         for u, later in word_keys(poi['name'], p.kw, fold):
             fl = 0x4000 if later else 0
             hits.setdefault(u, []).append((fl, idx, point_io.data_record(
@@ -442,7 +449,7 @@ def merge(d, pois, fold=None, adm_lang=20, ref_base=0x8000, lang=point_io.LANG_L
     for nr in names[len(p.names):]:
         assert (nr[10], nr[11]) == (6, 0), (nr[10], nr[11])
     assert frames.point_d(names) == frames.point_d(p.names), 'a facility record raised the +0x3c hint'
-    out, _nb, _tb = point_io.assemble(p.prefix, p.df, keys, recs, names, list(p.tels), p.cr, p.kw, p.area, p.nlevel)
+    out, _nb, _tb = point_io.assemble(p.prefix, p.df, keys, recs, names, tels, p.cr, p.kw, p.area, p.nlevel)
     return add_frames(out, names, keys, recs, fold, adm_lang)
 
 
@@ -469,6 +476,7 @@ def main(argv):
     if allow_missing_ladder:
         argv.remove('--allow-missing-ladder')
     municipalities_pbf = opt('--municipalities', None)
+    calling_code = opt('--calling-code', None)
     road_tiles = []
     while '--road-tile' in argv:
         i = argv.index('--road-tile')
@@ -480,11 +488,11 @@ def main(argv):
     municipalities = load_municipalities(municipalities_pbf) if municipalities_pbf else None
     problems = []
     out, cats = merge(d, pois, fold, adm_lang, ref_base, lang, road_tiles or None, settlements_yfirst, problems,
-                      allow_placeholder_refs, municipalities, allow_missing_ladder)
+                      allow_placeholder_refs, municipalities, allow_missing_ladder, calling_code)
     open(dest, 'wb').write(out)
     p, q = point_io.Point(d), point_io.Point(out)
-    print('%s: names %d -> %d, records %d -> %d, %d -> %d bytes; categories %s'
-          % (dest, len(p.names), len(q.names), p.nrec, q.nrec, len(d), len(out),
+    print('%s: names %d -> %d, phones %d -> %d, records %d -> %d, %d -> %d bytes; categories %s'
+          % (dest, len(p.names), len(q.names), len(p.tels), len(q.tels), p.nrec, q.nrec, len(d), len(out),
              ' '.join('%d:%d' % (code, len({struct.unpack_from(">I", r, 28)[0] for r in cr})) for code, ck, cr in cats)))
     if unfolded:
         print('  %d characters no folding reached, dropped from the keys: %s' % (len(unfolded), ''.join(sorted(set(unfolded)))))

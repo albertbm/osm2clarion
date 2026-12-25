@@ -55,6 +55,7 @@ class Settings:
     poi_tiles: list[str]
     genres: str | None
     fuel_brands: dict[str, int] | None = None
+    calling_code: int | None = None
 
 
 def load_config(path):
@@ -220,6 +221,8 @@ def run_poi_point(point_in, pois_json, road_tiles, point_out, cfg: Settings, all
     for t in road_tiles:
         cmd += ['--road-tile', t]
     cmd += ['--municipalities', cfg.pbf, '--fold', cfg.fold, '--allow-missing-ladder']
+    if cfg.calling_code:
+        cmd += ['--calling-code', str(cfg.calling_code)]
     if allow_placeholder_refs:
         cmd.append('--allow-placeholder-refs')
     subprocess.run(cmd, check=True)
@@ -596,7 +599,8 @@ def configure(args, p):
     cfg = Settings(base_img=base_img, out_img=out_img, pbf=pbf, o2c=o2c, o2c_root=root, venv_py=venv_py,
                    fat_time=fat_time, municipalities=poicap['municipalities'],
                    settlements=settlements, fold=fold, addr_only=addr_only, poi_tiles=poi_tiles,
-                   genres=config.get('poi_genres'), fuel_brands=config.get('fuel_brands'))
+                   genres=config.get('poi_genres'), fuel_brands=config.get('fuel_brands'),
+                   calling_code=poicap.get('calling_code'))
     return os.path.abspath(os.path.expanduser(args.workdir)), cfg
 
 

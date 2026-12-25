@@ -43,6 +43,7 @@ import fatread  # noqa: E402
 import icode_io  # noqa: E402
 import point_v5  # noqa: E402
 import poi_point  # noqa: E402
+from phone_number import phone_text  # noqa: E402
 from build_inter import card_file  # noqa: E402
 from addr_resolve import code_rc  # noqa: E402
 from build_point import Ladders, StreetLadders, link_refs, point_ll  # noqa: E402
@@ -56,10 +57,6 @@ PLUG_NORMAL, PLUG_QUICK = 0x8698, 0x0601
 FEE = {False: 1, True: 2, None: 3}      # Charge-free, Charged, not said
 COORD_AT, COORD_HEAD, COORD_ENTRY = 0x1000, 10, 14
 ROAD_M = 300        # a station further than this from every rebuilt road is left out
-# ITU calling codes of one and of two digits; every other is three
-CALLING_1 = '17'
-CALLING_2 = frozenset('20 27 30 31 32 33 34 36 39 40 41 43 44 45 46 47 48 49 51 52 53 54 55 56 57 58 60 61 62 63 64 65 '
-                      '66 81 82 84 86 90 91 92 93 94 95 98'.split())
 
 
 def extended(quick, normal, fee, always):
@@ -79,17 +76,6 @@ def latin(s, limit):
     if len(t) > limit:
         t = t[:limit + 1].rsplit(b' ', 1)[0][:limit]
     return t.strip()
-
-
-def phone_text(s):
-    """+48 22 123 45 67 as the factory writes one: +(48)-221234567; None when it is no number.
-    Only ASCII digits count (str.isdigit takes full-width ones too), and the country code is
-    as long as the ITU makes it: +1 212 555 0100 is +(1)-2125550100."""
-    digits = ''.join(c for c in s if c in '0123456789')
-    if not s.strip().startswith('+') or not 9 <= len(digits) <= 13:
-        return None
-    n = 1 if digits[0] in CALLING_1 else 2 if digits[:2] in CALLING_2 else 3
-    return ('+(%s)-%s' % (digits[:n], digits[n:])).encode('ascii')
 
 
 def near_road(tile_recs, la, lo, x, y, lat):

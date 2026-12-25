@@ -10,7 +10,7 @@ The factory cases need OSM2CLARION_FACTORY_TILE (B48R060R.DAT, the tile the draf
 and OSM2CLARION_FACTORY_POINT (REFER001/POINT018.DAT inflated, Luxembourg) or they skip.
 Nothing from either is written anywhere.
 """
-import collections, json, math, os, struct, sys, unittest, unittest.mock, zlib
+import collections, contextlib, io, json, math, os, struct, sys, unittest, unittest.mock, zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -394,6 +394,42 @@ class TestPoiPoint(unittest.TestCase):
         poi_check.check_point(out, self.FOLD, problems, stats)
         self.assertEqual(problems, [])
         self.assertEqual((stats['facilities'], stats['slot 278 entries'], stats['slot 279 entries']), (3, 3, 2))
+
+    def test_phones(self):
+        import poi_check
+        pois = [dict(name='Landspítali', cat=11, sub=0xffff, lat=64.1340, lon=-21.9260, phone='543 1000'),
+                dict(name='Hótel Kea', cat=5, sub=3500, lat=65.6815, lon=-18.0900),
+                dict(name='Þrír Frakkar', cat=6, sub=924, lat=64.1440, lon=-21.9300, phone='+354 552 3939')]
+        out, _ = poi_point.merge(self.base_file(), pois, self.FOLD, allow_placeholder_refs=True, calling_code=354)
+        q = point_io.Point(out)
+        self.assertEqual([point_io.parse_name_record(r)['tel_idx'] for r in q.names], [None, None, 0, None, 1])
+        self.assertEqual([t[4:].rstrip(b'\0') for t in q.tels], [b'+(354)-5431000', b'+(354)-5523939'])
+        # the longest record and number in halfwords; POINT016 of the stock card has the same two
+        self.assertEqual(struct.unpack_from('>H', q.df, 0x112) + struct.unpack_from('>H', q.df, 0x130), (9, 7))
+        fac = {i: f for i, f in enumerate(map(point_io.parse_name_record, q.names)) if f['category'] != point_io.SETTLEMENT}
+
+        def check(p=q, pois=pois, asked=2):
+            problems = []
+            with contextlib.redirect_stdout(io.StringIO()):
+                poi_check.check_phones(p, fac, pois, asked, problems)
+            return problems
+        self.assertEqual(check(), [])
+        self.assertEqual(len(check(asked=3)), 1, 'two of three')
+        self.assertEqual(len(check(pois=[dict(pois[0], phone='543 1001'), *pois[1:]])), 1, "another place's number")
+        bare = point_io.Point(poi_point.merge(self.base_file(), [{k: v for k, v in x.items() if k != 'phone'} for x in pois],
+                                              self.FOLD, allow_placeholder_refs=True)[0])
+        self.assertEqual(bare.tels, [])
+        q.tels[0] = point_io.tel_record('543 1000')
+        self.assertEqual(len(check()), 1, 'not the way the card writes it')
+
+    def test_phone_text(self):
+        from phone_number import phone_text
+        for tag, want in (('+354 444 3001', b'+(354)-4443001'), ('(+354) 444-3001', b'+(354)-4443001'),
+                          ('444 3001', b'+(354)-4443001'), ('00354 444 3001', b'+(354)-4443001'),
+                          ('3544443001', b'+(354)-4443001'), ('+45 33 12 34 56', b'+(45)-33123456'),
+                          ('0045 33 12 34 56', b'+(45)-33123456'), ('354 1234', b'+(354)-3541234'), ('112', None), ('', None)):
+            self.assertEqual(phone_text(tag, 354), want, tag)
+        self.assertIsNone(phone_text('444 3001'))
 
     def test_sub_category_frame_missing_is_reported(self):
         out, _cats = poi_point.merge(self.base_file(), [dict(name='Hótel Kea', cat=5, sub=3500, lat=65.6815, lon=-18.0900)], self.FOLD,
@@ -1472,6 +1508,7 @@ class TestGenres(unittest.TestCase):
         conf = dict(areas={'a': dict(relations=[7, 5])}, road_tiles=['B60R080R'], poicap={'fold': 'Ð=D'}, poi_genres='eu2011',
                     fuel_brands=self.BRANDS, data={'pbf': 'x.pbf'})
         args = build.poi_check_args('c.img', conf, ['a'], 'w', 's')
+        self.assertNotIn('--calling-code', args)
         self.assertEqual(args[args.index('--genres') + 1], 'eu2011')
         self.assertEqual(args[args.index('--relations') + 1], '5,7')
         self.assertEqual(json.loads(args[args.index('--fuel-brands') + 1]), self.BRANDS)
