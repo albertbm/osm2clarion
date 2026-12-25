@@ -128,6 +128,16 @@ class TestPlaces(unittest.TestCase):
         st, bad, gave = self.run_check([self.label(3, self.BIG)], {3}, [self.BIG, west])
         self.assertEqual((bad, st['gave way to a bigger place']), ([], 1))
 
+    def test_the_base_cards_own_name_of_it_counts(self):
+        island = self.label(3, self.SMALL, 0x8086)
+        names = self.names([self.SMALL])
+        parcels = {bg_osm.parcel_key(3, self.SMALL[1].x, self.SMALL[1].y)}
+        st, bad, _ = label_check.check_places([island], parcels, names, 'utf-8', {3}, base=[island])
+        self.assertEqual((bad, st["named by the base card's label"]), ([], 1))
+        # one the build wrote, or one no longer on the card, does not
+        self.assertEqual(len(label_check.check_places([island], parcels, names, 'utf-8', {3})[1]), 1)
+        self.assertEqual(len(label_check.check_places([], parcels, names, 'utf-8', {3}, base=[island])[1]), 1)
+
     def test_a_level_with_no_record_at_the_place_fails(self):
         st, bad, gave = label_check.check_places([], set(), self.names([self.BIG]), 'utf-8', {5})
         self.assertEqual([b[6] for b in bad], ['no background record read there'])
