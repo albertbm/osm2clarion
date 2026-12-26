@@ -55,6 +55,18 @@ lift_routes = []
 level5_routes = ["61"]
 speed_unit = "km/h"
 
+# Parts over 5 km with no way in by car, by one of their ways (see iceland.toml).
+[roads.cut_off_named]
+1479215023 = "34.2 km at 65.58N 22.52E: the road in is tagged motor_vehicle=no"
+109174936 = "25.6 km at 68.24N 19.98E: OSM has no road or ferry to it"
+53221502 = "14.2 km at 68.90N 20.87E: OSM has no road or ferry to it"
+149732837 = "8.9 km at 59.42N 17.33E: OSM has no road or ferry to it"
+114928121 = "8.3 km at 59.51N 16.60E: OSM has no road or ferry to it"
+233835807 = "7.0 km at 68.10N 17.36E: OSM has no road or ferry to it"
+1009838455 = "5.5 km at 59.61N 18.71E: OSM has no road or ferry to it"
+335877650 = "5.5 km at 62.66N 18.02E: OSM has no road or ferry to it"
+1070304021 = "5.3 km at 65.80N 21.79E: the way in is a foot or cycle way"
+
 [addr]
 # addr:* tags of the extract. A kommun is OSM admin_level 7; an address goes to the kommun
 # whose boundary holds it, and to the settlement the card's street file points to.
