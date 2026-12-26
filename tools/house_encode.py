@@ -14,6 +14,8 @@ from clarion_tile import enc_addr, pad256
 UNITS = 2048
 GRID = 16
 AREA = 0x80
+MAX_BUILDING_FLOORS = 60
+METRES_PER_FLOOR = 3.0
 # OSM kind -> (layer, class), read off the stock US and EUR files by locating known places
 KIND_CLASSES = {'building': (6, 0x4064), 'forest': (1, 0x408c), 'park': (1, 0x40d9),
                 'heath': (1, 0x40d9), 'water': (2, 0x4060), 'river': (2, 0x4060)}
@@ -242,6 +244,67 @@ def polygons(g):
     return [p for p in parts(g) if p.geom_type == 'Polygon' and not p.is_empty]
 
 
+def _parse_leading_float(raw):
+    """Parse a leading decimal number (dot or comma) and trailing unit string."""
+    import math
+    s = str(raw).strip()
+    if not s:
+        return None
+    i = 0
+    if s[0] in '+-':
+        i += 1
+    has_digit = False
+    has_dot = False
+    while i < len(s):
+        ch = s[i]
+        if '0' <= ch <= '9':
+            has_digit = True
+            i += 1
+        elif ch in '.,' and not has_dot:
+            has_dot = True
+            i += 1
+        else:
+            break
+    if not has_digit:
+        return None
+    try:
+        v = float(s[:i].replace(',', '.'))
+    except ValueError:
+        return None
+    if not math.isfinite(v):
+        return None
+    return v, s[i:].strip()
+
+
+def parse_building_floors(props):
+    """Extract per-building floor count from OSM ``building:levels`` or ``height`` tags.
+
+    Returns ``None`` when neither tag yields a positive value (caller falls back to default).
+    Matches ``rust/qy8-extras/src/house.rs`` (``MAX_BUILDING_FLOORS = 60``, ``3.0 m/floor``).
+    """
+    if not props:
+        return None
+    raw_levels = props.get('building:levels') or props.get('levels')
+    if raw_levels is not None:
+        parsed = _parse_leading_float(raw_levels)
+        if parsed is not None and parsed[0] > 0.0:
+            return max(1, min(MAX_BUILDING_FLOORS, int(round(parsed[0]))))
+    raw_height = props.get('height')
+    if raw_height is not None:
+        parsed = _parse_leading_float(raw_height)
+        if parsed is not None and parsed[0] > 0.0:
+            u = parsed[1].lower()
+            if u.startswith('ft') or u.startswith("'") or u.startswith('feet'):
+                metres = parsed[0] * 0.3048
+            elif u.startswith('cm'):
+                metres = parsed[0] * 0.01
+            else:
+                metres = parsed[0]
+            if metres > 0.0:
+                return max(1, min(MAX_BUILDING_FLOORS, int(round(metres / METRES_PER_FLOOR))))
+    return None
+
+
 def load(path):
     """Polygons of a LANDUSE.json by kind."""
     import json
@@ -250,6 +313,27 @@ def load(path):
     for f in json.load(open(path))['features']:
         by.setdefault(f['properties'].get('kind'), []).extend(polygons(shape(f['geometry'])))
     return by
+
+
+def load_with_floors(path, default_floors=1):
+    """Like ``load()``, plus ``buildings_by_floors: {floors: [Polygon, ...]}``."""
+    import json
+    from shapely.geometry import shape
+    by = {}
+    by_floors = {}
+    for f in json.load(open(path))['features']:
+        props = f.get('properties') or {}
+        kind = props.get('kind')
+        polys = polygons(shape(f['geometry']))
+        by.setdefault(kind, []).extend(polys)
+        if kind == 'building':
+            fl = props.get('floors')
+            if isinstance(fl, (int, float)) and fl > 0:
+                fl_i = max(1, min(MAX_BUILDING_FLOORS, int(round(fl))))
+            else:
+                fl_i = parse_building_floors(props) or default_floors
+            by_floors.setdefault(fl_i, []).extend(polys)
+    return by, by_floors
 
 
 def populated_cells(path, cells, city_buffer=400, landuse_buffer=100):
@@ -369,7 +453,7 @@ def main(argv):
     hdr = dict(db_bounds=(4800, 1280, -1200, 4080), data_version='17/09/01/01', source=None)
     if template:
         hdr = tile_header.fields(open(template, 'rb').read(0x1000))[0]
-    by = load(src)
+    by, by_floors = load_with_floors(src, default_floors=floors)
     allp = [p for k in kinds for p in by.get(k, [])]
     if not allp:
         raise SystemExit('no polygons of kinds %s in %s' % (','.join(kinds), src))
@@ -389,20 +473,39 @@ def main(argv):
     if roads:
         jobs.append(('roads', road_polys, (roads, to_m, to_deg), {}))
     BLD = KIND_CLASSES['building']
-    if 'building' in kinds and by.get('building'):
+    floor_groups = sorted(by_floors.items()) if ('building' in kinds and by_floors) else []
+    if len(floor_groups) > 1:
+        for fl_i, fl_polys in floor_groups:
+            jobs.append((('blocks', fl_i), merge_blocks, (fl_polys, to_m, to_deg), {}))
+            if dense:
+                jobs.append((('hard', fl_i), merge_blocks, (fl_polys, to_m, to_deg), dict(gap=1.0, tol=4.0, min_area=60)))
+    elif 'building' in kinds and by.get('building'):
+        only_fl = floor_groups[0][0] if floor_groups else floors
         jobs.append(('blocks', merge_blocks, (by['building'], to_m, to_deg), {}))
         if dense:
             jobs.append(('hard', merge_blocks, (by['building'], to_m, to_deg), dict(gap=1.0, tol=4.0, min_area=60)))
+        floor_groups = [(only_fl, by['building'])]
     done = dict(zip([j[0] for j in jobs], forked(jobs, run_job, range(len(jobs)), workers)))
-    layers = [Layer(cls[0], cls[1], AREA, done[cls]) for cls, *_ in jobs if isinstance(cls, tuple)]
+    layers = [Layer(cls[0], cls[1], AREA, done[cls]) for cls, *_ in jobs if isinstance(cls, tuple) and isinstance(cls[0], int)]
     if roads:
         layers.append(Layer(ROAD_LAYER, ROAD_CLASS, AREA, done['roads']))
     hard = None
-    if 'blocks' in done:
-        print('buildings: %d footprints in, %d blocks' % (len(by['building']), len(done['blocks'])))
-        layers.append(Layer(*BLD, AREA, done['blocks'], floors))
+    if len(floor_groups) > 1:
+        total_blocks = sum(len(done[('blocks', fl_i)]) for fl_i, _ in floor_groups)
+        print('buildings: %d footprints in, %d blocks across %d floor group(s)'
+              % (len(by['building']), total_blocks, len(floor_groups)))
+        for fl_i, _ in floor_groups:
+            if done[('blocks', fl_i)]:
+                layers.append(Layer(*BLD, AREA, done[('blocks', fl_i)], fl_i))
         if dense:
-            hard = Layer(*BLD, AREA, done['hard'], floors)
+            hard_polys = [p for fl_i, _ in floor_groups for p in done[('hard', fl_i)]]
+            hard = Layer(*BLD, AREA, hard_polys, floors)
+    elif 'blocks' in done:
+        only_fl = floor_groups[0][0] if floor_groups else floors
+        print('buildings: %d footprints in, %d blocks' % (len(by['building']), len(done['blocks'])))
+        layers.append(Layer(*BLD, AREA, done['blocks'], only_fl))
+        if dense:
+            hard = Layer(*BLD, AREA, done['hard'], only_fl)
     cells = set(box_cells(*map(float, bbox.split(',')))) if bbox else set()
     if cellpath:
         import json
