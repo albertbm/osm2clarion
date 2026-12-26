@@ -103,7 +103,7 @@ import cws_sys
 import clarion_profile
 
 GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'background', 'consent', 'cws', 'label', 'check']
-AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'cameras', 'icons', 'icode', 'addr', 'inter', 'point', 'ev', 'frway', 'master',
+AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'cameras', 'icons', 'icode', 'addr', 'inter', 'point', 'ev', 'frway', 'zcode', 'house', 'master',
               'card', 'neighbours', 'font', 'cws', 'check']
 
 
@@ -428,6 +428,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         return os.path.join(recipe[0], 'countries', str(P.country), name)
     signs = {c: j(c + '.signs.json') for c in cells}
     addr_dir, inter_dir, point_dir, ev_dir, frway_dir = j('addr'), j('inter'), j('point'), j('ev'), j('frway')
+    zcode_dir, house_dir = j('zcode'), j('house')
     addr_area = addr_area or area
     if addr_area not in areas:
         raise SystemExit('--addr-area %s: the profile has no such area' % addr_area)
@@ -763,6 +764,42 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         run(tool('addr/build_inter.py'), inter_dir, '--profile', prof, '--card', base, '--roads', roads, *streets_arg,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in own_cells])
 
+    def _qy8_bbox():
+        ab = A.get('bbox')
+        if ab and len(ab) == 4:
+            return (float(ab[0]), float(ab[1]), float(ab[2]), float(ab[3]))
+        gb = P.raw.get('grid', {}).get('bbox')
+        if isinstance(gb, dict):
+            return (float(gb['lon_min']), float(gb['lat_min']), float(gb['lon_max']), float(gb['lat_max']))
+        return (-10.0, 35.0, 35.0, 72.0)
+
+    def _qy8_boundary():
+        for cand in (js('area_boundary.wkb'), js('icons', 'boundary.wkb'), js('bg-inside.wkb')):
+            if os.path.isfile(cand):
+                return cand
+        return None
+
+    def _run_qy8_extra(step, dest_dir, **extra_kw):
+        import qy8_extras_bridge
+        exe = qy8_extras_bridge.find_binary()
+        if exe is None:
+            print('skipping QY8 %s: qy8-extras binary not found (build rust/qy8-extras to enable)' % step)
+            return False
+        same_base()
+        cnum = qy8_extras_bridge.country_ordinal(base, P.country)
+        qy8_extras_bridge.run_step(
+            step,
+            card=base,
+            pbf=need_osm(),
+            out_dir=dest_dir,
+            country_num=cnum,
+            bbox=_qy8_bbox(),
+            binary=exe,
+            boundary=_qy8_boundary(),
+            **extra_kw,
+        )
+        return True
+
     def point():
         if os.path.isdir(point_dir):
             shutil.rmtree(point_dir)
@@ -770,7 +807,10 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             print('the profile sets no [build] point; the card keeps its POI files')
             return
         if not P.fmt.refer_v5:
-            print('POINT is written for X08-02 cards only; on %s POI search keeps the card\'s old data' % P.fmt.name)
+            if B.get('qy8_extras'):
+                _run_qy8_extra('poi', point_dir, tiles=[os.path.join(outmap, c + '.DAT') for c in own_cells])
+            else:
+                print('POINT is written for X08-02 cards only (set [build] qy8_extras = true to use qy8-extras); on %s POI search keeps the card\'s old data' % P.fmt.name)
             return
         same_base()
         os.makedirs(point_dir)
@@ -791,6 +831,12 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         if not B.get('ev'):
             print('the profile sets no [build] ev; the card keeps its charging stations')
             return
+        if not P.fmt.refer_v5:
+            if B.get('qy8_extras'):
+                _run_qy8_extra('ev', ev_dir)
+            else:
+                print('EV is written for X08-02 cards only (set [build] qy8_extras = true to use qy8-extras); on %s charging stations keep the card\'s old data' % P.fmt.name)
+            return
         same_base()
         os.makedirs(ev_dir)
         stations = os.path.join(ev_dir, 'stations.json')
@@ -809,6 +855,18 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         if not B.get('frway'):
             print('the profile sets no [build] frway; the card keeps its motorway entrance and exit list')
             return
+        if not P.fmt.refer_v5:
+            if B.get('qy8_extras'):
+                _run_qy8_extra(
+                    'frway',
+                    frway_dir,
+                    refs=B.get('frway_refs'),
+                    tiles=[os.path.join(outmap, c + '.DAT') for c in own_cells],
+                    shapes=[shapes[c] for c in own_cells],
+                )
+            else:
+                print('FRWAY is written for X08-02 cards only (set [build] qy8_extras = true to use qy8-extras); on %s motorway exits keep the card\'s old data' % P.fmt.name)
+            return
         same_base()
         os.makedirs(frway_dir)
         ramps = os.path.join(frway_dir, 'ramps.json')
@@ -818,6 +876,31 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             run(tool('extract_frway.py'), need_osm(), ramps, *(['--refs', B['frway_refs']] if B.get('frway_refs') else []))
         run(tool('addr/build_frway.py'), frway_dir, '--profile', prof, '--card', base, '--ramps', ramps, *streets_arg,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in own_cells], '--shapes', *[shapes[c] for c in own_cells])
+
+    def zcode():
+        """Postcodes (REFER001 ZCODE) of the country, opt-in via [build] zcode on QY8."""
+        if os.path.isdir(zcode_dir):
+            shutil.rmtree(zcode_dir)
+        if not B.get('zcode'):
+            print('the profile sets no [build] zcode; the card keeps its postcodes')
+            return
+        if P.fmt.refer_v5:
+            print('ZCODE in area mode is currently built for X08-03 via qy8-extras; keeping %s postcodes' % P.fmt.name)
+            return
+        _run_qy8_extra('zcode', zcode_dir)
+
+    def house():
+        """Building-scale 3D maps (HOUSE001) of the country, opt-in via [build] house = "cities"|"full" on QY8."""
+        if os.path.isdir(house_dir):
+            shutil.rmtree(house_dir)
+        mode_val = B.get('house')
+        if mode_val not in ('cities', 'full'):
+            print('the profile sets no [build] house; the card keeps its building maps')
+            return
+        if P.fmt.refer_v5:
+            print('HOUSE001 in area mode is currently built for X08-03 via qy8-extras; keeping %s buildings' % P.fmt.name)
+            return
+        _run_qy8_extra('house', house_dir, house_mode=mode_val, floors=int(B.get('house_floors', 1)))
 
     def icode():
         """The country's area tree (regions down to settlements) written anew from OSM, where the
@@ -865,15 +948,22 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         return files, index
 
     def own_card():
-        """What the addr, inter, point, ev and frway steps left for the card: {card path: file} and {DIR:NAME: plain
-        size}. Only of the steps the profile has on: what an earlier run with ev or frway on left in
-        the work folder does not go onto a card resumed with it off."""
+        """What the addr, inter, point, ev, frway, zcode and house steps left for the card: {card path: file}
+        and {DIR:NAME: plain size}. Only of the steps the profile has on: what an earlier run with ev or frway
+        on left in the work folder does not go onto a card resumed with it off."""
+        import qy8_extras_bridge
+        has_extras_bin = qy8_extras_bridge.find_binary() is not None
+        want_qy8_extras = bool(B.get('qy8_extras')) and has_extras_bin
+        want_house = B.get('house') in ('cities', 'full')
         files, index = {}, {}
         for d, wanted, step in ((addr_dir, has_addr, 'addr'), (inter_dir, B.get('inter'), 'inter'),
-                                (point_dir, B.get('point') and P.fmt.refer_v5, 'point'), (ev_dir, B.get('ev'), 'ev'),
-                                (frway_dir, B.get('frway'), 'frway'),
+                                (point_dir, B.get('point') and (P.fmt.refer_v5 or want_qy8_extras), 'point'),
+                                (ev_dir, B.get('ev') and (P.fmt.refer_v5 or want_qy8_extras), 'ev'),
+                                (frway_dir, B.get('frway') and (P.fmt.refer_v5 or want_qy8_extras), 'frway'),
+                                (zcode_dir, B.get('zcode') and not P.fmt.refer_v5 and has_extras_bin, 'zcode'),
+                                (house_dir, want_house and not P.fmt.refer_v5 and has_extras_bin, 'house'),
                                 (icode_dir, want_icode, 'icode')):
-            if step in ('ev', 'frway', 'icode') and not wanted:
+            if step in ('point', 'ev', 'frway', 'zcode', 'house', 'icode') and not wanted:
                 continue
             try:
                 with open(os.path.join(d, 'card.json')) as f:
@@ -893,8 +983,20 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
 
     def master():
         same_base()
+        extra_house = []
+        new_house = {p.upper() for p in addr_card()[0] if p.upper().startswith('HOUSE001/') and p.upper().endswith('.DAT')}
+        if new_house:
+            import fatread
+            base_house = set()
+            with fatread.Fat32(base) as fs:
+                for p, sz, _, _ in fs.walk():
+                    up = p.strip('/').upper()
+                    if sz is not None and up.startswith('HOUSE001/') and up.endswith('.DAT'):
+                        base_house.add(up)
+            extra_house = ['--house-count', str(len(base_house | new_house))]
         run(tool('make_mmain.py'), '--profile', prof, os.path.join(fac, 'MMAIN001.DAT'), mmain, *tiles(),
-            '--lev', lev_out, *(['--map-year', str(B['map_year'])] if B.get('map_year') is not None else []))
+            '--lev', lev_out, *extra_house,
+            *(['--map-year', str(B['map_year'])] if B.get('map_year') is not None else []))
 
     part = out + '.partial'
     map_files = lambda: [('MAPAL001/' + os.path.basename(t), t) for t in tiles()] + \
@@ -998,7 +1100,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             elif fn.startswith('INTER'):
                 # every crossing lands on a node both streets' shapes share
                 checks.append((1, tool('inter_resolve.py'), part, '--cells', ','.join(cells), '--only', fn, *land))
-            elif fn.startswith('POINT'):
+            elif fn.startswith('POINT') and P.fmt.refer_v5:
                 # every place lands on a link of our roads, and the search frames hold every place
                 checks.append((1, tool('point_resolve.py'), part, '--only', fn, *land))
         return checks
@@ -1090,9 +1192,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         os.replace(part, out)
         print('checked; card renamed to', out)
 
-    search = [('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway)]
+    search = [('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway), ('zcode', zcode), ('house', house)]
     if recipe:
-        search = [(n, kept_search(n, d, fn)) for (n, fn), d in zip(search, (addr_dir, inter_dir, point_dir, ev_dir, frway_dir))]
+        search = [(n, kept_search(n, d, fn)) for (n, fn), d in zip(search, (addr_dir, inter_dir, point_dir, ev_dir, frway_dir, zcode_dir, house_dir))]
     if host:
         return search + [('files', own_card), ('checks', search_checks)]
     joined = [('%s.%s' % (Q.name, n), sub[n]) for Q, _, _, sub in others for n, _ in search]

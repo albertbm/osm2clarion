@@ -46,6 +46,9 @@ def main():
     year = None
     if '--map-year' in argv:
         i = argv.index('--map-year'); year = int(argv[i + 1]); del argv[i:i + 2]
+    house_count = None
+    if '--house-count' in argv:
+        i = argv.index('--house-count'); house_count = int(argv[i + 1]); del argv[i:i + 2]
     args = argv
     src, dest, tiles = args[0], args[1], args[2:]
     d = bytearray(open(src, 'rb').read())
@@ -69,6 +72,8 @@ def main():
                 cnt = struct.unpack('>H', e[2:])[0]
             else:
                 _, cnt = totals.get((sid, level), (typ, 0))
+            if house_count is not None and house_count > 0 and (sid, level) == (5, 0):
+                cnt = house_count
             out += struct.pack('>BBH', level, typ, cnt)
             print(f'section {sid} level {level} type {typ:#x}: {struct.unpack(">H", e[2:])[0]} -> {cnt}')
     d[0x1ac:0x1ac + len(out)] = out
