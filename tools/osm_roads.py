@@ -136,10 +136,14 @@ def within_reach(road, chain, cap: float = JOIN_CAP_M):
 def joiner(tags, hw):
     """Whether a way the filter leaves out may join a cut-off road to the net.
 
-    A service way or a track, with no access tag that shuts out a car going there."""
-    if hw not in ('service', 'track') or tags.get('area') == 'yes': return False
+    A service way or a track, with no access tag that shuts out a car going there, and a
+    private road of any class: of the 226 private ways that alone lead to a cut-off part of
+    Finland's roads, the 2014 QY7 card has 180 as plain roads on its net and 37 not at all.
+    A way tagged no stays out."""
+    if tags.get('area') == 'yes': return False
     said = next((tags[k] for k in ACCESS if k in tags), None)
-    return said is None or said in JOIN_OPEN
+    if said == 'private': return hw in DRIVE or hw in ('service', 'track')
+    return hw in ('service', 'track') and (said is None or said in JOIN_OPEN)
 
 
 def joiners(kept, spare, cap: float = JOIN_CAP_M, every=None, landed=None, land_cap=None):
