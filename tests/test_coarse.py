@@ -857,6 +857,12 @@ class TestLiftLess(unittest.TestCase):
         fa_encode.LIFT_ROUTES, fa_encode.LIFT_SECONDARY = frozenset(), True
         self.assertEqual(fa_encode.coarse_levels('secondary', '428'), (4,))
 
+    def test_denmark_lifts_the_routes_the_stock_card_has_whole(self):
+        # 501 is the road the Odden ferry lands on in Aarhus
+        P = clarion_profile.load('denmark')
+        self.assertEqual(P.lift_routes, {'151', '153', '154', '170', '501'})
+        self.assertFalse(P.lift_secondary)
+
     def test_the_profile_keys(self):
         P = clarion_profile.load('iceland')
         self.assertFalse(P.lift_secondary)
