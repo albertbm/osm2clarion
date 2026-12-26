@@ -209,11 +209,19 @@ class FerryEnds(unittest.TestCase):
         self.assertEqual(picked, [(0, 0, 1)])
         self.assertEqual(landed, [100])
 
-    def test_an_end_on_a_road_or_on_another_ferry_needs_nothing(self):
+    def test_an_end_on_a_road_or_on_another_ferry_at_sea_needs_nothing(self):
         kept = self.NET + [ferry(3, 60), ferry(60, 1)]
         landed = []
-        self.assertEqual(osm_roads.joiners(kept, [track(60, 2, m=10)], landed=landed)[0], [])
+        self.assertEqual(osm_roads.joiners(kept, [track(70, 2, m=10)], landed=landed)[0], [])
         self.assertEqual(landed, [])
+
+    def test_a_quay_where_ferries_meet_is_landed(self):
+        # Eckerö: three ferry ways end on one node of the quay's service way, 200 m from the road
+        kept = self.NET + [ferry(80, 60), ferry(60, 81), ferry(60, 82)]
+        landed = []
+        picked, _, _ = osm_roads.joiners(kept, [track(60, 70, m=120), track(70, 2, m=80)], landed=landed)
+        self.assertEqual(picked, [(0, 0, 1), (1, 0, 1)])
+        self.assertEqual(sorted(landed, key=str), [200, None, None, None])
 
     def test_no_road_within_the_cap(self):
         kept = self.NET + [ferry(3, 60), ferry(1, 80)]
