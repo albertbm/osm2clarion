@@ -863,6 +863,11 @@ class TestLiftLess(unittest.TestCase):
         self.assertEqual(P.lift_routes, {'151', '153', '154', '170', '501'})
         self.assertFalse(P.lift_secondary)
 
+    def test_sweden_lifts_the_route_the_stock_card_has_whole(self):
+        # 274 carries the Vaxholm ferries
+        self.assertEqual(clarion_profile.load('sweden').lift_routes, {'274'})
+        self.assertEqual(clarion_profile.load('norway').lift_routes, set())
+
     def test_the_profile_keys(self):
         P = clarion_profile.load('iceland')
         self.assertFalse(P.lift_secondary)
