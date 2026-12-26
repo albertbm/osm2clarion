@@ -12,10 +12,13 @@ def clone(src, dst):
     """A 16 GB card in a moment on APFS (cp -c) or btrfs/XFS (--reflink); a plain copy
     elsewhere. The copy is made writable, since bases are kept read-only."""
     os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
-    flag = '-c' if sys.platform == 'darwin' else '--reflink=always'
-    if subprocess.run(['cp', flag, src, dst], stderr=subprocess.DEVNULL).returncode:
+    if sys.platform == 'win32':
         shutil.copyfile(src, dst)
-    os.chmod(dst, 0o644)
+    else:
+        flag = '-c' if sys.platform == 'darwin' else '--reflink=always'
+        if subprocess.run(['cp', flag, src, dst], stderr=subprocess.DEVNULL).returncode:
+            shutil.copyfile(src, dst)
+        os.chmod(dst, 0o644)
 
 
 def sha256(path):

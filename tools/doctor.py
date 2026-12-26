@@ -96,7 +96,7 @@ def check_tools(pins, which=shutil.which, py=sys.version_info, uv_version=None):
     else:
         out.append(Result(WARN, 'uv', 'uv is not installed; it sets up the right Python and libraries',
                           'Install it from https://docs.astral.sh/uv/ and run builds as `uv run build.py ...`.'))
-    if not which('cp'):
+    if sys.platform != 'win32' and not which('cp'):
         out.append(Result(FAIL, 'cp', 'cp is not on the path; the build copies the base card with it',
                           'Install the system file tools (coreutils).'))
     if not which('git'):

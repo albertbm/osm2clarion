@@ -2119,7 +2119,8 @@ def drawn_ahead(areas, parcels, jobs):
     """redraw's draw_only result of each record, in order. The shapes of a record depend on no
     other record, so `jobs` processes work them out side by side; the names, which keep clear
     of the ones placed before, stay with the caller, in order."""
-    if len(parcels) < 2:
+    import sys
+    if len(parcels) < 2 or sys.platform == 'win32':
         return (None for _ in parcels)
     import concurrent.futures
     import multiprocessing

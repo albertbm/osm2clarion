@@ -321,7 +321,8 @@ _SHARED = None   # what forked workers read instead of having it pickled to them
 def forked(shared, fn, items, workers):
     """fn(shared, item) for each item, in order, over forked processes that inherit `shared`."""
     global _SHARED
-    if workers <= 1 or len(items) <= 1:
+    import sys
+    if workers <= 1 or len(items) <= 1 or sys.platform == 'win32':
         return [fn(shared, i) for i in items]
     import multiprocessing
     _SHARED = shared

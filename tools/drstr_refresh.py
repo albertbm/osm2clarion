@@ -41,7 +41,7 @@ def refresh(img, entries):
         rec = [r for r in dir_records(drs_data) if r['name'] == d][0]
         new = sorted(set(sz) - {n for n, _t, _s in children(drs_data, rec)})
         if new:
-            drs_data = add(drs_data, d, [(n, sz[n]) for n in new])[0]
+            drs_data = add(drs_data, d, [(n, sz[n]) for n in new], last='LEV3456R.DAT' if d == 'MAPAL001' else None)[0]
         drs_data = set_sizes(drs_data, d, sz)
     ed.write('', 'DRSTR001.DAT', drs_data)
     free = ed.close()
