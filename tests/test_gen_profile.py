@@ -56,6 +56,7 @@ class TestRoundTrip(unittest.TestCase):
             hand = tomllib.load(f)
         got = parsed(finland())
         hand['roads'].pop('level5_routes')      # read off the card country by country, not generated
+        hand['roads'].pop('cut_off_named')      # looked up in OSM part by part
         for key in ('frway', 'frway_refs', 'frway_names'):      # the routes a card lists differ by country
             hand['build'].pop(key)
         for key in ('name', 'description', 'country', 'format', 'build', 'source', 'roads', 'targets'):

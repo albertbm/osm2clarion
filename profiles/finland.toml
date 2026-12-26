@@ -72,6 +72,18 @@ lift_routes = []           # route numbers that go on level 4 whatever their cla
 level5_routes = ["92"]
 speed_unit = "km/h"
 
+# Parts over 5 km with no way in by car, by one of their ways (see iceland.toml).
+[roads.cut_off_named]
+299628519 = "19.9 km at 61.75N 28.62E: OSM has no road or ferry to it"
+435024338 = "18.5 km at 62.86N 26.21E: OSM has no road or ferry to it"
+170980750 = "15.1 km at 60.18N 22.10E: OSM has no road or ferry to it"
+266133200 = "12.3 km at 60.34N 26.19E: OSM has no road or ferry to it"
+515921241 = "10.5 km at 63.00N 25.84E: the way in is a foot or cycle way"
+121380759 = "7.4 km at 61.76N 26.71E: OSM has no road or ferry to it"
+379339218 = "7.3 km at 61.84N 30.06E: OSM has no road or ferry to it"
+524006235 = "5.2 km at 59.98N 23.91E: OSM has no road or ferry to it"
+302627228 = "5.0 km at 61.95N 29.51E: OSM has no road or ferry to it"
+
 [addr]
 # source = "register": the address CSV at [data] addresses, in the layout `register` names.
 # source = "osm": addr:* tags of the OSM extract, inside `box`.
