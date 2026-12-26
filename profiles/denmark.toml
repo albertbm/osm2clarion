@@ -51,7 +51,8 @@ l2_classes = "wide"
 l2_simplify_metres = 5
 l2_graph = true
 lift_secondary = false
-lift_routes = []
+# secondary routes the 2014 QY7 card has whole on level 4 (100% of their km on tile B50R060R; the other 3-digit routes 10%)
+lift_routes = ["151", "153", "154", "170", "501"]
 speed_unit = "km/h"
 
 [addr]
