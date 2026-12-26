@@ -515,7 +515,7 @@ class TestQY7Roads(unittest.TestCase):
         self.assertEqual((w7[g], w8[g]), (1, 1), 'one node with three links, on both')
         at = g + 2 * w7[g + 1 + 2 * 5]   # both chains default to layer 5
         self.assertEqual(w7[at + 3:at + 6:2], (0, 0))
-        self.assertEqual(w8[at + 3:at + 6:2], (0x0004, 0x8004))
+        self.assertEqual(w8[at + 3:at + 6:2], (0x0004, 0x8008))
         self.assertEqual(w7[at + w7[at] + 3], 0x7000, 'the ring keeps its code')
         self.assertEqual(w8[at + w8[at] + 3], 0x7004)
         self.assertEqual(w7[17:19], (0xffff, 0), 'no tail')

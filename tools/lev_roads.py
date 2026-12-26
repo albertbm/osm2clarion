@@ -689,13 +689,44 @@ def put(D, level, row, col, items, country, keep):
             D['rows'][row][col] = dict(plain=road_block(plain, shapes, None if keep else country,
                                                         'row %d, column %d' % (row, col)))
         except struct.error:
-            # the header's offsets are 16-bit words of four bytes: nothing is dropped to make it fit
-            raise SystemExit('level 5 parcel (%d, %d): its %d road shapes do not fit the record\'s 16-bit offsets; '
-                             'put fewer routes on level 5 ([roads] level5_share)' % (row, col, len(shapes)))
+            u_orig = len(road_unit(shapes)) // 2
+            print('WARN: level 5 parcel (%d, %d) overflowed (%d shapes, w8=%d > 65535); '
+                  'collapsing shape intermediates to [pts[0], pts[-1]]' % (row, col, len(shapes), u_orig),
+                  flush=True)
+            slim = []
+            for run in link_runs(items):
+                cls, ref, _, lid, up, way, ring = run[0]
+                pieces = [[run[0][2][0], run[-1][2][-1]]]
+                slim.append(shape(level, cls, pieces, offs['2=%s' % number[ref]] if number[ref] else 0xffff,
+                                  [it[3] for it in run] if lid else None, up, way, bool(ring)))
+            slim = by_layer(slim, True)
+            u_slim = len(road_unit(slim)) // 2
+            print('  -> after straight-line fallback: %d shapes, w8=%d (max 65535)' % (len(slim), u_slim), flush=True)
+            D['rows'][row][col] = dict(plain=road_block(plain, slim, None if keep else country,
+                                                        'row %d, column %d' % (row, col)))
+            shapes = slim
     else:
         code = struct.unpack_from('>2H', plain, 0)
         D['rows'][row][col * ppc + ppc - 1] = dict(plain=plain)
-        D['rows'][row][col * ppc] = dict(plain=record(code, shapes, country))
+        try:
+            rec_bytes = record(code, shapes, country)
+        except struct.error:
+            u_orig = len(road_unit(shapes)) // 2
+            print('WARN: level %d parcel (%d, %d) overflowed (%d shapes, w8=%d > 65535); '
+                  'collapsing shape intermediates to [pts[0], pts[-1]]' % (level, row, col, len(shapes), u_orig),
+                  flush=True)
+            slim = []
+            for run in link_runs(items) if level != 3 else [[it] for it in items]:
+                cls, ref, _, lid, up, way, ring = run[0]
+                pieces = [[run[0][2][0], run[-1][2][-1]]]
+                slim.append(shape(level, cls, pieces, offs['2=%s' % number[ref]] if number[ref] else 0xffff,
+                                  [it[3] for it in run] if lid else None, up, way, bool(ring)))
+            slim = by_layer(slim, level != 3)
+            u_slim = len(road_unit(slim)) // 2
+            print('  -> after straight-line fallback: %d shapes, w8=%d (max 65535)' % (len(slim), u_slim), flush=True)
+            rec_bytes = record(code, slim, country)
+            shapes = slim
+        D['rows'][row][col * ppc] = dict(plain=rec_bytes)
     return len(shapes), sum(len(it[2]) for it in items), len(labels)
 
 

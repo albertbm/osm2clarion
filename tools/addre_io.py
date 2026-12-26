@@ -517,7 +517,7 @@ def name_record(name, lat, lon, levels, items=b'', refs=((2, 0x40, 0), (3, 0x40,
         ladder = bytes([len(levels), len(nm) // 2, 0, 0xff]) + struct.pack('>%dH' % len(levels), *levels) + nm
     elif levels:
         ladder = (bytes([len(levels)]) + struct.pack('<%dH' % len(levels), len(nm) // 2, *levels[:-1])
-                  + bytes([levels[-1]]) + nm)
+                  + bytes([levels[-1] if 0 <= levels[-1] < 256 else 0xff]) + nm)
     else:
         ladder = b'\0\0'
     body = (bytes([(4 + len(ref)) // 2, len(items) // 2])

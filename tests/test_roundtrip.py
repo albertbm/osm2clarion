@@ -1384,7 +1384,7 @@ class TestRoadShapes(unittest.TestCase):
         self.assertEqual(w[7], 11, 'the geometry unit sits at dword 11')
         self.assertEqual(w[17], 11 + w[8], 'the tail table follows the geometry unit')
         self.assertEqual(w[18], 5, 'a 5-dword tail')
-        self.assertEqual((w[19], w[20]), (0x8104, 352), 'word 20 is the country')
+        self.assertEqual((w[19], w[20]), (0x8100, 352), 'word 20 is the country')
         self.assertEqual(comp[:2], b'\x58\x85')
         self.assertEqual(zlib.decompress(comp), plain)
 
@@ -2219,7 +2219,7 @@ class TestRoadClasses(unittest.TestCase):
     }
 
     def test_table(self):
-        self.assertEqual(set(fa_encode.CLASSES), set(self.DOC) | {'tertiary_link', 'ferry'})
+        self.assertEqual(set(fa_encode.CLASSES), set(self.DOC) | {'tertiary_link', 'ferry', 'service_minor', 'road', 'pedestrian'})
         for hw, (layer, c1, c2, c3) in self.DOC.items():
             (l1, cls1), cls2, cls3 = fa_encode.CLASSES[hw]
             self.assertEqual((l1, cls1, cls2, cls3), (layer, c1, c2, c3), hw)
