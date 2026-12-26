@@ -135,7 +135,7 @@ class Country:
             run(tool('osm_turns.py'), pbf, ta)
             run(tool('osm_roads.py'), pbf, os.path.join(part, 'roads.json'), '--public', '--relations', rel,
                 '--turns', ta, os.path.join(part, 'turns.json'), '--ramp-names', '--country', str(self.iso),
-                '--cut-at-border', '--ferry-water')
+                '--cut-at-border', '--ferry-water', '--cut-off', os.path.join(part, 'cut_off.json'))
 
         def level5(part):
             run(tool('rd_build.py'), '--profile', self.prof, '--level5-out', os.path.join(part, 'level5.json'),
@@ -178,7 +178,7 @@ class Country:
                 *(['--refs', B['frway_refs']] if B.get('frway_refs') else []),
                 *(['--names', B['frway_names']] if B.get('frway_names') else []))
 
-        made = {'roads': (roads, ['roads.json', 'turns_all.json', 'turns.json']), 'level5': (level5, ['level5.json']),
+        made = {'roads': (roads, ['roads.json', 'turns_all.json', 'turns.json', 'cut_off.json']), 'level5': (level5, ['level5.json']),
                 'bg': (bg, ['bg.pickle', 'inside.wkb']), 'cameras': (cameras, ['cameras.json']),
                 'icons': (icons, ['icons.json', 'chains.json', 'boundary.wkb']), 'pois': (pois, ['pois.json']),
                 'ev': (ev, ['stations.json']), 'frway': (frway, ['ramps.json'])}

@@ -1001,7 +1001,10 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             extracts = [j('bg.pickle')] * os.path.exists(j('bg.pickle'))
         borders = ['--borders', *outlines] if outlines and B.get('coarse_graph') else []
         checks.append((3, tool('card_check.py'), '--card', part, '--base', base, '--cells', ','.join(cells), *redrawn, *borders))
-        checks.append((9, tool('drive_check.py'), '--tiles', *ours, '--lev', lev_cells))
+        # an end on a part a country's own extract has no way in to is the parts rule's, as in a one-country build
+        lists = [q.path('cut_off.json') for q in countries] if recipe else []
+        left = ['--cut-off', *lists, '--profile', prof, *[q.prof for q in countries if q.prof != prof]] if lists else []
+        checks.append((9, tool('drive_check.py'), '--tiles', *ours, '--lev', lev_cells, *left))
         if osm_names() and extracts:
             # every label drawn from OSM reads as its name, letter for letter
             checks.append((4, tool('label_check.py'), '--names', *extracts, '--tiles', *ours, '--lev', lev_out,

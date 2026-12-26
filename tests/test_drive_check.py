@@ -264,6 +264,25 @@ class TestCutOffInTheExtract(unittest.TestCase):
             self.assertEqual(len(g.owned), owned, notes)
         self.assertIn('the parts rule fails on this card', notes[0])
 
+    def test_a_card_of_several_countries_takes_each_ones_list(self):
+        import json, os, tempfile, types
+        from unittest import mock
+        import clarion_profile
+        profs = {'fi': types.SimpleNamespace(cut_off_km=None, cut_off_named={1: 'an island'}),
+                 'se': types.SimpleNamespace(cut_off_km={1: 9.0}, cut_off_named={2: 'a mine'})}
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for name, parts in (('fi', [dict(km=1.0)]), ('se', [dict(km=2.0), dict(km=3.0)])):
+                paths.append(os.path.join(tmp, name + '.json'))
+                with open(paths[-1], 'w') as f: json.dump(parts, f)
+            with mock.patch.object(clarion_profile, 'load', profs.get):
+                cut_off, limits, named = drive_check.cut_off_lists(paths, ['fi', 'se'])
+                self.assertEqual([p['km'] for p in cut_off], [1.0, 2.0, 3.0])
+                # the limits are the first profile's, as card_check.py has them
+                self.assertEqual((limits, named), (None, {1: 'an island', 2: 'a mine'}))
+                self.assertEqual(drive_check.cut_off_lists(paths, None)[1:], (None, None))
+        self.assertEqual(drive_check.cut_off_lists(None, ['fi']), (None, None, None))
+
     def test_metres_off_a_way(self):
         line_ = [[-18.0, 63.0], [-18.0, 63.01]]
         self.assertAlmostEqual(drive_check.off_ways((63.005, -18.0), [line_]), 0.0, places=6)

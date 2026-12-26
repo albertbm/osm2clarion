@@ -178,6 +178,13 @@ class Joiners(unittest.TestCase):
 
 
 
+class OwnParts(unittest.TestCase):
+    def test_a_part_past_the_border_is_not_the_countrys_to_list(self):
+        inside = lambda p: p[0] < 10
+        self.assertTrue(osm_roads.own_part([[(12, 0), (11, 0)], [(11, 0), (9, 0)]], inside))
+        self.assertFalse(osm_roads.own_part([[(12, 0), (11, 0)], []], inside))
+
+
 class QuietFerries(unittest.TestCase):
     """A ferry whose tags say nothing about cars is a car ferry when it runs from road to road."""
 
