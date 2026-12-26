@@ -81,11 +81,55 @@ class JoinLevels(unittest.TestCase):
     def test_a_ferry_end_is_landed_where_the_stock_card_lands_them(self):
         ways = [way(1, 'primary', (0, 0), (50, 0), (100, 0), ref='1'), way(2, 'tertiary', (50, 0), (50, 10)),
                 way(3, 'ferry', (50, 10), (50, 300))]
-        self.assertEqual(self.pick(ways, clarion_format.X08_03)[4], (0, 0, [], 0, 0, 0))
+        self.assertEqual(self.pick(ways, clarion_format.X08_03)[4], (0, 0, [], 0, 0, 0, 0))
         self.assertEqual(levels(ways[1]), ())
         out = self.pick(ways, clarion_format.X08_02)
         self.assertEqual((out[4][0], out[4][3]), (1, 1))
         self.assertEqual(levels(ways[1]), (4,))
+
+    def test_a_ferry_between_roads_off_level_4_comes_off_it(self):
+        # Finland's 180 in the Turku archipelago: a secondary road, level 2 only, over two ferries
+        ways = [way(1, 'primary', (0, 0), (100, 0), ref='1'), way(2, 'secondary', (100, 0), (100, 80), ref='180'),
+                way(3, 'ferry', (100, 80), (100, 90), ref='180'), way(4, 'secondary', (100, 90), (100, 200), ref='180'),
+                way(5, 'ferry', (100, 200), (100, 205), ref='180'), way(6, 'secondary', (100, 205), (100, 300), ref='180')]
+        out = self.pick(ways)
+        self.assertEqual(out[4][6], 2)
+        self.assertEqual([levels(w) for w in ways], [(5, 4), (), (), (), (), ()])
+        # the QY8 stock card was not measured: there every ferry stays
+        self.assertEqual(self.pick(ways, clarion_format.X08_03)[4][6], 0)
+        self.assertEqual(levels(ways[2]), (4,))
+
+    def test_a_ferry_between_two_level_4_roads_stays(self):
+        ways = [way(1, 'primary', (0, 0), (100, 0), ref='1'), way(3, 'ferry', (100, 0), (100, 50)),
+                way(2, 'primary', (100, 50), (100, 400), ref='2')]
+        out = self.pick(ways)
+        self.assertEqual(out[4][6], 0)
+        self.assertIn(4, levels(ways[1]))
+
+    def test_ferry_ways_that_meet_at_sea_are_one_line(self):
+        ways = [way(1, 'primary', (0, 0), (100, 0), ref='1'), way(3, 'ferry', (100, 0), (100, 50)),
+                way(4, 'ferry', (100, 50), (100, 90)), way(2, 'primary', (100, 90), (100, 400), ref='2')]
+        self.assertEqual(self.pick(ways)[4][6], 0)
+        # with a street at the far end it is a ferry to an island, in two ways
+        ways[3] = way(2, 'tertiary', (100, 90), (100, 400))
+        self.assertEqual(self.pick(ways)[4][6], 2)
+        self.assertEqual([levels(w) for w in ways[1:3]], [(), ()])
+
+    def test_a_ferry_that_leaves_the_set_stays(self):
+        # one end abroad, or in water past the border: nothing says what road it lands on there
+        ways = [way(1, 'primary', (0, 0), (100, 0), ref='1'), way(2, 'tertiary', (100, 0), (100, 900)),
+                way(3, 'ferry', (100, 900), (100, 990)), way(4, 'ferry', (100, 990), (100, 1500))]
+        out = self.pick(ways)
+        self.assertEqual(out[4][6], 0)
+        self.assertEqual([4 in levels(w) for w in ways[2:]], [True, True])
+
+    def test_no_road_is_put_on_level_4_to_land_a_ferry_that_comes_off_it(self):
+        # the quay at (100, 10) is 1 km from road 1, the far quay lands on a street with no level-4 road near
+        ways = [way(1, 'primary', (0, 0), (100, 0), ref='1'), way(2, 'tertiary', (100, 0), (100, 10)),
+                way(3, 'ferry', (100, 10), (100, 300)), way(4, 'tertiary', (100, 300), (100, 900))]
+        out = self.pick(ways)
+        self.assertEqual((out[4][0], out[4][3], out[4][6]), (0, 0, 1))
+        self.assertEqual([levels(w) for w in ways], [(5, 4), (), (), ()])
 
     def test_a_one_way_joiner_takes_the_way_back_with_it(self):
         # Finland's 180 through Parainen: the two arms of a divided stretch, one way each
