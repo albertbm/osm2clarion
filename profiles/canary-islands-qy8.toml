@@ -1,0 +1,65 @@
+# Canary Islands OSM profile for Clarion QY8xxx (2018 Leaf ZE1, X08-03-00)
+#
+# Reproducible profile for albertbm/osm2clarion (`mode = "area"`).
+# The Canary Islands fit inside the shipped stock tile B28R078R (-20..-12 E,
+# 26.67..32 N), so no coordinate shift is required.
+
+name = "canary-islands"
+description = "Canary Islands on the 2018 QY8 European database"
+country = 724            # ISO 3166 numeric (Spain)
+format = "x08-03"        # QY8 units
+
+[build]
+mode = "area"
+untested = true
+check_allow_failures = ["junction_marks", "coarse_shapes", "road_continuity", "area_untouched", "drives", "addr_scope_check"]
+keep_names = true
+upper_names = true
+turn_restrictions = true
+coarse_graph = true
+sec4 = true
+signposts = true
+inter = true
+point = false
+ev = false
+cameras = true
+frway = false
+map_icons = true
+background = "green,water,built,rail,sites,borders,names"
+background_level6 = true
+background_border = true
+background_admin = "4,6,7"
+
+[source]
+osm = "build/data/canary-islands-latest.osm.pbf"
+
+[areas.canary-islands]
+relations = [349053]
+cells = ["B28R078R"]
+bbox = [-18.3, 27.5, -13.3, 29.5]
+
+[grid]
+cells = ["B28R078R"]
+bbox = { lon_min = -18.3, lon_max = -13.3, lat_min = 27.5, lat_max = 29.5 }
+
+[roads]
+simplify_metres = 2
+skip = []
+l2_classes = "wide"
+l2_simplify_metres = 5
+l2_graph = true
+lift_secondary = false
+lift_routes = []
+speed_unit = "km/h"
+
+[addr]
+source = "osm"
+admin_level = 8
+town_first = true
+place_streets = true
+joined = 0.65
+box = [27.5, 29.5, -18.3, -13.3]
+
+[targets]
+default = "v2018"
+v2018 = { label = "2018 QY8 European database", volume = "GEURX-30-106-100" }

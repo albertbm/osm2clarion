@@ -476,9 +476,120 @@ def main():
         trim('bare roads')
         ents = sorted(ents + bare, key=lambda e: (e['key'], e['ladder'], e['town'] or ''))
 
-    out, keys, blocks = addr_links.addre_mixed(
-        ents, lambda e: e['ladder'], lambda n: addr_links.word_keys(addre_io.fold_key(n).upper()),
-        frames.addre_prefix(P.bounds, version, fmt), frames.addre_df(fmt), ordinal, len(labels) - 2, fmt=fmt, shorten=fmt.refer_v5)
+    def _parcel_in_cells(la, lo, squares):
+        c = (((la >> 15) & 1) << 8) | (lo >> 8)
+        y = (((la >> 8) & 0x7f) << 1) | ((la >> 7) & 1)
+        x = (c << 1) | ((lo >> 7) & 1)
+        return any(cy <= y < cy + 8 and cx <= x < cx + 8 for cy, cx in squares)
+
+    def _merge_stock_addre(old_addre, new_ents, squares):
+        import struct as _struct
+        groups = []
+        cur_grp = None
+        for oi, r in enumerate(old_addre.names):
+            rec = addre_io.parse_name_record(r, fmt)
+            if rec['name'] is not None or cur_grp is None:
+                cur_grp = (rec['name'] or '', [], False)
+                groups.append(cur_grp)
+            hit = _parcel_in_cells(rec['lat'], rec['lon'], squares)
+            if hit:
+                groups[-1] = (groups[-1][0], groups[-1][1], True)
+            groups[-1][1].append(oi)
+        kept_groups = [(nm, idxs) for nm, idxs, hit in groups if not hit and nm]
+        if not kept_groups:
+            return None, 0, 0
+        kw = old_addre.kw
+        cr = old_addre.cr
+        merged_names = []
+        idx_of = {}
+        range_idx_of = {}
+        for i, e in enumerate(new_ents):
+            if 'ranges' in e:
+                idxs = []
+                for j, r in enumerate(e['ranges']):
+                    idxs.append(len(merged_names))
+                    merged_names.append(addre_io.name_record(
+                        e['name'] if j == 0 else '', r['la'], r['lo_word'],
+                        e['ladder'] if j == 0 else (),
+                        b''.join(addre_io.house_item(it['first'], it['last'], it['flag']) for it in r['items']),
+                        refs=r['refs'], flags=0x18 if j == 0 else 0x19, fmt=fmt))
+                range_idx_of[i] = idxs
+            else:
+                idx_of[i] = len(merged_names)
+                merged_names.append(addre_io.name_record(
+                    e['name'], e['link']['la'], e['link']['lo'], e['ladder'],
+                    addr_links.house_items(e['nums']), refs=e['link']['refs'], fmt=fmt))
+        bykey = collections.defaultdict(list)
+        for i, e in enumerate(new_ents):
+            for u, later in addr_links.word_keys(addre_io.fold_key(e['name']).upper(), kw=kw):
+                if kw == 1 and not u.isascii():
+                    continue
+                if i in range_idx_of:
+                    for j, ni in enumerate(range_idx_of[i]):
+                        r = e['ranges'][j]
+                        fl = (0x4000 if later else 0) | (0x8000 if j else 0)
+                        bykey[u].append(addre_io.range_record(fl, r['lo'], r['hi'], ni, e['ladder']))
+                else:
+                    bykey[u].append(addre_io.street_record(0x4000 if later else 0, idx_of[i], e['ladder']))
+        old_to_new = {}
+        old_ni_to_grp = {}
+        for gi, (_nm, idxs) in enumerate(kept_groups):
+            for oi in idxs:
+                old_to_new[oi] = len(merged_names)
+                old_ni_to_grp[oi] = gi
+                merged_names.append(old_addre.names[oi])
+        grp_rows = collections.defaultdict(list)
+        grp_seen = collections.defaultdict(set)
+        for si in range(old_addre.nsrec):
+            cur = old_addre.srec(si)
+            rel, flags, lo, hi, old_ni = _struct.unpack_from('>HHHHI', cur)
+            if old_ni not in old_to_new:
+                continue
+            own_lad = old_addre.srec_pre if si == 0 else old_addre.srec(si - 1)[12:22]
+            new_ni = old_to_new[old_ni]
+            gi = old_ni_to_grp[old_ni]
+            sig = (rel, flags & ~0x4000, lo, hi, new_ni, own_lad)
+            if sig not in grp_seen[gi]:
+                grp_seen[gi].add(sig)
+                grp_rows[gi].append(sig)
+        kept_names_cnt = len(old_to_new)
+        for gi, (nm, _idxs) in enumerate(kept_groups):
+            rows_for = grp_rows.get(gi)
+            if not rows_for:
+                continue
+            rows_for.sort(key=lambda x: (x[4], x[1] & 0x8000))
+            folded = addre_io.fold_key(nm).upper()
+            for u, later in addr_links.word_keys(folded, kw=kw):
+                if kw == 1 and not u.isascii():
+                    continue
+                for rel, base_fl, lo, hi, new_ni, own_lad in rows_for:
+                    fl = base_fl | (0x4000 if later else 0)
+                    bykey[u].append(_struct.pack('>HHHHI', rel, fl, lo, hi, new_ni) + own_lad)
+        merged_keys, merged_srecs = [], []
+        for u in sorted(bykey):
+            start = len(merged_srecs)
+            merged_srecs.extend(bykey[u])
+            merged_keys.append((u, start, len(merged_srecs) - start))
+        if fmt.refer_v5 and kw == 1:
+            merged_keys = [(u, f, n) for u, (_, f, n) in zip(addr_links.shortest_keys([k[0] for k in merged_keys]), merged_keys)]
+        merged_srecs, pre = addr_links.ladder_first(merged_srecs)
+        dhint, whint = frames.addre_hints(merged_names)
+        merged_out, merged_blocks = addre_io.assemble(
+            frames.addre_prefix(P.bounds, version, fmt), merged_keys, merged_srecs, merged_names,
+            frames.addre_df(fmt), pre, cr, kw, ordinal, len(labels) - 2,
+            maxkey_hint=dhint, namewidth_hint=whint, fmt=fmt)
+        return (merged_out, merged_keys, merged_blocks), len(kept_groups), kept_names_cnt
+
+    import clarion_bg as _cbg_addr
+    rebuilt_squares = [_cbg_addr.tile_cell(c) for c in area['cells']]
+    merged_res, kept_st, kept_nm = _merge_stock_addre(old, ents, rebuilt_squares)
+    if merged_res is not None:
+        out, keys, blocks = merged_res
+        print('preserved outside rebuilt cells: %d stock streets (%d name records)' % (kept_st, kept_nm), flush=True)
+    else:
+        out, keys, blocks = addr_links.addre_mixed(
+            ents, lambda e: e['ladder'], lambda n: addr_links.word_keys(addre_io.fold_key(n).upper()),
+            frames.addre_prefix(P.bounds, version, fmt), frames.addre_df(fmt), ordinal, len(labels) - 2, fmt=fmt, shorten=fmt.refer_v5)
 
     od = Path(a.outdir)
     od.mkdir(parents=True, exist_ok=True)

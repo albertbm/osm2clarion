@@ -64,7 +64,14 @@ class Nodes:
         return out
 
 
-def check_file(card, nodes, d, verbose, codec='latin-1'):
+def _parcel_in_cells(la, lo, squares):
+    c = (((la >> 15) & 1) << 8) | (lo >> 8)
+    y = (((la >> 8) & 0x7f) << 1) | ((la >> 7) & 1)
+    x = (c << 1) | ((lo >> 7) & 1)
+    return any(cy <= y < cy + 8 and cx <= x < cx + 8 for cy, cx in squares)
+
+
+def check_file(card, nodes, d, verbose, codec='latin-1', cell_squares=None):
     """(records, good records, structural failures) of one INTER file."""
     I = inter_io.Inter(d)
     firsts = [inter_io.parse_first(r, codec) for r in I.first]
@@ -79,12 +86,13 @@ def check_file(card, nodes, d, verbose, codec='latin-1'):
             n += 1
             why = []
             if s['more'] != (j > 0): why.append('run flag 0x%02x' % (r[0] >> 3))
-            pt = nodes(s['la'], s['lo'])
-            if pt is None: why.append('no 0x00fa record %04x %04x' % (s['la'], s['lo']))
-            else:
-                here = pt.get((s['x'], s['y']), set())
-                for street in (f['name'], s['name']):
-                    if shape_index.label_text(street.upper()) not in here: why.append('no node of %s at the point (%s)' % (street, ', '.join(sorted(here)) or 'no named node'))
+            if not cell_squares or _parcel_in_cells(s['la'], s['lo'], cell_squares):
+                pt = nodes(s['la'], s['lo'])
+                if pt is None: why.append('no 0x00fa record %04x %04x' % (s['la'], s['lo']))
+                else:
+                    here = pt.get((s['x'], s['y']), set())
+                    for street in (f['name'], s['name']):
+                        if shape_index.label_text(street.upper()) not in here: why.append('no node of %s at the point (%s)' % (street, ', '.join(sorted(here)) or 'no named node'))
             good += not why
             if why or verbose:
                 print('  %-28s x %-28s %04x %04x %4d %4d' % (f['name'], s['name'], s['la'], s['lo'], s['x'], s['y']))
@@ -108,12 +116,17 @@ def check_file(card, nodes, d, verbose, codec='latin-1'):
 
 def main(argv):
     if not argv: sys.exit(__doc__)
+    cell_squares = None
+    if '--cells' in argv:
+        i = argv.index('--cells')
+        cell_squares = [clarion_bg.tile_cell(c) for c in argv[i + 1].split(',') if c]
+        del argv[i:i + 2]
     card = Card(argv[0], take_country(argv)); verbose = '--verbose' in argv
     only = argv[argv.index('--only') + 1:] if '--only' in argv else ()
     nodes = Nodes(card)
     total = ok = 0; fails = 0
     for fn, d in inter_files(card, only).items():
-        n, good, bad = check_file(card, nodes, d, verbose, 'latin-1' if inter_io.Inter(d).packed else 'utf-8')
+        n, good, bad = check_file(card, nodes, d, verbose, 'latin-1' if inter_io.Inter(d).packed else 'utf-8', cell_squares=cell_squares)
         for b in bad[:20]: print('  FAIL ' + b)
         print('%s: %d of %d crossings land on a junction of both streets; %d structural problems' % (fn, good, n, len(bad)))
         total += n; ok += good; fails += len(bad)
