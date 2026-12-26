@@ -160,8 +160,8 @@ def joiners(kept, spare, cap: float = JOIN_CAP_M, every=None, landed=None, land_
     a list, takes each part but the net, joined or not: what the extract says, whatever was picked.
 
     landed, a list, turns on the ferry ends: a kept way that is no road is a ferry, and where
-    one ends on no road and no other ferry, the shortest spare way from there to a road is kept
-    too, up to the cap. The stock card lands every ferry on a road (4 loose ends on its Nordic
+    one ends on no road, the shortest spare way from there to a road is kept too, up to the
+    cap. Where it ends on another ferry and no spare way, the line goes on over open water. The stock card lands every ferry on a road (4 loose ends on its Nordic
     tiles, all at the edge of the tiles read). landed takes (metres, or None with no way within
     the cap) per such end. land_cap is the cap for those ways where it is not the parts' cap."""
     import heapq
@@ -260,7 +260,9 @@ def ferry_ends(kept, spare, at, first, spare_at, n_met, cap, landed):
                 if k >= 0: has_road[k] = 1
         else:
             ferries.update(k for k in {ks[0], ks[-1]} if k >= 0)
-    loose = [k for k, c in ferries.items() if c == 1 and not has_road[k]]
+    # where lines meet on no road it is open water, unless a left-out way is there: then it is a quay
+    quay = set(np.unique(spare_at[spare_at >= 0]).tolist())
+    loose = [k for k, c in ferries.items() if not has_road[k] and (c == 1 or k in quay)]
     # an end that is no meeting node touches nothing at all
     landed += [None] * sum(1 for w in range(nk) if not kept[w][2] for i in {first[w], first[w + 1] - 1} if at[i] < 0)
     if not loose: return {}
