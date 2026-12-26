@@ -647,6 +647,11 @@ def cut_off_part(metres, chain, ways):
                 names=sorted({w[1]['name'] for w in ways if w[1].get('name')}), lines=[[list(p) for p in w[3]] for w in ways])
 
 
+def own_part(lines, inside):
+    """Whether a part of the extract has a way that starts or ends in the country."""
+    return any(inside(p) for pts in lines if pts for p in (pts[0], pts[-1]))
+
+
 def select(pbf, inside, cross, public=True, g=None, at_border=False, water=False, cut_off=None):
     import collections, osmium
     from array import array
@@ -694,7 +699,9 @@ def select(pbf, inside, cross, public=True, g=None, at_border=False, water=False
         why['ferry ends left on no road'] = sum(m is None for m in landed)
         why['longest way kept to land a ferry, m'] = round(max((m for m in landed if m is not None), default=0))
         if cut_off is not None:
-            cut_off += [cut_off_part(m, chain, [found[k] for k in ws]) for m, chain, ws in every]   # found[k] is net[k]
+            # found[k] is net[k]; cut at the border, an extract's roads past it are the next country's to list
+            cut_off += [cut_off_part(m, chain, [found[k] for k in ws]) for m, chain, ws in every
+                        if not at_border or own_part([found[k][3] for k in ws], inside)]
     del net, spare
     # the piers need every way at once, so the cut waits until the file is read
     landing = landings([(pts, hw) for _, _, hw, pts in found if pts], inside) if g is not None and not at_border else set()

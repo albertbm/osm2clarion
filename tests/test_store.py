@@ -221,6 +221,25 @@ class CellKeyTest(unittest.TestCase):
             fi.need('roads')
 
 
+class CutOffListTest(unittest.TestCase):
+    def test_the_roads_product_keeps_the_extracts_cut_off_parts(self):
+        # drive_check.py leaves an end on such a part to the parts rule, as in a one-country build
+        with tempfile.TemporaryDirectory() as tmp:
+            pbf = os.path.join(tmp, 'fi.osm.pbf')
+            with open(pbf, 'w') as f: f.write('fi')
+            q = store_build.Country(Profile('fi', 246, ['B58R050R']), 'p', pbf, None, {}, None, tmp)
+            ran, steps = [], {}
+            with mock.patch.object(store, 'step', lambda d, name, key, files, fn: steps.update({name: (files, fn)})), \
+                 mock.patch.object(store, 'write'):
+                q.steps(lambda *cmd: ran.append(cmd))()
+            files, fn = steps['roads']
+            self.assertIn('cut_off.json', files)
+            fn('part')
+            cmd = next(c for c in ran if c[0].endswith('osm_roads.py'))
+            self.assertEqual(cmd[cmd.index('--cut-off') + 1], os.path.join('part', 'cut_off.json'))
+            self.assertIn('--cut-at-border', cmd)
+
+
 class CountryOnlyTest(unittest.TestCase):
     """--only country.NAME reads nothing of the recipe's other countries, nor the base card."""
 

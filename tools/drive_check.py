@@ -4,7 +4,7 @@
 for every link they use, at every level that has the link.
 
     drive_check.py --card A.img [--routes N] [--seed S] [--json] [--cut-off PARTS.json --profile P]
-    drive_check.py --tiles TILE ... --lev LEV3456R.DAT [--routes N] [--seed S] [--json]
+    drive_check.py --tiles TILE ... --lev LEV3456R.DAT [--routes N] [--seed S] [--json] [--cut-off PARTS.json ... --profile P ...]
 
 A route is the quickest path between two level-1 nodes far apart, by the travel times in
 the graph, going only where the one-way bits and regulation words let it. The unit plans the ends of such a route at level 1 and the rest at levels 2, 4
@@ -649,6 +649,20 @@ def judge(graph, shapes, drawn, walked, nodes, count=300, seed=1):
     return card_check.result('drives', ok, st, notes)
 
 
+def cut_off_lists(lists, profiles):
+    """(parts, limits, named) of a card: every country's --cut-off list in one, the parts rule's
+    limits of the first profile, as card_check.py takes them, and the parts any profile names."""
+    if not lists:
+        return None, None, None
+    cut_off = [p for path in lists for p in json.load(open(path))]
+    limits, named = None, None
+    if profiles:
+        import clarion_profile
+        loaded = [clarion_profile.load(p) for p in profiles]
+        limits, named = loaded[0].cut_off_km, {k: v for P in loaded for k, v in P.cut_off_named.items()}
+    return cut_off, limits, named
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--card')
@@ -657,16 +671,11 @@ def main(argv):
     ap.add_argument('--routes', type=int, default=300)
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--json', action='store_true')
-    ap.add_argument('--cut-off', help='osm_roads.py --cut-off\'s list of the parts off the net')
-    ap.add_argument('--profile', help='the profile the card was built from, for the parts rule\'s limits and the parts it names')
+    ap.add_argument('--cut-off', nargs='+', help='osm_roads.py --cut-off\'s list of the parts off the net, one for each country of the card')
+    ap.add_argument('--profile', nargs='+', help='the profile the card was built from, for the parts rule\'s limits and the parts it names; '
+                    'more of them, one for each country, add the parts they name')
     args = ap.parse_args(argv)
-    cut_off = limits = named = None
-    if args.cut_off:
-        cut_off = json.load(open(args.cut_off))
-        if args.profile:
-            import clarion_profile
-            P = clarion_profile.load(args.profile)
-            limits, named = P.cut_off_km, P.cut_off_named
+    cut_off, limits, named = cut_off_lists(args.cut_off, args.profile)
     if args.card:
         files = card_check.extract_card(args.card)
         names = [k for k in sorted(files) if k.upper().startswith('MAPAL001/') and not k.upper().endswith('LEV3456R.DAT')]
