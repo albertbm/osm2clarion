@@ -23,14 +23,13 @@ to the original.
 | Feature | State |
 |---|---|
 | Coast, land, roads and road names | Works |
-| Town, lake and sea names | Works |
+| Town, lake, bay and sea names | Works |
 | Route guidance | Works; long routes have had little testing in a car |
 | Speed limits and speed cameras | Works |
 | Address search and house numbers | Works |
-| POI icons and search | Works in part: Iceland's search finds restaurants, hotels, hospitals and rest areas, but no petrol stations or shops yet |
+| POI icons and search | Works; places have a phone number where OpenStreetMap does |
 | Direction signs | Written to the card, not yet seen on a unit |
 | Build number on the map version screen | Works on QY8; a QY7 card still shows the old version |
-| Bay and fjord names | Not yet |
 
 | Country | Unit | State |
 |---|---|---|
@@ -41,8 +40,8 @@ to the original.
 | Other countries | QY7 | `init` writes a profile; untested |
 | Other countries | QY8 | `init` writes a profile; no such card has been driven |
 
-Two fixes for the North American card are not in this repository yet, so you can't build one
-from here.
+The North American card used the country list of a European card, so there is no simple way to
+build one yet.
 
 Known bugs:
 
