@@ -140,6 +140,27 @@ class JoinLevels(unittest.TestCase):
         self.assertEqual(out[4][:2], (2, 1))
         self.assertEqual([levels(w) for w in ways[2:]], [(5, 4), (5, 4), ()])
 
+    def test_a_landing_on_the_end_of_a_one_way_arm_gets_the_way_on(self):
+        # Stockholm's Stadsgården: the joiner meets road 222 where its arm towards the quay ends
+        road = way(1, 'primary', (0, 0), (50, 0), (100, 0), ref='1')
+        arm = way(2, 'primary', (100, 0), (100, 10), ref='1', dir=1)
+        joiner = way(3, 'tertiary', (100, 10), (101, 11), dir=1)
+        landing = way(4, 'tertiary', (101, 11), (130, 20))
+        link = way(5, 'tertiary', (101, 11), (98, 12), dir=1)
+        away = way(6, 'primary', (98, 12), (98, 2), (100, 0), ref='1', dir=1)
+        street = way(7, 'tertiary', (100, 10), (100, 50))
+        lower = [joiner, landing, link, away, street]
+        self.assertEqual(rd_build.ways_on([road, arm], lower, {0, 1}), {2, 3})
+        # the way on is only taken within the cap
+        self.assertEqual(rd_build.ways_on([road, arm], lower, {0, 1}, cap=1000), set())
+        # a way the net reaches both ways needs nothing
+        both = [dict(joiner, dir=0), landing, link, away, street]
+        self.assertEqual(rd_build.ways_on([road, dict(arm, dir=0)], both, {0, 1}), set())
+
+    def test_the_net_is_the_largest_set_a_drive_joins_both_ways(self):
+        out = {1: [2], 2: [3], 3: [1, 4], 4: [5], 5: [4], 6: [1]}
+        self.assertEqual(rd_build.largest_loop(out), {1, 2, 3})
+
     def test_a_way_back_that_is_too_long_stays_off(self):
         far = [(130, 0), (130, 300), (100, 300), (100, 0)]          # 60 km round, the way out is 3 km
         ways = [way(1, 'primary', (0, 0), (100, 0), ref='1'), way(2, 'primary', (130, 0), (400, 0), ref='2'),

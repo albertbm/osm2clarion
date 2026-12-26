@@ -692,6 +692,7 @@ def join_levels(ways, l2):
                                                  landed=landed, land_cap=osm_roads.JOIN_CAP_M)
         took = {k for k, _, _ in picked}
         took |= ways_back(held, which, took)
+        took |= ways_on(held, which, took)
         for k in took: fa_encode.JOINED[which[k]['id']] = (5, 4) if level == 5 else (4,)
         off = 0
         for part in [p for p in left if p[0] < osm_roads.JOIN_CAP_M]:
@@ -813,6 +814,84 @@ def ways_back(upper, lower, took):
             if k >= 0 and k not in took and k not in more:
                 more.add(k); todo.append(k)
     return more
+
+
+def ways_on(upper, lower, took, cap=None):
+    """The indexes into `lower` of the ways a drive needs from each way of `took` on to the
+    level's net, and from the net to it.
+
+    osm_roads.joiners joins by place, whatever way the ways run. SCAN-006 had the Stadsgården
+    ferries in Stockholm landed on the end of the one-way arm of road 222 that runs towards
+    the quay: on level 4 a route off the boat could only circle there, as the arm that leads
+    away starts 80 m on. The net is the largest set of the level's points a drive joins both
+    ways. For a taken way outside it, the shortest drive on to the net and the shortest from
+    the net to it go on the level, each when no longer than `cap`, osm_roads.JOIN_CAP_M when
+    not given. upper and lower are ways, took indexes into lower."""
+    import heapq
+    cap = osm_roads.JOIN_CAP_M if cap is None else cap
+    ids = {}
+    def steps(w):
+        pts = [ids.setdefault(tuple(p), len(ids)) for p in w['nodes']]
+        d = w.get('dir') or 0
+        for (a, pa), (b, pb) in zip(zip(pts, w['nodes']), zip(pts[1:], w['nodes'][1:])):
+            m = osm_roads._metres(pa, pb)
+            if d >= 0: yield a, b, m
+            if d <= 0: yield b, a, m
+    on = collections.defaultdict(list)                     # the level alone, to find its net
+    fwd, back = collections.defaultdict(list), collections.defaultdict(list)
+    for k, w in [(-1, w) for w in upper] + list(enumerate(lower)):
+        level = k < 0 or k in took
+        for a, b, m in steps(w):
+            if level: on[a].append(b)
+            fwd[a].append((b, m, -1 if level else k)); back[b].append((a, m, -1 if level else k))
+    net = largest_loop(on)
+    more = set()
+    for k in sorted(took):
+        pts = [ids[tuple(p)] for p in lower[k]['nodes']]
+        if all(p in net for p in pts): continue
+        for out in (fwd, back):
+            best, before, heap, end = {p: 0.0 for p in pts}, {}, [(0.0, p) for p in pts], None
+            heapq.heapify(heap)
+            while heap:
+                m, p = heapq.heappop(heap)
+                if m > best[p]: continue
+                if p in net:
+                    end = p; break
+                for q, step, j in out[p]:
+                    if m + step <= cap and m + step < best.get(q, math.inf):
+                        best[q] = m + step; before[q] = (p, j); heapq.heappush(heap, (m + step, q))
+            while end in before:
+                end, j = before[end]
+                if j >= 0: more.add(j)
+    return more - took
+
+
+def largest_loop(out):
+    """The largest set of points of {point: [points a step leads to]} in which a drive leads
+    from each to every other (a strongly connected component)."""
+    index, low, stack, on_stack, best = {}, {}, [], set(), set()
+    for root in list(out):
+        if root in index: continue
+        index[root] = low[root] = len(index); stack.append(root); on_stack.add(root)
+        work = [(root, iter(out.get(root, ())))]
+        while work:
+            p, it = work[-1]
+            for q in it:
+                if q not in index:
+                    index[q] = low[q] = len(index); stack.append(q); on_stack.add(q)
+                    work.append((q, iter(out.get(q, ()))))
+                    break
+                if q in on_stack: low[p] = min(low[p], index[q])
+            else:
+                work.pop()
+                if work: low[work[-1][0]] = min(low[work[-1][0]], low[p])
+                if low[p] == index[p]:
+                    part = set()
+                    while True:
+                        q = stack.pop(); on_stack.discard(q); part.add(q)
+                        if q == p: break
+                    if len(part) > len(best): best = part
+    return best
 
 
 def carriageway_links(ways):
