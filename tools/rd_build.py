@@ -607,11 +607,12 @@ def whole_set(rpath, skip, coarse, P, report, l2=None):
                       % (lifted, joined, len(left), sum(p[0] for p in left) / 1000,
                          sum(m is not None for m in landed), sum(m is None for m in landed)))
         if coarse:
-            for level, (took, joined, left, on, loose, off) in sorted(join_levels(ways, l2).items()):
+            for level, (took, joined, left, on, loose, off, ashore) in sorted(join_levels(ways, l2).items()):
                 report.append('level %d: %d ways put on it to join %d parts to its net; %d ways of small parts nothing '
                               'reaches taken off it; %d parts still apart, %.1f km'
                               % (level, took, joined, off, len(left), sum(p[0] for p in left) / 1000)
-                              + ('; %d ferry ends landed on a level-4 road, %d left loose' % (on, loose) if on or loose else ''))
+                              + ('; %d ferry ends landed on a level-4 road, %d left loose' % (on, loose) if on or loose else '')
+                              + ('; %d ferries that land on a road off the level taken off it' % ashore if ashore else ''))
     return ways
 
 def lift_ways(ways, l2, landed=None):
@@ -650,7 +651,7 @@ def join_levels(ways, l2):
     """Put the level-2 ways that join a part of level 4 to the rest of it on level 4, then the
     level-4 ways that do so for level 5 on level 5 (fa_encode.JOINED). Returns {level: (ways
     put on it, parts joined, parts left, ferry ends landed, ferry ends left loose, ways taken
-    off it)}.
+    off it, ferries taken off it by ferries_ashore)}.
 
     The coarse levels take roads by route number, so an island's main road, or a ferry that
     lands on a harbour street, is a part of its own there and a long route cannot use it.
@@ -674,9 +675,11 @@ def join_levels(ways, l2):
            and (w['id'] in rings or w['hw'] in l2 or w.get('lift'))]
     pieces = collections.Counter(w['id'] for w in ways)
     ids, out = {}, {}
-    for level, land in ((4, FMT.ferries_land4), (5, False)):
+
+    def one(level, land, ashore=frozenset()):
         upper, lower, which, held = [], [], [], []
         for w in on2:
+            if w['id'] in ashore: continue
             on = fa_encode.coarse_levels(w['hw'], w.get('ref'), w.get('junction'), w['id'])
             if level not in on and level == 5 and 4 not in on: continue
             refs = [ids.setdefault(tuple(p), len(ids)) for p in w['nodes']]
@@ -697,8 +700,64 @@ def join_levels(ways, l2):
                 if level == 4 and not upper[k][2]: continue
                 fa_encode.JOINED[held[k]['id']] = (4,) if level == 5 else (); off += 1
             left.remove(part)
-        out[level] = (len(took), joined, left, sum(m is not None for m in landed or ()), sum(m is None for m in landed or ()), off)
+        return [len(took), joined, left, sum(m is not None for m in landed or ()), sum(m is None for m in landed or ()), off]
+
+    def on4():
+        return {w['id'] for w in on2 if 4 in fa_encode.coarse_levels(w['hw'], w.get('ref'), w.get('junction'), w['id'])}
+
+    for level, land in ((4, FMT.ferries_land4), (5, False)):
+        before = dict(fa_encode.JOINED)
+        res, ashore = one(level, land), set()
+        if level == 4 and land:
+            ashore = ferries_ashore(ways, on4())
+            if ashore:
+                # again without them, so that no road is put on the level to land a ferry that is not on it
+                fa_encode.JOINED.clear(); fa_encode.JOINED.update(before)
+                for k in ashore: fa_encode.JOINED[k] = ()
+                res = one(level, land, frozenset(ashore))
+                more = ferries_ashore(ways, on4())
+                for k in more: fa_encode.JOINED[k] = ()
+                ashore |= more
+        out[level] = (*res, len(ashore))
     return out
+
+
+def ferries_ashore(ways, on4):
+    """The ids of the level-4 ferries of the lines that do not run between two level-4 roads.
+
+    A ferry follows the roads it lands on. On the 2014 QY7 tiles B58R050R and B58R060R, of the
+    ferry lines with a road at both ends, the 26 with a level-4 road at both are on level 4 or
+    5, and of the 253 with a lower road at one end or both, 2 are: Turku to Långnäs, which
+    goes on to Stockholm. Ours all were, so Finland's 180 lay on level 4 as three ferries with
+    no road between.
+
+    on4 is the ids of the ways on level 4. Ferry ways that meet where no road is are one line.
+    A line stays with a level-4 road at two of its quays, and with an end on nothing: it runs
+    on past the set, to a road nothing here tells of."""
+    ferries = [w for w in ways if w['hw'] == 'ferry' and w['id'] in on4]
+    ends = collections.Counter(tuple(p) for f in ferries for p in (f['nodes'][0], f['nodes'][-1]))
+    road, road4 = set(), set()
+    for w in ways:
+        if w['hw'] == 'ferry': continue
+        for p in map(tuple, w['nodes']):
+            if p in ends:
+                road.add(p)
+                if w['id'] in on4: road4.add(p)
+    line = list(range(len(ferries)))
+    def find(a):
+        while line[a] != a:
+            line[a] = line[line[a]]; a = line[a]
+        return a
+    at = {}
+    for i, f in enumerate(ferries):
+        for p in (tuple(f['nodes'][0]), tuple(f['nodes'][-1])):
+            if p not in road: line[find(i)] = find(at.setdefault(p, i))
+    quays, open_end = collections.defaultdict(set), set()
+    for i, f in enumerate(ferries):
+        for p in (tuple(f['nodes'][0]), tuple(f['nodes'][-1])):
+            if p in road: quays[find(i)].add(p)
+            elif ends[p] == 1: open_end.add(find(i))
+    return {f['id'] for i, f in enumerate(ferries) if find(i) not in open_end and len(quays[find(i)] & road4) < 2}
 
 
 def two_way_motorways(ways):
