@@ -1,0 +1,54 @@
+OSM2Leaf QY8 Map Builder — License, Map Data & Safety Notice
+==============================================================================
+
+1. SOFTWARE LICENSE (GNU GPL-3.0-or-later)
+------------------------------------------------------------------------------
+OSM2Leaf, qy8-extras, and osm2clarion are free software distributed under the
+terms of the GNU General Public License, version 3 or (at your option) any
+later version (GPL-3.0-or-later).
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the accompanying LICENSE file (or
+https://www.gnu.org/licenses/gpl-3.0.html) for the full license text.
+
+2. MAP DATA ATTRIBUTION & LICENSE (ODbL-1.0)
+------------------------------------------------------------------------------
+Map extracts downloaded by this application are provided by Geofabrik GmbH
+from OpenStreetMap data.
+
+  (c) OpenStreetMap contributors
+  License: Open Database License (ODbL-1.0)
+  https://www.openstreetmap.org/copyright
+
+Any map database built with this software inherits the attribution and
+share-alike obligations of ODbL-1.0 where applicable.
+
+3. AUTOMOTIVE SAFETY & BACKUP DISCLAIMER
+------------------------------------------------------------------------------
+OSM2Leaf is an independent community research project. It is NOT affiliated
+with, endorsed by, or supported by Nissan Motor Co., Ltd., Clarion Co., Ltd.,
+or Zenrin Co., Ltd.
+
+By installing or using this software, you acknowledge and agree that:
+
+  * BACKUP FIRST: Always make a full, verified .img backup of your original
+    factory SD card (e.g. via Leaf SD Tools Companion) and keep that backup
+    file stored safely before writing anything.
+  * TEST SAFELY: QY8 SD cards are hardware CID-locked, so updated map images
+    are written back to the original stock card (or a CID-cloned card). Verify
+    behaviour carefully (or in leaf-hu-emulator) before relying on them, and
+    revert from your factory backup at any time if needed.
+  * DRIVE SAFELY: Never interact with navigation menus or head-unit controls
+    while driving. Always obey posted road signs, speed limits, turn
+    restrictions, and local traffic laws regardless of head-unit guidance.
+  * NO WARRANTY: Modified map databases may contain incomplete, inaccurate,
+    or outdated road, POI, speed, EV charger, or building information. You
+    assume all risk arising from installing or using generated SD images.
+
+4. PRIVACY & OFFLINE OPERATION
+------------------------------------------------------------------------------
+All map compilation, repackaging, and caching run locally on your computer.
+Network access is used solely to fetch the Geofabrik region catalog
+(download.geofabrik.de) and the OpenStreetMap .osm.pbf extracts you select.
+No telemetry, analytics, or personal SD card data is ever uploaded.
