@@ -376,10 +376,14 @@ def assemble_tile(name, template, dirs: dict[int, list[clarion_tile.Dir]], db_bo
     lv = struct.pack('>H', 2) + bytes([1, 6]) + b''.join(struct.pack('>BBH', l, t, c) for l, t, c in
          [(6, 0x80, 0), (5, 0x90, 0), (4, 0x91, 0), (3, 0x91, 0), (2, 0x91, len(dirs[2])), (1, 0x92, len(dirs[1]))]) \
          + bytes([2, 4]) + b''.join(struct.pack('>BBH', l, t, 0) for l, t in [(5, 0x81), (4, 0x81), (2, 0x81), (1, 0x90)])
+    fill = bytes([FMT.table_fill])
+    header[0x1ac:0x2ac] = fill * (0x2ac - 0x1ac)
     header[0x1ac:0x1ac + len(lv)] = lv
     bb = struct.pack('>H', 2) + bytes([1, 2]) + b''.join(struct.pack('>BB4h', *b[:2], *b[2]) for b in boxes) + bytes([2, 0])
-    header[0x2ac:0x2ac + 0x30] = b'\xff' * 0x30
+    header[0x2ac:0x3ac] = fill * (0x3ac - 0x2ac)
     header[0x2ac:0x2ac + len(bb)] = bb
+    for _si in range(len(t['sections']), min(FMT.sect_slots, 16)):
+        struct.pack_into('>IH', header, 0x800 + 6 * _si, 0xffffffff, 0)
     if db_bounds:
         struct.pack_into('>hhhh', header, 0x184, *db_bounds)
         struct.pack_into('>hh', header, 0x5d0, db_bounds[1], db_bounds[2])
