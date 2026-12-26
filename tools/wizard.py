@@ -90,18 +90,42 @@ class Env:
         return self.build.card_tiles(path)
 
 
-def find_relation(pbf, iso2):
-    """The id of the admin_level 2 relation tagged with this ISO code, or None."""
+def find_relation(pbf, iso2, name=None, iso2_sub=None, prefer_subregion=False):
+    """The id of the admin_level 2 relation tagged with ISO code, or matching sub-region."""
     import osmium
     import osmium.filter
     import osmium.osm
+    import unicodedata
 
+    def _fold(txt):
+        return ''.join(c for c in unicodedata.normalize('NFKD', txt or '') if not unicodedata.combining(c)).casefold().strip()
+
+    def _parts(txt):
+        return {_fold(p) for p in (txt or '').split('/') if _fold(p)} | ({_fold(txt)} if _fold(txt) else set())
+
+    sub_set = set(iso2_sub) if isinstance(iso2_sub, list) else ({iso2_sub} if iso2_sub else set())
+    want_name = _fold(name)
+    by_country = None
+    by_sub = None
+    by_name = None
     flt = osmium.filter.KeyFilter('admin_level')
     for r in osmium.FileProcessor(pbf, osmium.osm.RELATION).with_filter(flt):
         t = r.tags
-        if t.get('boundary') == 'administrative' and t.get('admin_level') == '2' and t.get('ISO3166-1') == iso2:
-            return r.id
-    return None
+        if t.get('boundary') != 'administrative':
+            continue
+        if t.get('admin_level') == '2' and t.get('ISO3166-1') == iso2:
+            if not prefer_subregion:
+                return r.id
+            if by_country is None:
+                by_country = r.id
+        if sub_set and t.get('ISO3166-2') in sub_set and by_sub is None:
+            by_sub = r.id
+        if want_name and t.get('admin_level') in ('3', '4', '5', '6') and by_name is None:
+            if want_name in _parts(t.get('name')) or want_name in _parts(t.get('name:en')):
+                by_name = r.id
+    if prefer_subregion:
+        return by_sub or by_name or by_country
+    return by_country or by_sub or by_name
 
 
 def parse(argv):
@@ -216,9 +240,14 @@ def country_step(s, features):
     except geofab.GeofabError as x:
         raise Refuse('%s. Use a country with its own Geofabrik extract.' % x)
     p = f['properties']
-    iso2 = (p.get('iso3166-1:alpha2') or [None])[0]
-    if not iso2:
+    raw_iso2 = (p.get('iso3166-1:alpha2') or [None])[0]
+    s.is_subregion = not bool(raw_iso2)
+    iso2 = raw_iso2
+    if not iso2 and not s.a.iso:
         raise Refuse('%s is not one country (no ISO code). Pick a country extract.' % p['name'])
+    if not iso2:
+        num_val = int(s.a.iso)
+        iso2 = next((k for k, v in ISO_NUMERIC.items() if v == num_val), p['id'].upper()[:2])
     num = s.a.iso or ISO_NUMERIC.get(iso2)
     if not num:
         raise Refuse('No numeric code is known for %s. Pass --iso with its ISO 3166 number.' % iso2)
@@ -226,11 +255,19 @@ def country_step(s, features):
 
 
 def cells_step(s, f, bbox, tiles, name):
-    """The cells for a bbox, refusing a country that leaves the database or shares its cells."""
+    """The cells for a bbox, clipping overseas extents to EUROPE_BOUNDS when continental land exists."""
+    import clarion_profile
+    hand = os.path.join(ROOT, 'profiles', gen_profile.slug(name) + '.toml')
+    if not os.path.exists(hand):
+        lo, hi = clarion_profile.EUROPE_BOUNDS[2] / 60, clarion_profile.EUROPE_BOUNDS[3] / 60
+        if bbox[0] < lo or bbox[2] > hi:
+            clipped = (max(bbox[0], lo), bbox[1], min(bbox[2], hi), bbox[3])
+            if clipped[0] < clipped[2] and cellmod.land_cells(cellmod.cells_for_bbox(clipped, tiles), f):
+                s.say('%s: clipped overseas extent to card database box (%g to %g E)' % (name, lo, hi))
+                bbox = clipped
     try:
         gen_profile.check_box(name, bbox)
     except gen_profile.ProfileError as x:
-        hand = os.path.join(ROOT, 'profiles', gen_profile.slug(name) + '.toml')
         raise Refuse('%s. %s' % (x, 'profiles/%s.toml is a hand-made profile for it.' % os.path.basename(hand)[:-5]
                                  if os.path.exists(hand) else 'This wizard cannot do that country.'))
     cells = cellmod.cells_for_bbox(bbox, tiles)
@@ -311,7 +348,18 @@ def extract_step(s, f, iso2):
 
 
 def relation_step(s, pbf, iso2, name):
-    rel = s.a.relation or s.env.find_relation(pbf, iso2)
+    prefer_sub = getattr(s, 'is_subregion', False)
+    iso2_sub = s.feature['properties'].get('iso3166-2') if hasattr(s, 'feature') else None
+    rel = s.a.relation
+    if not rel and prefer_sub:
+        rel = find_relation(pbf, iso2, name=name, iso2_sub=iso2_sub, prefer_subregion=True)
+    if not rel:
+        rel = s.env.find_relation(pbf, iso2)
+    if not rel and hasattr(s, 'feature'):
+        try:
+            rel = find_relation(pbf, iso2, name=name, iso2_sub=iso2_sub)
+        except TypeError:
+            rel = None
     if rel:
         return int(rel)
     s.say('The extract holds no boundary relation tagged %s.' % iso2)
@@ -387,6 +435,7 @@ def wizard(s, local_dir):
     index = a.index or e.fetch_index(os.path.join(ROOT, 'build', 'geofabrik-index.json'))
     s.features = geofab.load_index(index)
     f, iso2, num = country_step(s, s.features)
+    s.feature = f
     name = f['properties']['name']
     tiles = e.card_tiles(card)
     cells_step(s, f, index_bbox(f), tiles, name)      # refuse before a large download, not after
@@ -406,6 +455,7 @@ def wizard(s, local_dir):
     key = gen_profile.slug(name)
     out = a.out or s.earlier.get('out') or os.path.join('out', '%s-%s.img' % (key, info.series.lower()))
     local = os.path.join(local_dir, key + '.toml')
+    bbox = (max(bbox[0], -20.0), bbox[1], min(bbox[2], 68.0), bbox[3])
     try:
         prof = gen_profile.profile_data(info, name, num, [rel], cells, bbox, relpath(pbf),
                                         local=relpath(local))

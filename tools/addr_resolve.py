@@ -268,6 +268,16 @@ def main(argv):
         i = argv.index('--joined')
         share = float(argv[i + 1])
         del argv[i:i + 2]
+    cell_squares = None
+    if '--cells' in argv:
+        i = argv.index('--cells')
+        cell_squares = [clarion_bg.tile_cell(c) for c in argv[i + 1].split(',') if c]
+        del argv[i:i + 2]
+    def _parcel_in_cells(la, lo, squares):
+        c = (((la >> 15) & 1) << 8) | (lo >> 8)
+        y = (((la >> 8) & 0x7f) << 1) | ((la >> 7) & 1)
+        x = (c << 1) | ((lo >> 7) & 1)
+        return any(cy <= y < cy + 8 and cx <= x < cx + 8 for cy, cx in squares)
     card = Card(argv[0], take_country(argv)); verbose = '--verbose' in argv
     only = argv[argv.index('--only') + 1:] if '--only' in argv else ()
     total = ok = 0; whole = True
@@ -281,6 +291,9 @@ def main(argv):
             rec = addre_io.parse_name_record(r, a.fmt)
             street = rec['name'] if rec['name'] is not None else last
             last = street
+            if cell_squares and not _parcel_in_cells(rec['lat'], rec['lon'], cell_squares):
+                n += 1; good += 1
+                continue
             out, bad = resolve(card, rec, street, place_streets)
             bad += layout(rec, rows.get(i, ()))
             bad += streets.add(rec, street)
