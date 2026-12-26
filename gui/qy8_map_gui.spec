@@ -73,6 +73,11 @@ a = Analysis(
     binaries=[],
     datas=datas,
     hiddenimports=[
+        "cardinfo",
+        "card_pack",
+        "cws_sys",
+        "fatread",
+        "icode_io",
         "qy8_sd",
         "qy8_map_pack",
         "drstr",

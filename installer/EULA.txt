@@ -1,11 +1,11 @@
-OSM2Leaf QY8 Map Builder — License, Map Data & Safety Notice
+OSM2Leaf / osm2clarion Map Builder — License, Map Data & Safety Notice
 ==============================================================================
 
 1. SOFTWARE LICENSE (GNU GPL-3.0-or-later)
 ------------------------------------------------------------------------------
-OSM2Leaf, qy8-extras, and osm2clarion are free software distributed under the
-terms of the GNU General Public License, version 3 or (at your option) any
-later version (GPL-3.0-or-later).
+osm2clarion, qy8-extras, and the desktop Map Builder are free software
+distributed under the terms of the GNU General Public License, version 3 or
+any later version (GPL-3.0-or-later).
 
 This program is distributed in the hope that it will be useful, but WITHOUT
 ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
@@ -35,10 +35,15 @@ By installing or using this software, you acknowledge and agree that:
   * BACKUP FIRST: Always make a full, verified .img backup of your original
     factory SD card (e.g. via Leaf SD Tools Companion) and keep that backup
     file stored safely before writing anything.
-  * TEST SAFELY: QY8 SD cards are hardware CID-locked, so updated map images
-    are written back to the original stock card (or a CID-cloned card). Verify
-    behaviour carefully (or in leaf-hu-emulator) before relying on them, and
-    revert from your factory backup at any time if needed.
+  * TEST SAFELY:
+    - QY7 SD cards carry Windows CE ROM images in the first ~100 MB and are
+      protected by an SD CMD42 password stored in the head unit (see
+      LeafSDTools). Always keep full-card output mode so the ROM prefix stays
+      intact, and re-lock the card with the same password before inserting it.
+    - QY8 SD cards are hardware CID-locked, so updated map images are written
+      back to the original stock card (or a CID-cloned card).
+    Verify behaviour carefully (or in leaf-hu-emulator) before relying on any
+    updated card, and revert from your factory backup at any time if needed.
   * DRIVE SAFELY: Never interact with navigation menus or head-unit controls
     while driving. Always obey posted road signs, speed limits, turn
     restrictions, and local traffic laws regardless of head-unit guidance.

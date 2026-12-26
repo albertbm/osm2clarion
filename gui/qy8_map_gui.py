@@ -46,6 +46,7 @@ for _sys_dir in (HERE, TOOLS_DIR):
     if os.path.isdir(_sys_dir) and _sys_dir not in sys.path:
         sys.path.insert(0, _sys_dir)
 
+import cardinfo  # noqa: E402
 import qy8_map_pack  # noqa: E402
 import qy8_sd  # noqa: E402
 
@@ -66,17 +67,17 @@ _FALLBACK_EULA_TEXT = (
 
 UI_STRINGS: dict[str, dict[str, str]] = {
     "en": {
-        "win_title": "OSM2Leaf QY8 Map Builder",
-        "subtitle": "Clarion QY8xxx · Nissan Leaf ZE1 / AZE0 · v{ver}",
+        "win_title": "osm2clarion Map Builder (QY7 & QY8)",
+        "subtitle": "Clarion QY7 & QY8 · Nissan Leaf & e-NV200 · v{ver}",
         "btn_eula": "EULA / Safety",
         "btn_about": "About",
         "frame_ref": "1. Reference SD Image",
         "lbl_img_path": "Image path:",
         "btn_browse": "Browse...",
-        "ref_none": "Select your read-only QY8 SD card backup (.img).",
+        "ref_none": "Select your read-only QY7 or QY8 SD card backup (.img).",
         "ref_inspecting": "Inspecting reference image...",
-        "ref_stock": "● Full backup: {label} · {tiles} tiles · {size}",
-        "ref_compact": "▲ Compact image: {label} · {tiles} tiles · {size} (only included countries can be updated)",
+        "ref_stock": "● {series} full backup: {label} · {tiles} tiles · {size}",
+        "ref_compact": "▲ {series} compact image: {label} · {tiles} tiles · {size} (only included countries can be updated)",
         "ref_invalid": "✖ Invalid reference image: {err}",
         "frame_map": "2. OpenStreetMap (OSM) Map Selection",
         "lbl_select_map": "Filter:",
@@ -87,12 +88,19 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "sel_summary": "Selected: {names} ({cached} cached, {missing} to download)",
         "cache_hit_badge": "⚡ Fleet Cache HIT — fast repack!",
         "frame_opts": "3. Map Options & Extras",
-        "opt_ev": "EV Chargers (<1 min)",
-        "opt_poi": "POIs (~1 min)",
-        "opt_frway": "Motorway Exits (<1 min)",
-        "opt_zcode": "Postcodes (<1 min)",
-        "lbl_buildings": "Buildings (max zoom):",
-        "buildings_hint": "off  |  cities (~2 min, recommended)  |  full country (~2 min)",
+        "opt_ev": "EV Chargers",
+        "opt_poi": "POIs",
+        "opt_frway": "Motorway Exits",
+        "opt_zcode": "Postcodes (QY8)",
+        "opt_cameras": "Speed Cameras",
+        "opt_map_icons": "Map Icons",
+        "lbl_buildings": "Buildings:",
+        "buildings_hint": "off | cities | full (QY8)",
+        "lbl_output_mode": "Output:",
+        "output_compact": "Compact (selected only)",
+        "output_full": "Full card (keep others)",
+        "lbl_cws_url": "OpenCARWINGS URL:",
+        "cws_placeholder": "Optional (leave blank to keep card setting)",
         "opt_all_drivable": "All drivable roads (tracks, parking & private)",
         "opt_use_cache": "Reuse build cache (fleet mode)",
         "cache_empty": "Cache: empty",
@@ -111,16 +119,16 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "eula_accept": "Accept & Continue",
         "eula_decline": "Decline & Exit",
         "eula_close": "Close",
-        "about_title": "About OSM2Leaf QY8 Map Builder",
+        "about_title": "About osm2clarion Map Builder",
         "about_body": (
-            "OSM2Leaf QY8 Map Builder v{ver}\n\n"
-            "Community map builder for Clarion QY8xxx navigation head units\n"
-            "(Nissan Leaf ZE1 / late AZE0 / e-NV200, X08-03-00 / CLA-NAVI06-01).\n\n"
+            "osm2clarion Map Builder v{ver}\n\n"
+            "Universal map builder for Clarion QY7 and QY8 navigation head units\n"
+            "(Nissan Leaf ZE0 / AZE0 / ZE1 & e-NV200, X08-02 / X08-03).\n\n"
             "Software: GPL-3.0-or-later\n"
             "Map data: © OpenStreetMap contributors (ODbL-1.0)\n"
             "Extracts: Geofabrik GmbH\n"
             "Core engines: osm2clarion & native Rust qy8-extras\n\n"
-            "Project: https://github.com/drrcastro/OSM2Leaf"
+            "Project: https://github.com/drrcastro/osm2clarion"
         ),
         "dlg_no_map_title": "No map selected",
         "dlg_no_map_body": "Select at least one country or region first.",
@@ -176,17 +184,17 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "status_ready_ref": "Ready — {label} ({size})",
     },
     "pt": {
-        "win_title": "OSM2Leaf QY8 Map Builder",
-        "subtitle": "Clarion QY8xxx · Nissan Leaf ZE1 / AZE0 · v{ver}",
+        "win_title": "osm2clarion Map Builder (QY7 & QY8)",
+        "subtitle": "Clarion QY7 & QY8 · Nissan Leaf & e-NV200 · v{ver}",
         "btn_eula": "Licença / Segurança",
         "btn_about": "Sobre",
         "frame_ref": "1. Imagem SD de Referência",
         "lbl_img_path": "Caminho:",
         "btn_browse": "Procurar...",
-        "ref_none": "Selecione o backup do cartão SD QY8 original (.img, só leitura).",
+        "ref_none": "Selecione o backup do cartão SD QY7 ou QY8 original (.img, só leitura).",
         "ref_inspecting": "A inspecionar imagem de referência...",
-        "ref_stock": "● Backup completo: {label} · {tiles} tiles · {size}",
-        "ref_compact": "▲ Imagem compacta: {label} · {tiles} tiles · {size} (só países incluídos podem ser atualizados)",
+        "ref_stock": "● {series} backup completo: {label} · {tiles} tiles · {size}",
+        "ref_compact": "▲ {series} imagem compacta: {label} · {tiles} tiles · {size} (só países incluídos podem ser atualizados)",
         "ref_invalid": "✖ Imagem de referência inválida: {err}",
         "frame_map": "2. Seleção de Mapas OpenStreetMap (OSM)",
         "lbl_select_map": "Filtrar:",
@@ -197,12 +205,19 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "sel_summary": "Selecionado: {names} ({cached} em cache, {missing} por transferir)",
         "cache_hit_badge": "⚡ Fleet Cache HIT — empacotamento rápido!",
         "frame_opts": "3. Opções e Extras do Mapa",
-        "opt_ev": "Postos EV (<1 min)",
-        "opt_poi": "POIs (~1 min)",
-        "opt_frway": "Saídas Autoestrada (<1 min)",
-        "opt_zcode": "Códigos Postais (<1 min)",
-        "lbl_buildings": "Edifícios (zoom máx.):",
-        "buildings_hint": "off  |  cities (~2 min, recomendado)  |  full (~2 min)",
+        "opt_ev": "Postos EV",
+        "opt_poi": "POIs",
+        "opt_frway": "Saídas Autoestrada",
+        "opt_zcode": "Códigos Postais (QY8)",
+        "opt_cameras": "Radares de velocidade",
+        "opt_map_icons": "Ícones no mapa",
+        "lbl_buildings": "Edifícios:",
+        "buildings_hint": "off | cities | full (QY8)",
+        "lbl_output_mode": "Saída:",
+        "output_compact": "Compacto (só selecionados)",
+        "output_full": "Cartão completo (manter outros)",
+        "lbl_cws_url": "URL OpenCARWINGS:",
+        "cws_placeholder": "Opcional (vazio mantém definição do cartão)",
         "opt_all_drivable": "Todas as estradas transitáveis (terra, parques e privadas)",
         "opt_use_cache": "Reutilizar cache de compilação (modo frota)",
         "cache_empty": "Cache: vazia",
@@ -221,16 +236,16 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "eula_accept": "Aceitar e Continuar",
         "eula_decline": "Recusar e Sair",
         "eula_close": "Fechar",
-        "about_title": "Sobre OSM2Leaf QY8 Map Builder",
+        "about_title": "Sobre osm2clarion Map Builder",
         "about_body": (
-            "OSM2Leaf QY8 Map Builder v{ver}\n\n"
-            "Construtor comunitário de mapas para rádios Clarion QY8xxx\n"
-            "(Nissan Leaf ZE1 / AZE0 recente / e-NV200, X08-03-00 / CLA-NAVI06-01).\n\n"
+            "osm2clarion Map Builder v{ver}\n\n"
+            "Construtor universal de mapas para rádios Clarion QY7 e QY8\n"
+            "(Nissan Leaf ZE0 / AZE0 / ZE1 & e-NV200, X08-02 / X08-03).\n\n"
             "Software: GPL-3.0-or-later\n"
             "Dados do mapa: © OpenStreetMap contributors (ODbL-1.0)\n"
             "Extratos: Geofabrik GmbH\n"
             "Motores: osm2clarion & Rust qy8-extras\n\n"
-            "Projeto: https://github.com/drrcastro/OSM2Leaf"
+            "Projeto: https://github.com/drrcastro/osm2clarion"
         ),
         "dlg_no_map_title": "Nenhum mapa selecionado",
         "dlg_no_map_body": "Selecione primeiro pelo menos um país ou região.",
@@ -321,7 +336,11 @@ def _default_settings() -> dict:
         "opt_poi": True,
         "opt_frway": True,
         "opt_zcode": True,
+        "opt_cameras": True,
+        "opt_map_icons": True,
         "opt_house": "cities",
+        "opt_output_mode": "compact",
+        "cws_url": "",
         "opt_all_drivable": True,
         "opt_use_cache": True,
         "eula_accepted_version": 0,
@@ -349,6 +368,8 @@ def load_settings(cache_dir: Path) -> dict:
         out["language"] = "en"
     if out["opt_house"] not in ("off", "cities", "full"):
         out["opt_house"] = "cities"
+    if out["opt_output_mode"] not in ("compact", "full"):
+        out["opt_output_mode"] = "compact"
     return out
 
 
@@ -383,10 +404,13 @@ def check_free_space(
     return (out_free >= need and tmp_free >= need), out_free, tmp_free
 
 
-def suggest_output_filename(targets: list[RegionNode]) -> str:
+def suggest_output_filename(targets: list[RegionNode], series: str = "QY8") -> str:
     """Build a friendly default output image name from selected targets."""
+    prefix = (series or "QY8").strip().lower()
+    if prefix not in ("qy7", "qy8"):
+        prefix = "qy8"
     if not targets:
-        return "qy8_updated.img"
+        return f"{prefix}_updated.img"
     slugs: list[str] = []
     for n in targets[:3]:
         s = re.sub(r"[^a-z0-9]+", "_", _normalize_text(n.name)).strip("_")
@@ -394,7 +418,7 @@ def suggest_output_filename(targets: list[RegionNode]) -> str:
             slugs.append(s)
     if len(targets) > 3:
         slugs.append(f"plus{len(targets) - 3}")
-    return f"qy8_{'_'.join(slugs) or 'updated'}.img"
+    return f"{prefix}_{'_'.join(slugs) or 'updated'}.img"
 
 
 def reveal_in_file_manager(path: Path) -> None:
@@ -1084,23 +1108,87 @@ class SelectionState:
 # ---------------------------------------------------------------------------
 
 def inspect_reference_image(path: Path) -> dict:
-    """Validate a QY8 SD card image read-only and return summary metadata."""
+    """Validate a QY7 or QY8 SD card image read-only and return summary metadata."""
     p = Path(path)
     if not p.is_file():
         raise ValueError(f"reference image not found: {p}")
 
+    # Prefer upstream tools/cardinfo.py for universal QY7 + QY8 detection.
+    ci = None
+    try:
+        ci = cardinfo.read(str(p))
+    except Exception:
+        ci = None
+
+    if ci is not None:
+        if ci.japanese:
+            raise ValueError(
+                f"Japanese {ci.series or 'Clarion'} cards ({ci.db_code or 'JPN'}) use a different map format and are not supported."
+            )
+        series = ci.series or "QY8"
+        db_info = (ci.db_code or "").split("|", 1)[0].strip()
+        lba1_synced = False
+        part_count = 0
+        p0_lba = 0
+        p1_lba = None
+        try:
+            with p.open("rb") as raw_fh:
+                lba0 = raw_fh.read(qy8_sd.SECTOR)
+                lba1 = raw_fh.read(qy8_sd.SECTOR)
+                if series == "QY8":
+                    lba1_synced = lba1[:10] == b"CLARION ID" and lba1[446:512] == lba0[446:512]
+        except OSError:
+            pass
+        clarion_id = "CLARION ID" if lba1_synced else (f"{series} SD")
+        try:
+            with qy8_sd.Fat32Image(p) as sd:
+                part_count = len(sd.partitions)
+                p0_lba = sd.partitions[0]["lba_start"]
+                p1_lba = sd.partitions[1]["lba_start"] if part_count > 1 else None
+                if series == "QY8":
+                    cid = sd.read_clarion_id()
+                    if cid:
+                        clarion_id = cid
+        except Exception:
+            pass
+        return {
+            "size_bytes": ci.size,
+            "series": series,
+            "generation": ci.generation,
+            "app": ci.app or "",
+            "market": ci.market or "",
+            "japanese": bool(ci.japanese),
+            "data_version": ci.data_version or "",
+            "stock_size": bool(ci.stock_size),
+            "clarion_id": clarion_id,
+            "db_info": db_info,
+            "partition_count": part_count,
+            "p0_lba": p0_lba,
+            "p1_lba": p1_lba,
+            "lba1_synced": lba1_synced,
+            "tile_count": int(ci.tiles),
+        }
+
+    # Fallback for minimal synthetic fixtures without DB_INFO.TXT/HDD_INFO.TXT.
     with qy8_sd.Fat32Image(p) as sd:
         clarion_id = sd.read_clarion_id()
         db_raw = sd.read_file("VER_INFO/DB_INFO.TXT")
         db_info = ""
+        series = "QY8"
         if db_raw:
             first_line = db_raw.decode("ascii", errors="replace").splitlines()[0]
             db_info = first_line.split("|", 1)[0].strip()
+        else:
+            hdd_raw = sd.read_file("VER_INFO/HDD_INFO.TXT")
+            if hdd_raw:
+                series = "QY7"
+                first_line = hdd_raw.decode("ascii", errors="replace").splitlines()[0]
+                db_info = first_line.split("|", 1)[0].strip()
 
         sd.fh.seek(0)
         lba0 = sd.fh.read(qy8_sd.SECTOR)
         lba1 = sd.fh.read(qy8_sd.SECTOR)
-        lba1_synced = lba1[:10] == b"CLARION ID" and lba1[446:512] == lba0[446:512]
+        lba1_synced = series == "QY8" and lba1[:10] == b"CLARION ID" and lba1[446:512] == lba0[446:512]
 
         p0_lba = sd.partitions[0]["lba_start"]
         p1_lba = sd.partitions[1]["lba_start"] if len(sd.partitions) > 1 else None
@@ -1117,6 +1205,13 @@ def inspect_reference_image(path: Path) -> dict:
             tile_count = 0
         return {
             "size_bytes": sd.size,
+            "series": series,
+            "generation": None,
+            "app": "",
+            "market": "",
+            "japanese": False,
+            "data_version": "",
+            "stock_size": False,
             "clarion_id": clarion_id,
             "db_info": db_info,
             "partition_count": len(sd.partitions),
@@ -1140,7 +1235,11 @@ def check_reference_coverage(
 
     present_tiles: set[str] = set()
     present_ordinals: set[int] = set()
+    series = "QY8"
+    ic_bytes: bytes | None = None
     with qy8_sd.Fat32Image(Path(ref_img)) as sd:
+        if sd.read_file("VER_INFO/HDD_INFO.TXT") and not sd.read_file("VER_INFO/DB_INFO.TXT"):
+            series = "QY7"
         try:
             mp = sd.find_entry("MAPAL001")
             if mp is not None and mp["is_dir"]:
@@ -1157,6 +1256,8 @@ def check_reference_coverage(
                     m = re.match(r"^ADDRE(\d{3})\.DAT", e["name"].upper())
                     if not e["is_dir"] and m:
                         present_ordinals.add(int(m.group(1)))
+            if series == "QY7":
+                ic_bytes = sd.read_file("REFER001/ICODE001.DAT")
         except Exception:
             pass
 
@@ -1176,7 +1277,15 @@ def check_reference_coverage(
         if spec is None:
             unsupported.append(f"{node.name} ({iso2 or '?'})")
             continue
-        if spec.ordinal not in present_ordinals:
+        if series == "QY7" and ic_bytes is not None:
+            try:
+                import icode_io as _icode_io
+                ord_1b = int(_icode_io.iso_ordinal(ic_bytes, _ISO2_NUMERIC[iso2])) + 1
+                if present_ordinals and ord_1b not in present_ordinals:
+                    missing_search.append(f"{node.name} ({iso2}, REFER001/ADDRE{ord_1b:03d})")
+            except Exception:
+                pass
+        elif series == "QY8" and spec.ordinal not in present_ordinals:
             missing_search.append(f"{node.name} ({iso2}, REFER001/ADDRE{spec.ordinal:03d})")
         slug = node.id.rsplit("/", 1)[-1].lower()
         if slug not in _SYNTH_TILE_SLUGS:
@@ -1509,19 +1618,25 @@ def _candidate_native_backends(
 
 @dataclass
 class ExtrasOptions:
-    """User-selectable navigation extra layers and road/cache options."""
+    """User-selectable navigation extra layers and road/output/cache options."""
 
     ev: bool = True
     poi: bool = True
     frway: bool = True
     zcode: bool = True
+    cameras: bool = True
+    map_icons: bool = True
     house_mode: str = "cities"  # "off" | "cities" | "full"
+    output_mode: str = "compact"  # "compact" | "full"
+    cws_url: str = ""
     all_drivable: bool = True
     use_build_cache: bool = True
 
     def validate(self) -> None:
         if self.house_mode not in ("off", "cities", "full"):
             raise ValueError(f"invalid house_mode: {self.house_mode!r}")
+        if self.output_mode not in ("compact", "full"):
+            raise ValueError(f"invalid output_mode: {self.output_mode!r}")
 
     def any_enabled(self) -> bool:
         return bool(self.ev or self.poi or self.frway or self.zcode or self.house_mode != "off")
@@ -1902,6 +2017,7 @@ def compute_build_cache_key(
 
     payload = {
         "schema": BUILD_CACHE_SCHEMA,
+        "series": ref_info.get("series", "QY8"),
         "base_db_info": db_info,
         "countries": supported_codes,
         "targets": target_entries,
@@ -1910,7 +2026,11 @@ def compute_build_cache_key(
             "poi": bool(extras.poi),
             "frway": bool(extras.frway),
             "zcode": bool(extras.zcode),
+            "cameras": bool(extras.cameras),
+            "map_icons": bool(extras.map_icons),
             "house_mode": extras.house_mode,
+            "output_mode": extras.output_mode,
+            "cws_url": (extras.cws_url or "").strip(),
         },
         "all_drivable": bool(extras.all_drivable),
         "backend_sig": _backend_fingerprint(backend),
@@ -2069,6 +2189,142 @@ def clear_build_cache(cache_dir: Path | None = None) -> int:
     return before
 
 
+def effective_output_mode(ref_info: dict, extras: ExtrasOptions) -> str:
+    """Return ``'full'`` unconditionally for QY7 cards (preserves 100 MB ROM prefix)."""
+    if (ref_info.get("series") or "QY8").upper() == "QY7":
+        return "full"
+    return extras.output_mode if extras.output_mode in ("compact", "full") else "compact"
+
+
+def _toml_quote(value: str) -> str:
+    return json.dumps(str(value))
+
+
+def write_local_override_toml(path: Path, series: str, extras: ExtrasOptions) -> Path:
+    """Write a ``--local`` TOML override so ``build.py`` applies GUI options cleanly."""
+    lines = [
+        "[build]",
+        f"cameras = {'true' if extras.cameras else 'false'}",
+        f"map_icons = {'true' if extras.map_icons else 'false'}",
+    ]
+    if (series or "QY8").upper() == "QY7":
+        lines.extend([
+            f"point = {'true' if extras.poi else 'false'}",
+            f"ev = {'true' if extras.ev else 'false'}",
+            f"frway = {'true' if extras.frway else 'false'}",
+        ])
+    cws = (extras.cws_url or "").strip()
+    if cws:
+        lines.insert(0, f"cws_url = {_toml_quote(cws)}")
+        lines.insert(1, "")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def generate_recipe_toml(base_img: str, store_dir: str, entries: list[dict]) -> str:
+    """Build a ``build.py --recipe`` TOML for multi-country border-joined builds."""
+    lines = [
+        f"base = {_toml_quote(base_img)}",
+        f"store = {_toml_quote(store_dir)}",
+        "",
+    ]
+    for e in entries:
+        lines.append("[[country]]")
+        lines.append(f"profile = {_toml_quote(e['profile'])}")
+        lines.append(f"osm = {_toml_quote(e['osm'])}")
+        if e.get("local"):
+            lines.append(f"local = {_toml_quote(e['local'])}")
+        if e.get("area"):
+            lines.append(f"area = {_toml_quote(e['area'])}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _can_use_recipe(targets: list[RegionNode]) -> bool:
+    """Return True when multi-country targets can use ``build.py --recipe`` cleanly."""
+    if len(targets) < 2:
+        return False
+    seen_iso: set[str] = set()
+    for n in targets:
+        if is_subregion_node(n):
+            return False
+        slug = n.id.rsplit("/", 1)[-1].lower()
+        if slug in _SYNTH_TILE_SLUGS or n.id.strip().lower() in _TARGET_EXTRA_BBOXES:
+            return False
+        iso2 = (n.iso2 or "").upper()
+        if not iso2 or iso2 in seen_iso:
+            return False
+        seen_iso.add(iso2)
+    return True
+
+
+def apply_overlay_to_full_qy8_card(
+    card_img: Path,
+    overlay_dir: Path,
+    backend: dict,
+    emit: Callable[[str], None],
+    cancel_event: threading.Event,
+    proc_holder: list,
+) -> None:
+    """Write ``qy8-extras`` overlay files onto a full QY8 image via upstream tools."""
+    import struct as _struct
+
+    writes: list[str] = []
+    drstr_args: list[str] = []
+    house_count = 0
+    for folder in ("REFER001", "REFER002", "HOUSE001"):
+        sub = overlay_dir / folder
+        if not sub.is_dir():
+            continue
+        for entry in sorted(sub.iterdir()):
+            if not entry.is_file():
+                continue
+            writes.append(f"{folder}:{entry.name}={entry}")
+            up = entry.name.upper()
+            if up.endswith(".DAT.CMP"):
+                ind = sub / (entry.name[:-4] + ".ind")
+                if not ind.is_file():
+                    ind = sub / (entry.name[:-4] + ".IND")
+                if ind.is_file():
+                    ind_b = ind.read_bytes()
+                    if len(ind_b) >= 4:
+                        plain_sz = _struct.unpack_from("<I", ind_b, 0)[0]
+                        drstr_args.append(f"{folder}:{entry.name[:-4]}={plain_sz}")
+            elif up.endswith(".DAT.IND"):
+                continue
+            else:
+                drstr_args.append(f"{folder}:{entry.name}={entry.stat().st_size}")
+                if folder == "HOUSE001" and up.endswith(".DAT"):
+                    house_count += 1
+    if not writes:
+        return
+
+    o2c_dir = backend["dir"]
+    o2c_py = backend["python"]
+    is_wsl = backend["mode"] == "wsl"
+
+    def _run_tool(script: str, args: list[str]) -> None:
+        if is_wsl:
+            cmd = ["wsl", "--", o2c_py, f"{o2c_dir}/tools/{script}", *args]
+            _stream_subprocess(cmd, emit, cancel_event, proc_holder)
+        else:
+            cmd = [o2c_py, str(Path(o2c_dir) / "tools" / script), *args]
+            _stream_subprocess(cmd, emit, cancel_event, proc_holder, cwd=o2c_dir)
+
+    card_arg = win_to_wsl_path(card_img.resolve()) if is_wsl else str(card_img.resolve())
+    norm_writes = []
+    for item in writes:
+        spec, src = item.split("=", 1)
+        norm_src = win_to_wsl_path(Path(src).resolve()) if is_wsl else src
+        norm_writes.append(f"{spec}={norm_src}")
+    emit(f"Applying {len(writes)} QY8 extras file(s) onto full SD card...")
+    _run_tool("fatedit.py", [card_arg, "--write", *norm_writes])
+    _run_tool("drstr_refresh.py", [card_arg, *drstr_args])
+    if house_count > 0:
+        emit(f"Note: {house_count} HOUSE001 building file(s) written onto full QY8 card.")
+
+
 def run_patch_pipeline(
     ref_img: Path,
     out_img: Path,
@@ -2081,7 +2337,7 @@ def run_patch_pipeline(
     on_percent: Callable[[float], None] | None = None,
     cache_dir: Path | None = None,
 ) -> dict:
-    """Compile selected OSM PBFs via osm2clarion and pack a compact QY8 SD image."""
+    """Compile selected OSM PBFs via osm2clarion for QY7 or QY8 SD images."""
     ref_img = Path(ref_img)
     out_img = Path(out_img)
     validate_output_path(ref_img, out_img)
@@ -2090,6 +2346,9 @@ def run_patch_pipeline(
         extras = ExtrasOptions()
     extras.validate()
 
+    series = (ref_info.get("series") or "QY8").upper()
+    eff_mode = effective_output_mode(ref_info, extras)
+
     if len(targets) != len(pbf_paths) or not targets:
         raise ValueError("matching non-empty targets and PBF paths are required")
 
@@ -2097,7 +2356,7 @@ def run_patch_pipeline(
     supported_codes = [c for c in iso_codes if c in qy8_map_pack.COUNTRIES]
     if not supported_codes:
         raise ValueError(
-            "selected regions are not mapped to QY8 European country ordinals "
+            "selected regions are not mapped to supported European country ordinals "
             f"({', '.join(iso_codes) or 'unknown'})"
         )
     cov = check_reference_coverage(ref_img, targets, pbf_paths=pbf_paths)
@@ -2108,7 +2367,7 @@ def run_patch_pipeline(
     countries = qy8_map_pack.parse_country_codes(",".join(supported_codes))
     speech_dirs = qy8_map_pack.parse_speech_dirs(None, countries)
     extra_bboxes = extra_bboxes_for(targets)
-    has_extras = extras.any_enabled()
+    has_extras = extras.any_enabled() and series == "QY8"
     cur_step = [1]
     last_pct = [0.0]
 
@@ -2129,7 +2388,7 @@ def run_patch_pipeline(
         backend_err = exc
 
     cache_key: str | None = None
-    if extras.use_build_cache and not os.environ.get("OSM2LEAF_OVERLAY_DIR"):
+    if series == "QY8" and eff_mode == "compact" and extras.use_build_cache and not os.environ.get("OSM2LEAF_OVERLAY_DIR"):
         cache_key = compute_build_cache_key(ref_info, targets, pbf_paths, extras, backend=backend)
         if cache_key is not None:
             cached_overlay = load_build_cache(eff_cache_dir, cache_key)
@@ -2161,9 +2420,15 @@ def run_patch_pipeline(
     o2c_py = backend["python"]
     road_env = {"OSM2LEAF_ALL_DRIVABLE": "1" if extras.all_drivable else "0"}
     on_progress(
-        f"Using {mode} osm2clarion at {o2c_dir} (extras: {extras_backend['mode']}, "
+        f"Using {mode} osm2clarion at {o2c_dir} (series={series}, output={eff_mode}, "
+        f"extras={extras_backend['mode'] if series == 'QY8' else 'upstream'}, "
         f"all_drivable={'on' if extras.all_drivable else 'off'})"
     )
+    if series == "QY7":
+        on_progress(
+            "QY7 card detected: keeping full-card output mode so the ~100 MB Windows CE ROM prefix stays intact. "
+            "Remember to re-lock the finished SD card with your unit's CMD42 password (LeafSDTools)."
+        )
     sub_targets = [n for n in targets if is_subregion_node(n)]
     if sub_targets:
         on_progress(
@@ -2239,103 +2504,211 @@ def run_patch_pipeline(
 
         built_base_wsl = cur_base
         built_base_native = cur_base
-        for idx, (node, pbf_path) in enumerate(zip(targets, pbf_paths), start=1):
-            cur_step[0] = idx
-            if cancel_event.is_set():
-                raise CancelledError("patch cancelled")
-            iso2 = (node.iso2 or "").upper()
-            if not iso2:
-                raise ValueError(f"region lacks ISO2 country code: {node.name}")
-
-            if mode == "wsl":
-                pbf_arg = win_to_wsl_path(pbf_path.resolve())
-                step_out = f"{wsl_stage}/step_{idx}.img"
-                work_arg = f"{wsl_stage}/work_{idx}"
-                local_arg = f"{wsl_stage}/local_{idx}"
-                subprocess.run(
-                    ["wsl", "--", "bash", "-lc", f"mkdir -p '{work_arg}' '{local_arg}'"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=True,
-                    **_win_no_window_kwargs(),
+        use_recipe = _can_use_recipe(targets)
+        local_override_host = Path(tempfile.mkdtemp(prefix=f"{stage_id}_local_")) / "gui_override.toml"
+        write_local_override_toml(local_override_host, series, extras)
+        local_override_wsl = win_to_wsl_path(local_override_host.resolve()) if mode == "wsl" else ""
+        try:
+            if use_recipe:
+                _emit(
+                    "Multi-country border-joined build: using osm2clarion --recipe with persistent store..."
                 )
-                bundled_prof = bundled_profile_for(node.id)
-                if bundled_prof is not None:
-                    profile_arg = win_to_wsl_path(bundled_prof)
-                else:
-                    _emit(f"[{idx}/{len(targets)}] Generating osm2clarion profile for {node.name}...")
-                    country_q = o2c_country_query(node)
-                    init_args = [
-                        "init", "--card", built_base_wsl, "--country", country_q,
-                        "--osm", pbf_arg, "--out", step_out,
-                        "--local-dir", local_arg, "--yes", "--no-doctor",
-                    ]
-                    if iso2 in _ISO2_NUMERIC:
-                        init_args += ["--iso", str(_ISO2_NUMERIC[iso2])]
-                    _run_o2c_init(init_args)
-                    pr = subprocess.run(
-                        ["wsl", "--", "bash", "-lc", f"ls '{local_arg}'/*.profile.toml 2>/dev/null | head -n 1"],
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                        **_win_no_window_kwargs(),
-                    )
-                    profile_arg = pr.stdout.strip() or f"{local_arg}/{iso2.lower()}.profile.toml"
+                recipe_entries: list[dict] = []
+                if mode == "wsl":
+                    store_wsl = f"{win_to_wsl_path(eff_cache_dir.resolve())}/o2c_store"
+                    recipe_work = f"{wsl_stage}/recipe_work"
+                    recipe_out = f"{wsl_stage}/recipe.img"
+                    recipe_local_dir = f"{wsl_stage}/recipe_profiles"
                     subprocess.run(
-                        [
-                            "wsl", "--", "python3", "-c",
-                            "import pathlib, sys; p=pathlib.Path(sys.argv[1]); "
-                            "t=p.read_text(encoding='utf-8') if p.is_file() else ''; "
-                            "p.write_text(t.replace('[build]', '[build]\\n" + _DEFAULT_ALLOW_FAILURES.replace('"', '\\"') + "', 1), encoding='utf-8') "
-                            "if ('[build]' in t and 'check_allow_failures' not in t) else None",
-                            profile_arg,
-                        ],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        check=False,
-                        **_win_no_window_kwargs(),
+                        ["wsl", "--", "bash", "-lc", f"mkdir -p '{store_wsl}' '{recipe_work}' '{recipe_local_dir}'"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, **_win_no_window_kwargs(),
                     )
-                _emit(f"[{idx}/{len(targets)}] Building {node.name} with osm2clarion...")
-                _run_o2c([
-                    "--profile", profile_arg, "--base", built_base_wsl,
-                    "--out", step_out, "--osm", pbf_arg,
-                    "--work", work_arg, "--no-doctor",
-                ])
-                built_base_wsl = step_out
-                step_work_dirs.append((node, pbf_path, work_arg))
-            else:
-                assert native_stage is not None
-                pbf_arg = str(pbf_path.resolve())
-                step_out = str(native_stage / f"step_{idx}.img")
-                work_dir = native_stage / f"work_{idx}"
-                local_dir = native_stage / f"local_{idx}"
-                work_dir.mkdir(parents=True, exist_ok=True)
-                local_dir.mkdir(parents=True, exist_ok=True)
-                bundled_prof = bundled_profile_for(node.id)
-                if bundled_prof is not None:
-                    profile_arg = str(bundled_prof)
+                    for idx, (node, pbf_path) in enumerate(zip(targets, pbf_paths), start=1):
+                        cur_step[0] = idx
+                        iso2 = (node.iso2 or "").upper()
+                        pbf_arg = win_to_wsl_path(pbf_path.resolve())
+                        bundled_prof = bundled_profile_for(node.id) if series == "QY8" else None
+                        if bundled_prof is not None:
+                            profile_arg = win_to_wsl_path(bundled_prof)
+                        else:
+                            l_dir = f"{recipe_local_dir}/{idx}"
+                            subprocess.run(
+                                ["wsl", "--", "bash", "-lc", f"mkdir -p '{l_dir}'"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, **_win_no_window_kwargs(),
+                            )
+                            init_args = [
+                                "init", "--card", built_base_wsl, "--country", o2c_country_query(node),
+                                "--osm", pbf_arg, "--out", recipe_out,
+                                "--local-dir", l_dir, "--yes", "--no-doctor",
+                            ]
+                            if iso2 in _ISO2_NUMERIC:
+                                init_args += ["--iso", str(_ISO2_NUMERIC[iso2])]
+                            _run_o2c_init(init_args)
+                            pr = subprocess.run(
+                                ["wsl", "--", "bash", "-lc", f"ls '{l_dir}'/*.profile.toml 2>/dev/null | head -n 1"],
+                                capture_output=True, text=True, check=False, **_win_no_window_kwargs(),
+                            )
+                            profile_arg = pr.stdout.strip() or f"{l_dir}/{iso2.lower()}.profile.toml"
+                        recipe_entries.append({
+                            "profile": profile_arg,
+                            "osm": pbf_arg,
+                            "local": local_override_wsl,
+                        })
+                        step_work_dirs.append((node, pbf_path, recipe_work))
+                    recipe_toml_host = local_override_host.parent / "recipe.toml"
+                    recipe_toml_host.write_text(
+                        generate_recipe_toml(built_base_wsl, store_wsl, recipe_entries), encoding="utf-8"
+                    )
+                    _run_o2c([
+                        "--recipe", win_to_wsl_path(recipe_toml_host.resolve()),
+                        "--out", recipe_out, "--work", recipe_work, "--no-doctor",
+                    ])
+                    built_base_wsl = recipe_out
                 else:
-                    _emit(f"[{idx}/{len(targets)}] Generating osm2clarion profile for {node.name}...")
-                    country_q = o2c_country_query(node)
-                    init_args = [
-                        "init", "--card", built_base_native, "--country", country_q,
-                        "--osm", pbf_arg, "--out", step_out,
-                        "--local-dir", str(local_dir), "--yes", "--no-doctor",
-                    ]
-                    if iso2 in _ISO2_NUMERIC:
-                        init_args += ["--iso", str(_ISO2_NUMERIC[iso2])]
-                    _run_o2c_init(init_args)
-                    gen_prof = _find_generated_profile(local_dir, iso2)
-                    _inject_allow_failures(gen_prof)
-                    profile_arg = str(gen_prof)
-                _emit(f"[{idx}/{len(targets)}] Building {node.name} with osm2clarion...")
-                _run_o2c([
-                    "--profile", profile_arg, "--base", built_base_native,
-                    "--out", step_out, "--osm", pbf_arg,
-                    "--work", str(work_dir), "--no-doctor",
-                ])
-                built_base_native = step_out
-                step_work_dirs.append((node, pbf_path, str(work_dir)))
+                    assert native_stage is not None
+                    store_dir = eff_cache_dir.resolve() / "o2c_store"
+                    store_dir.mkdir(parents=True, exist_ok=True)
+                    recipe_work_p = native_stage / "recipe_work"
+                    recipe_out_p = native_stage / "recipe.img"
+                    recipe_work_p.mkdir(parents=True, exist_ok=True)
+                    for idx, (node, pbf_path) in enumerate(zip(targets, pbf_paths), start=1):
+                        cur_step[0] = idx
+                        iso2 = (node.iso2 or "").upper()
+                        pbf_arg = str(pbf_path.resolve())
+                        bundled_prof = bundled_profile_for(node.id) if series == "QY8" else None
+                        if bundled_prof is not None:
+                            profile_arg = str(bundled_prof)
+                        else:
+                            l_dir_p = native_stage / f"recipe_local_{idx}"
+                            l_dir_p.mkdir(parents=True, exist_ok=True)
+                            init_args = [
+                                "init", "--card", built_base_native, "--country", o2c_country_query(node),
+                                "--osm", pbf_arg, "--out", str(recipe_out_p),
+                                "--local-dir", str(l_dir_p), "--yes", "--no-doctor",
+                            ]
+                            if iso2 in _ISO2_NUMERIC:
+                                init_args += ["--iso", str(_ISO2_NUMERIC[iso2])]
+                            _run_o2c_init(init_args)
+                            gen_prof = _find_generated_profile(l_dir_p, iso2)
+                            _inject_allow_failures(gen_prof)
+                            profile_arg = str(gen_prof)
+                        recipe_entries.append({
+                            "profile": profile_arg,
+                            "osm": pbf_arg,
+                            "local": str(local_override_host),
+                        })
+                        step_work_dirs.append((node, pbf_path, str(recipe_work_p)))
+                    recipe_toml_p = local_override_host.parent / "recipe.toml"
+                    recipe_toml_p.write_text(
+                        generate_recipe_toml(built_base_native, str(store_dir), recipe_entries), encoding="utf-8"
+                    )
+                    _run_o2c([
+                        "--recipe", str(recipe_toml_p),
+                        "--out", str(recipe_out_p), "--work", str(recipe_work_p), "--no-doctor",
+                    ])
+                    built_base_native = str(recipe_out_p)
+            else:
+                for idx, (node, pbf_path) in enumerate(zip(targets, pbf_paths), start=1):
+                    cur_step[0] = idx
+                    if cancel_event.is_set():
+                        raise CancelledError("patch cancelled")
+                    iso2 = (node.iso2 or "").upper()
+                    if not iso2:
+                        raise ValueError(f"region lacks ISO2 country code: {node.name}")
+
+                    if mode == "wsl":
+                        pbf_arg = win_to_wsl_path(pbf_path.resolve())
+                        step_out = f"{wsl_stage}/step_{idx}.img"
+                        work_arg = f"{wsl_stage}/work_{idx}"
+                        local_arg = f"{wsl_stage}/local_{idx}"
+                        subprocess.run(
+                            ["wsl", "--", "bash", "-lc", f"mkdir -p '{work_arg}' '{local_arg}'"],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            check=True,
+                            **_win_no_window_kwargs(),
+                        )
+                        bundled_prof = bundled_profile_for(node.id) if series == "QY8" else None
+                        if bundled_prof is not None:
+                            profile_arg = win_to_wsl_path(bundled_prof)
+                        else:
+                            _emit(f"[{idx}/{len(targets)}] Generating osm2clarion profile for {node.name}...")
+                            country_q = o2c_country_query(node)
+                            init_args = [
+                                "init", "--card", built_base_wsl, "--country", country_q,
+                                "--osm", pbf_arg, "--out", step_out,
+                                "--local-dir", local_arg, "--yes", "--no-doctor",
+                            ]
+                            if iso2 in _ISO2_NUMERIC:
+                                init_args += ["--iso", str(_ISO2_NUMERIC[iso2])]
+                            _run_o2c_init(init_args)
+                            pr = subprocess.run(
+                                ["wsl", "--", "bash", "-lc", f"ls '{local_arg}'/*.profile.toml 2>/dev/null | head -n 1"],
+                                capture_output=True,
+                                text=True,
+                                check=False,
+                                **_win_no_window_kwargs(),
+                            )
+                            profile_arg = pr.stdout.strip() or f"{local_arg}/{iso2.lower()}.profile.toml"
+                            subprocess.run(
+                                [
+                                    "wsl", "--", "python3", "-c",
+                                    "import pathlib, sys; p=pathlib.Path(sys.argv[1]); "
+                                    "t=p.read_text(encoding='utf-8') if p.is_file() else ''; "
+                                    "p.write_text(t.replace('[build]', '[build]\\n" + _DEFAULT_ALLOW_FAILURES.replace('"', '\\"') + "', 1), encoding='utf-8') "
+                                    "if ('[build]' in t and 'check_allow_failures' not in t) else None",
+                                    profile_arg,
+                                ],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                check=False,
+                                **_win_no_window_kwargs(),
+                            )
+                        _emit(f"[{idx}/{len(targets)}] Building {node.name} with osm2clarion...")
+                        _run_o2c([
+                            "--profile", profile_arg, "--base", built_base_wsl,
+                            "--out", step_out, "--osm", pbf_arg,
+                            "--local", local_override_wsl,
+                            "--work", work_arg, "--no-doctor",
+                        ])
+                        built_base_wsl = step_out
+                        step_work_dirs.append((node, pbf_path, work_arg))
+                    else:
+                        assert native_stage is not None
+                        pbf_arg = str(pbf_path.resolve())
+                        step_out = str(native_stage / f"step_{idx}.img")
+                        work_dir = native_stage / f"work_{idx}"
+                        local_dir = native_stage / f"local_{idx}"
+                        work_dir.mkdir(parents=True, exist_ok=True)
+                        local_dir.mkdir(parents=True, exist_ok=True)
+                        bundled_prof = bundled_profile_for(node.id) if series == "QY8" else None
+                        if bundled_prof is not None:
+                            profile_arg = str(bundled_prof)
+                        else:
+                            _emit(f"[{idx}/{len(targets)}] Generating osm2clarion profile for {node.name}...")
+                            country_q = o2c_country_query(node)
+                            init_args = [
+                                "init", "--card", built_base_native, "--country", country_q,
+                                "--osm", pbf_arg, "--out", step_out,
+                                "--local-dir", str(local_dir), "--yes", "--no-doctor",
+                            ]
+                            if iso2 in _ISO2_NUMERIC:
+                                init_args += ["--iso", str(_ISO2_NUMERIC[iso2])]
+                            _run_o2c_init(init_args)
+                            gen_prof = _find_generated_profile(local_dir, iso2)
+                            _inject_allow_failures(gen_prof)
+                            profile_arg = str(gen_prof)
+                        _emit(f"[{idx}/{len(targets)}] Building {node.name} with osm2clarion...")
+                        _run_o2c([
+                            "--profile", profile_arg, "--base", built_base_native,
+                            "--out", step_out, "--osm", pbf_arg,
+                            "--local", str(local_override_host),
+                            "--work", str(work_dir), "--no-doctor",
+                        ])
+                        built_base_native = step_out
+                        step_work_dirs.append((node, pbf_path, str(work_dir)))
+        finally:
+            shutil.rmtree(local_override_host.parent, ignore_errors=True)
 
         if cancel_event.is_set():
             raise CancelledError("patch cancelled")
@@ -2505,18 +2878,65 @@ def run_patch_pipeline(
                         f"HOUSE={extras.house_mode}); backend={extras_backend['mode']}"
                     )
 
-            _emit(f"Packing compact QY8 SD image ({', '.join(supported_codes)})...")
-            if mode == "wsl":
-                pack_in_path = Path(tempfile.mkdtemp(prefix=f"{stage_id}_host_")) / "merged.img"
-                try:
+            if series == "QY7" or eff_mode == "full":
+                out_img.parent.mkdir(parents=True, exist_ok=True)
+                if mode == "wsl":
                     _stream_subprocess(
-                        ["wsl", "--", "bash", "-lc", f"cp '{built_base_wsl}' '{win_to_wsl_path(pack_in_path)}'"],
+                        ["wsl", "--", "bash", "-lc", f"cp '{built_base_wsl}' '{win_to_wsl_path(out_img.resolve())}'"],
                         _emit,
                         cancel_event,
                         proc_holder,
                     )
+                else:
+                    shutil.copy2(built_base_native, out_img)
+                if series == "QY8" and overlay_arg is not None:
+                    apply_overlay_to_full_qy8_card(out_img, overlay_arg, backend, _emit, cancel_event, proc_holder)
+                pack_res = {
+                    "output_bytes": out_img.stat().st_size,
+                    "output_mode": "full",
+                    "series": series,
+                    "cache_hit": False,
+                    "cache_key": None,
+                }
+            else:
+                _emit(f"Packing compact QY8 SD image ({', '.join(supported_codes)})...")
+                if mode == "wsl":
+                    pack_in_path = Path(tempfile.mkdtemp(prefix=f"{stage_id}_host_")) / "merged.img"
+                    try:
+                        _stream_subprocess(
+                            ["wsl", "--", "bash", "-lc", f"cp '{built_base_wsl}' '{win_to_wsl_path(pack_in_path)}'"],
+                            _emit,
+                            cancel_event,
+                            proc_holder,
+                        )
+                        pack_res = qy8_map_pack.pack_image(
+                            pack_in_path,
+                            out_img,
+                            countries,
+                            speech_dirs,
+                            overlay_dir=overlay_arg,
+                            extra_bboxes=extra_bboxes,
+                        )
+                        if extras.use_build_cache and cache_key is not None:
+                            _emit(f"Saving fleet build cache ({cache_key})...")
+                            try:
+                                save_build_cache(
+                                    eff_cache_dir,
+                                    cache_key,
+                                    pack_in_path,
+                                    countries,
+                                    overlay_arg,
+                                    {"base_db_info": ref_info.get("db_info"), "countries": supported_codes},
+                                    extra_bboxes=extra_bboxes,
+                                )
+                            except Exception as cache_exc:
+                                _emit(f"Warning: could not save build cache: {cache_exc}")
+                    finally:
+                        shutil.rmtree(pack_in_path.parent, ignore_errors=True)
+                else:
+                    built_native_path = Path(built_base_native)
                     pack_res = qy8_map_pack.pack_image(
-                        pack_in_path,
+                        built_native_path,
                         out_img,
                         countries,
                         speech_dirs,
@@ -2529,7 +2949,7 @@ def run_patch_pipeline(
                             save_build_cache(
                                 eff_cache_dir,
                                 cache_key,
-                                pack_in_path,
+                                built_native_path,
                                 countries,
                                 overlay_arg,
                                 {"base_db_info": ref_info.get("db_info"), "countries": supported_codes},
@@ -2537,34 +2957,8 @@ def run_patch_pipeline(
                             )
                         except Exception as cache_exc:
                             _emit(f"Warning: could not save build cache: {cache_exc}")
-                finally:
-                    shutil.rmtree(pack_in_path.parent, ignore_errors=True)
-            else:
-                built_native_path = Path(built_base_native)
-                pack_res = qy8_map_pack.pack_image(
-                    built_native_path,
-                    out_img,
-                    countries,
-                    speech_dirs,
-                    overlay_dir=overlay_arg,
-                    extra_bboxes=extra_bboxes,
-                )
-                if extras.use_build_cache and cache_key is not None:
-                    _emit(f"Saving fleet build cache ({cache_key})...")
-                    try:
-                        save_build_cache(
-                            eff_cache_dir,
-                            cache_key,
-                            built_native_path,
-                            countries,
-                            overlay_arg,
-                            {"base_db_info": ref_info.get("db_info"), "countries": supported_codes},
-                            extra_bboxes=extra_bboxes,
-                        )
-                    except Exception as cache_exc:
-                        _emit(f"Warning: could not save build cache: {cache_exc}")
-            pack_res["cache_hit"] = False
-            pack_res["cache_key"] = cache_key
+                pack_res["cache_hit"] = False
+                pack_res["cache_key"] = cache_key
         finally:
             if overlay_tmp is not None:
                 shutil.rmtree(overlay_tmp, ignore_errors=True)
@@ -2968,7 +3362,11 @@ def _run_gui() -> int:
                 "opt_poi": bool(self.chk_poi.isChecked()),
                 "opt_frway": bool(self.chk_frway.isChecked()),
                 "opt_zcode": bool(self.chk_zcode.isChecked()),
+                "opt_cameras": bool(self.chk_cameras.isChecked()),
+                "opt_map_icons": bool(self.chk_map_icons.isChecked()),
                 "opt_house": str(self.house_combo.currentText() or "cities"),
+                "opt_output_mode": str(self.output_mode_combo.currentData() or "compact"),
+                "cws_url": self.cws_url_edit.text().strip(),
                 "opt_all_drivable": bool(self.chk_all_drivable.isChecked()),
                 "opt_use_cache": bool(self.chk_use_cache.isChecked()),
                 "eula_accepted_version": int(self.settings.get("eula_accepted_version", 0)),
@@ -3117,16 +3515,20 @@ def _run_gui() -> int:
 
             checks_grid = QtWidgets.QGridLayout()
             checks_grid.setHorizontalSpacing(14)
-            checks_grid.setVerticalSpacing(4)
+            checks_grid.setVerticalSpacing(3)
             self.chk_ev = QtWidgets.QCheckBox(_qt_amp(self._t("opt_ev")))
             self.chk_poi = QtWidgets.QCheckBox(_qt_amp(self._t("opt_poi")))
             self.chk_frway = QtWidgets.QCheckBox(_qt_amp(self._t("opt_frway")))
             self.chk_zcode = QtWidgets.QCheckBox(_qt_amp(self._t("opt_zcode")))
+            self.chk_cameras = QtWidgets.QCheckBox(_qt_amp(self._t("opt_cameras")))
+            self.chk_map_icons = QtWidgets.QCheckBox(_qt_amp(self._t("opt_map_icons")))
             checks_grid.addWidget(self.chk_ev, 0, 0)
             checks_grid.addWidget(self.chk_poi, 0, 1)
             checks_grid.addWidget(self.chk_frway, 0, 2)
-            checks_grid.addWidget(self.chk_zcode, 0, 3)
-            checks_grid.setColumnStretch(4, 1)
+            checks_grid.addWidget(self.chk_zcode, 1, 0)
+            checks_grid.addWidget(self.chk_cameras, 1, 1)
+            checks_grid.addWidget(self.chk_map_icons, 1, 2)
+            checks_grid.setColumnStretch(3, 1)
             opts_lay.addLayout(checks_grid)
 
             house_row = QtWidgets.QHBoxLayout()
@@ -3135,13 +3537,30 @@ def _run_gui() -> int:
             house_row.addWidget(self.lbl_buildings)
             self.house_combo = QtWidgets.QComboBox()
             self.house_combo.addItems(["off", "cities", "full"])
-            self.house_combo.setMinimumWidth(92)
+            self.house_combo.setMinimumWidth(84)
             house_row.addWidget(self.house_combo)
             self.lbl_buildings_hint = QtWidgets.QLabel(self._t("buildings_hint"))
             self.lbl_buildings_hint.setObjectName("hintLabel")
-            self.lbl_buildings_hint.setWordWrap(True)
-            house_row.addWidget(self.lbl_buildings_hint, 1)
+            house_row.addWidget(self.lbl_buildings_hint)
+            house_row.addStretch(1)
+            self.lbl_output_mode = QtWidgets.QLabel(self._t("lbl_output_mode"))
+            house_row.addWidget(self.lbl_output_mode)
+            self.output_mode_combo = QtWidgets.QComboBox()
+            self.output_mode_combo.addItem(self._t("output_compact"), "compact")
+            self.output_mode_combo.addItem(self._t("output_full"), "full")
+            self.output_mode_combo.setMinimumWidth(168)
+            house_row.addWidget(self.output_mode_combo)
             opts_lay.addLayout(house_row)
+
+            cws_row = QtWidgets.QHBoxLayout()
+            cws_row.setSpacing(8)
+            self.lbl_cws_url = QtWidgets.QLabel(self._t("lbl_cws_url"))
+            cws_row.addWidget(self.lbl_cws_url)
+            self.cws_url_edit = QtWidgets.QLineEdit()
+            self.cws_url_edit.setPlaceholderText(self._t("cws_placeholder"))
+            self.cws_url_edit.setClearButtonEnabled(True)
+            cws_row.addWidget(self.cws_url_edit, 1)
+            opts_lay.addLayout(cws_row)
 
             fleet_grid = QtWidgets.QGridLayout()
             fleet_grid.setHorizontalSpacing(12)
@@ -3239,9 +3658,11 @@ def _run_gui() -> int:
             outer.addLayout(bottom)
 
             # Wire option persistence after widgets exist.
-            for chk in (self.chk_ev, self.chk_poi, self.chk_frway, self.chk_zcode, self.chk_all_drivable, self.chk_use_cache):
+            for chk in (self.chk_ev, self.chk_poi, self.chk_frway, self.chk_zcode, self.chk_cameras, self.chk_map_icons, self.chk_all_drivable, self.chk_use_cache):
                 chk.toggled.connect(self._on_option_changed)
             self.house_combo.currentTextChanged.connect(self._on_option_changed)
+            self.output_mode_combo.currentIndexChanged.connect(self._on_option_changed)
+            self.cws_url_edit.editingFinished.connect(self._on_option_changed)
 
         def _apply_settings_to_widgets(self) -> None:
             for chk, key in (
@@ -3249,6 +3670,8 @@ def _run_gui() -> int:
                 (self.chk_poi, "opt_poi"),
                 (self.chk_frway, "opt_frway"),
                 (self.chk_zcode, "opt_zcode"),
+                (self.chk_cameras, "opt_cameras"),
+                (self.chk_map_icons, "opt_map_icons"),
                 (self.chk_all_drivable, "opt_all_drivable"),
                 (self.chk_use_cache, "opt_use_cache"),
             ):
@@ -3260,6 +3683,16 @@ def _run_gui() -> int:
             h_val = str(self.settings.get("opt_house", "cities"))
             self.house_combo.setCurrentText(h_val if h_val in ("off", "cities", "full") else "cities")
             self.house_combo.blockSignals(False)
+
+            self.output_mode_combo.blockSignals(True)
+            om_val = str(self.settings.get("opt_output_mode", "compact"))
+            om_idx = self.output_mode_combo.findData(om_val if om_val in ("compact", "full") else "compact")
+            self.output_mode_combo.setCurrentIndex(max(0, om_idx))
+            self.output_mode_combo.blockSignals(False)
+
+            self.cws_url_edit.blockSignals(True)
+            self.cws_url_edit.setText(str(self.settings.get("cws_url", "")))
+            self.cws_url_edit.blockSignals(False)
 
         def _apply_language(self) -> None:
             self.setWindowTitle(self._t("win_title"))
@@ -3277,8 +3710,15 @@ def _run_gui() -> int:
             self.chk_poi.setText(_qt_amp(self._t("opt_poi")))
             self.chk_frway.setText(_qt_amp(self._t("opt_frway")))
             self.chk_zcode.setText(_qt_amp(self._t("opt_zcode")))
+            self.chk_cameras.setText(_qt_amp(self._t("opt_cameras")))
+            self.chk_map_icons.setText(_qt_amp(self._t("opt_map_icons")))
             self.lbl_buildings.setText(self._t("lbl_buildings"))
             self.lbl_buildings_hint.setText(self._t("buildings_hint"))
+            self.lbl_output_mode.setText(self._t("lbl_output_mode"))
+            self.output_mode_combo.setItemText(0, self._t("output_compact"))
+            self.output_mode_combo.setItemText(1, self._t("output_full"))
+            self.lbl_cws_url.setText(self._t("lbl_cws_url"))
+            self.cws_url_edit.setPlaceholderText(self._t("cws_placeholder"))
             self.chk_all_drivable.setText(_qt_amp(self._t("opt_all_drivable")))
             self.chk_use_cache.setText(_qt_amp(self._t("opt_use_cache")))
             self.clear_cache_btn.setText(_qt_amp(self._t("btn_clear_cache")))
@@ -3432,15 +3872,29 @@ def _run_gui() -> int:
         def _set_busy(self, busy: bool) -> None:
             self.bridge.busy.emit(busy)
 
+        def _apply_series_controls(self, series: str) -> None:
+            is_qy7 = (series or "QY8").upper() == "QY7"
+            self.chk_zcode.setEnabled(not is_qy7)
+            self.house_combo.setEnabled(not is_qy7)
+            self.output_mode_combo.setEnabled(not is_qy7)
+            if is_qy7:
+                full_idx = self.output_mode_combo.findData("full")
+                if full_idx >= 0:
+                    self.output_mode_combo.blockSignals(True)
+                    self.output_mode_combo.setCurrentIndex(full_idx)
+                    self.output_mode_combo.blockSignals(False)
+
         def _apply_ref_ok(self, info: dict) -> None:
-            label = info["db_info"] or info["clarion_id"] or "QY8 SD"
+            series = (info.get("series") or "QY8").upper()
+            label = info["db_info"] or info["clarion_id"] or f"{series} SD"
             tiles = int(info.get("tile_count", 0))
             sz = _fmt_bytes(info["size_bytes"])
-            if tiles >= 30:
-                self.ref_badge_lbl.setText(self._t("ref_stock", label=label, tiles=tiles, size=sz))
+            self._apply_series_controls(series)
+            if series == "QY7" or tiles >= 30:
+                self.ref_badge_lbl.setText(self._t("ref_stock", series=series, label=label, tiles=tiles, size=sz))
                 self.ref_badge_lbl.setObjectName("badgeStock")
             else:
-                self.ref_badge_lbl.setText(self._t("ref_compact", label=label, tiles=tiles, size=sz))
+                self.ref_badge_lbl.setText(self._t("ref_compact", series=series, label=label, tiles=tiles, size=sz))
                 self.ref_badge_lbl.setObjectName("badgeCompact")
             self.ref_badge_lbl.style().unpolish(self.ref_badge_lbl)
             self.ref_badge_lbl.style().polish(self.ref_badge_lbl)
@@ -3494,7 +3948,11 @@ def _run_gui() -> int:
                 poi=bool(self.chk_poi.isChecked()),
                 frway=bool(self.chk_frway.isChecked()),
                 zcode=bool(self.chk_zcode.isChecked()),
+                cameras=bool(self.chk_cameras.isChecked()),
+                map_icons=bool(self.chk_map_icons.isChecked()),
                 house_mode=str(self.house_combo.currentText() or "cities"),
+                output_mode=str(self.output_mode_combo.currentData() or "compact"),
+                cws_url=self.cws_url_edit.text().strip(),
                 all_drivable=bool(self.chk_all_drivable.isChecked()),
                 use_build_cache=bool(self.chk_use_cache.isChecked()),
             )
@@ -3811,7 +4269,8 @@ def _run_gui() -> int:
             init_out_dir = self.settings.get("last_out_dir") or str(ref_img.parent)
             if not Path(init_out_dir).is_dir():
                 init_out_dir = str(ref_img.parent)
-            default_out = str(Path(init_out_dir) / suggest_output_filename(targets))
+            cur_series = (self.ref_info or {}).get("series", "QY8")
+            default_out = str(Path(init_out_dir) / suggest_output_filename(targets, series=cur_series))
             out_str, _ = QtWidgets.QFileDialog.getSaveFileName(
                 self,
                 self._t("dlg_save_title"),
@@ -4509,6 +4968,50 @@ def run_selftest() -> int:
         and resource_path("assets", "osm2leaf.png").is_file()
         and resource_path("installer", "EULA.txt").is_file(),
     )
+
+    # 20. Universal QY7 + QY8 helpers: cardinfo inspection, output mode guard, local TOML, recipe TOML.
+    with tempfile.TemporaryDirectory() as td:
+        import struct
+
+        td_p = Path(td)
+        qy7_img = td_p / "qy7.img"
+        p0_lba = 64
+        geom = qy8_map_pack._choose_fat32_geometry(1024 * 1024, 256 * 1024, min_clusters=16, align_sectors=8)
+        with qy7_img.open("wb") as fh:
+            pre = bytearray(p0_lba * qy8_sd.SECTOR)
+            pre[0x1FE:0x200] = b"\x55\xaa"
+            struct.pack_into("<B3xB3xII", pre, 446, 0, 0x0C, p0_lba, geom["total_sectors"])
+            fh.write(pre)
+            b = qy8_map_pack.Fat32Builder(fh, p0_lba, geom)
+            dv = b.mkdir(b.root_clus, "VER_INFO")
+            mp = b.mkdir(b.root_clus, "MAPAL001")
+            b.add_file_bytes(dv, "HDD_INFO.TXT", b"QSD-302-100\nQSD-357-101\n02-140100-00\nSDC-EUR\n14-01\n")
+            b.add_file_bytes(mp, "B58R050R.DAT", b"T" * 64)
+            b.finalize()
+        info7 = inspect_reference_image(qy7_img)
+        check(
+            "inspect_qy7_cardinfo",
+            info7["series"] == "QY7" and info7["db_info"] == "QSD-302-100" and info7["market"] == "Europe" and info7["lba1_synced"] is False,
+            str(info7),
+        )
+        check("effective_mode_qy7_forced_full", effective_output_mode({"series": "QY7"}, ExtrasOptions(output_mode="compact")) == "full")
+        check("effective_mode_qy8_honors_choice", effective_output_mode({"series": "QY8"}, ExtrasOptions(output_mode="full")) == "full" and effective_output_mode({"series": "QY8"}, ExtrasOptions(output_mode="compact")) == "compact")
+        check("suggest_filename_qy7", suggest_output_filename([RegionNode("europe/finland", "Finland", None, "http://x", "FI")], series="QY7") == "qy7_finland.img")
+
+        ov7 = write_local_override_toml(td_p / "ov7.toml", "QY7", ExtrasOptions(cameras=True, map_icons=False, ev=True, poi=True, frway=False, cws_url="http://cws.local/gw/"))
+        t7 = ov7.read_text(encoding="utf-8")
+        check("local_override_qy7", "cws_url = \"http://cws.local/gw/\"" in t7 and "point = true" in t7 and "frway = false" in t7 and "map_icons = false" in t7, t7)
+        ov8 = write_local_override_toml(td_p / "ov8.toml", "QY8", ExtrasOptions(cameras=False, map_icons=True))
+        t8 = ov8.read_text(encoding="utf-8")
+        check("local_override_qy8", "cameras = false" in t8 and "map_icons = true" in t8 and "point =" not in t8, t8)
+
+        rec_txt = generate_recipe_toml("/b.img", "/store", [{"profile": "portugal-qy8", "osm": "/pt.pbf", "local": "/ov.toml"}])
+        check("recipe_toml_format", 'base = "/b.img"' in rec_txt and "[[country]]" in rec_txt and 'profile = "portugal-qy8"' in rec_txt, rec_txt)
+        n_pt = RegionNode("europe/portugal", "Portugal", None, "http://x", "PT")
+        n_es = RegionNode("europe/spain", "Spain", None, "http://x", "ES")
+        n_ga = RegionNode("galicia", "Galicia", "spain", "http://x", "ES")
+        n_az = RegionNode("azores", "Azores", None, "http://x", "PT")
+        check("can_use_recipe_rules", _can_use_recipe([n_pt, n_es]) is True and _can_use_recipe([n_pt]) is False and _can_use_recipe([n_pt, n_ga]) is False and _can_use_recipe([n_pt, n_az]) is False)
 
     print(f"qy8_map_gui selftest: {passed}/{passed} PASS")
     return 0
