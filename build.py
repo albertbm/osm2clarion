@@ -508,8 +508,10 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             return osm_join()
         pbf = need_osm()
         run(tool('osm_turns.py'), pbf, turns_all)
+        all_drv = ['--all-drivable'] if (os.environ.get('OSM2CLARION_ALL_DRIVABLE') == '1' or os.environ.get('OSM2LEAF_ALL_DRIVABLE') == '1') else []
+        ref_arg = ['--ref-country', '620'] if P.country == 620 else []
         run(tool('osm_roads.py'), pbf, roads, '--public', '--relations', ','.join(map(str, A['relations'])),
-            '--turns', turns_all, turns, '--ramp-names')
+            *ref_arg, '--turns', turns_all, turns, '--ramp-names', *all_drv)
 
     def strip():
         same_base()
