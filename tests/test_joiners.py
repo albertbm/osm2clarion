@@ -30,10 +30,20 @@ class JoinerTags(unittest.TestCase):
             self.assertFalse(osm_roads.joiner({'highway': hw}, hw), hw)
 
     def test_a_way_closed_to_cars_never_joins(self):
-        for tags in ({'access': 'private'}, {'motor_vehicle': 'no'}, {'access': 'no'}, {'vehicle': 'no'},
+        for tags in ({'motor_vehicle': 'no'}, {'access': 'no'}, {'vehicle': 'no'},
                      {'motor_vehicle': 'agricultural'}, {'access': 'forestry'}, {'access': 'permit'},
                      {'access': 'yes', 'motor_vehicle': 'no'}):
             self.assertFalse(osm_roads.joiner(dict(tags, highway='track'), 'track'), tags)
+
+    def test_a_private_road_joins_whatever_its_class(self):
+        # the 2014 card has 180 of the 226 private ways that lead to a cut-off part in Finland as plain roads
+        for hw in ('unclassified', 'residential', 'service', 'track'):
+            self.assertTrue(osm_roads.joiner({'highway': hw, 'access': 'private'}, hw), hw)
+            self.assertTrue(osm_roads.joiner({'highway': hw, 'motor_vehicle': 'private'}, hw), hw)
+        self.assertFalse(osm_roads.joiner({'highway': 'footway', 'access': 'private'}, 'footway'))
+        self.assertFalse(osm_roads.joiner({'highway': 'residential', 'access': 'private', 'area': 'yes'}, 'residential'))
+        self.assertFalse(osm_roads.joiner({'highway': 'residential', 'access': 'private', 'motor_vehicle': 'no'}, 'residential'))
+        self.assertFalse(osm_roads.joiner({'highway': 'residential', 'motor_vehicle': 'no'}, 'residential'))
 
     def test_a_way_open_to_who_goes_there_joins(self):
         for tags in ({'access': 'destination'}, {'access': 'customers'}, {'motor_vehicle': 'yes'},
