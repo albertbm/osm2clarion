@@ -14,8 +14,8 @@ to the original.
 | QY8602NB | Leaf 2018 and later, Europe | Tested |
 | QY8202PB | e-NV200, Europe | Tested |
 | QY7221NL | Older Leaf, Europe | Tested on one unit and in an emulator |
-| QY8200NA | Leaf 2016-2017, North America | One test card, run in the emulator only. The map, routes and guidance work. Address search, POI search and voice don't yet |
-| Other North American units | | Not tried |
+| North American QY8 | Leaf 2016 and later | Should work now, but only run in the emulator so far. The map, routes and POI search work. Address search doesn't yet, and I haven't checked voice |
+| North American QY7 | Older Leaf | Not tried yet |
 | Japanese QY7 and QY8 | | Not supported; their cards hold the map in another form |
 
 ## What works
@@ -33,15 +33,18 @@ to the original.
 
 | Country | Unit | State |
 |---|---|---|
-| Iceland | QY8 | Works; the North American test card has this map |
+| Iceland | QY8 | Works |
 | Finland | QY7 | Works |
 | Sweden, Norway, Denmark | QY7 | Built on one card with Finland, tried in the emulator only |
+| Hawaii (test area) | QY8 | Works in the emulator on a North American card, without address search |
+| Other US states | QY8 | Should work with a profile of their own; untested |
 | Poland | QY7 | Has a profile |
 | Other countries | QY7 | `init` writes a profile; untested |
 | Other countries | QY8 | `init` writes a profile; no such card has been driven |
 
-The North American card used the country list of a European card, so there is no simple way to
-build one yet.
+Hawaii is the only US state I have built. Copy `profiles/hawaii.toml` to start another one. On the
+mainland a map cell often holds several states, and sometimes part of Canada or Mexico, so expect
+to build the neighbours too.
 
 Known bugs:
 

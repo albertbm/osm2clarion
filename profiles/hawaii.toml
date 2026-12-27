@@ -1,0 +1,54 @@
+# Hawaii on a QY8 (X08-03-00) North American card. Tried in the emulator only.
+#
+# Roads, background, POIs and map icons come from OSM. The card's street and motorway exit files
+# for Hawaii point at the 2014 roads and are removed, so there is no address search. The crossing
+# file holds positions only and stays. The state has its four cells to itself; B20R110R is the
+# north-western islands and has no roads.
+
+name = "hawaii"
+description = "Hawaii on the 2014 QY8 North American database"
+country = 840            # ISO 3166 numeric; every road record carries it
+format = "x08-03"
+market = "usa"           # header values, motorway class 0 and I-H1 style road numbers
+
+[build]
+mode = "area"
+keep_names = false       # the background step writes today's labels from OSM
+upper_names = true
+turn_restrictions = true
+coarse_graph = true
+background = "green,water,built,rail,sites,borders,names"
+point = true             # POINT025 written again from OSM, on the new roads
+poi_genres = "na2014"    # the card's own genre list
+calling_code = 1
+map_icons = true
+
+[source]
+osm = "build/hawaii-latest.osm.pbf"
+
+[areas.hawaii]
+relations = [166563]
+cells = ["B18R100R", "B18R108R", "B20R108R", "B20R110R"]
+bbox = [-172.0, 18.8, -154.7, 26.6]   # lon_min, lat_min, lon_max, lat_max
+search_files = [25]      # ADDRE025, POINT025 and FRWAY025 are Hawaii's
+
+[icons]
+plain = ["restaurant", "hotel", "hospital", "rest_area", "fuel"]   # the card's own tiles carry all five
+
+[grid]
+bounds = [4800, 0, -10320, -3120]   # the card's box in arc-minutes: lat 0..80, lon -172..-52
+bbox = { lon_min = -172.0, lon_max = -154.7, lat_min = 18.8, lat_max = 26.6 }
+
+[roads]
+simplify_metres = 2
+skip = []
+l2_classes = "wide"
+l2_simplify_metres = 5
+l2_graph = true
+speed_unit = "mph"
+utc_offset = -10         # Hawaii standard time
+daylight_saving = false
+
+[targets]
+default = "v2014"
+v2014 = { label = "2014 QY8 North American database", volume = "GNAMX-20-100-100" }
