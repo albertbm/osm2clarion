@@ -1318,9 +1318,11 @@ class TestExtractFilter(unittest.TestCase):
         # the 2014 card lists 58 to 61 categories a country; the four base genres alone leave it 5
         import clarion_profile
         for path in sorted((ROOT / 'profiles').glob('*.toml')):
-            build = clarion_profile.load(str(path)).raw.get('build', {})
+            profile = clarion_profile.load(str(path))
+            build = profile.raw.get('build', {})
             if build.get('mode') == 'generate' or build.get('point') and build.get('mode') == 'area':
-                self.assertEqual(build.get('poi_genres'), 'eu2011', path.name)
+                # a North American card has a list of its own
+                self.assertEqual(build.get('poi_genres'), 'na2014' if profile.market == 'usa' else 'eu2011', path.name)
 
 
 def genre_file(rows, countries=1):
