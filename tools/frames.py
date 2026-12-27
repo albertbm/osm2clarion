@@ -129,30 +129,36 @@ def adm_record(levels, name_idx, later_word):
     return struct.pack('>6HHHH', *lv, 0x4000 if later_word else 0, 0, name_idx)
 
 
-def adm(at, area, nlevel, names, keys):
+def adm(at, area, nlevel, names, keys, crkw=None, region=None, ordered=False):
     """The ADM frame, starting at file offset `at` (256-aligned).
 
     names: [(display name, ladder, language)] in file order.
     keys:  {key bytes (kw=2 units): [(name index, later word)]}.
+    crkw:  the trie's record and key width where the file's own are not 14 and 2.
+    region: the second REGION word of a file that has one (a state's number).
+    ordered: the hits of a key stay in the order given (point_io.read_adm gives a stock file's).
     Returns (bytes, header offset, definition-region offset).
     """
     assert at % ALIGN == 0
+    cr, kw = crkw or (ADM_CR, ADM_KW)
     recs, tkeys = [], []
     for k in sorted(keys):
-        hits = sorted(keys[k], key=lambda h: (h[1], h[0]))   # word starts first, as the factory
+        hits = keys[k] if ordered else sorted(keys[k], key=lambda h: (h[1], h[0]))   # word starts first, as the factory
         tkeys.append((k, len(recs), len(hits)))
         for i, later in hits:
             recs.append(adm_record(names[i][1], i, later))
-    node, first, _ = build_trie(tkeys, ADM_CR, ADM_KW, ADM_REC_W)
+    node, first, _ = build_trie(tkeys, cr, kw, ADM_REC_W)
     nrec = [adm_name(*n) for n in names]
 
     h = bytearray(ADM_FH)
     struct.pack_into('>I', h, 0x02, addr(at + 0x100))
     struct.pack_into('>I', h, 0x06, len(node) // 2)
     struct.pack_into('>H', h, 0x0e, first)
-    h[0x32] = ADM_CR // 2
-    h[0x33] = ADM_KW
+    h[0x32] = cr // 2
+    h[0x33] = kw
     struct.pack_into('>H', h, 0x3a, area)
+    if region is not None:
+        struct.pack_into('>H', h, 0x3c, region)
     out = bytearray(h) + node
     rb = up(at + len(out))
     struct.pack_into('>I', out, 0x12, addr(rb))

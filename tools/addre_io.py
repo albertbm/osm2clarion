@@ -241,8 +241,11 @@ class Addre:
         return self.d[self.srec_off + i * SREC:self.srec_off + (i + 1) * SREC]
 
 
-def build_trie(keys, cr, kw, recw=SREC_W):
-    """keys: sorted [(key bytes, first street-record index, count)]."""
+def build_trie(keys, cr, kw, recw=SREC_W, at=None):
+    """keys: sorted [(key bytes, first street-record index, count)]. A leaf names its first
+    record by its start in halfwords: index * recw, or at[index] where records differ in length."""
+    def ptr(i):
+        return at[i] if at is not None else i * recw
     class N:
         __slots__ = ('cnt', 'first', 'kids', 'off', 'own', 'size')
 
@@ -285,12 +288,12 @@ def build_trie(keys, cr, kw, recw=SREC_W):
         if n.kids:
             struct.pack_into('>IHH', buf, o, n.off, n.size, 0)
         else:
-            struct.pack_into('>IHH', buf, o, n.first * recw, 0, 0)
+            struct.pack_into('>IHH', buf, o, ptr(n.first), 0, 0)
         buf[o + 8:o + 8 + kw] = key
         buf[o + 8 + kw:o + cr] = n.cnt.to_bytes(cr - 8 - kw, 'big')
 
     def tail(o, n, parent_off):
-        struct.pack_into('>II', buf, o, n.first * recw, parent_off)
+        struct.pack_into('>II', buf, o, ptr(n.first), parent_off)
         pad = bytearray(cr - 8)
         pad[:kw] = b'\xff' * kw
         pad[kw:] = n.own.to_bytes(cr - 8 - kw, 'big')
