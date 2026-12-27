@@ -257,6 +257,9 @@ class TestCoarseShapes(unittest.TestCase):
 
 
 class TestLevel2Chains(unittest.TestCase):
+    def setUp(self):
+        clarion_format.zone(None)     # another test may have loaded iceland's clock
+
     NODES = [(100, 100), (300, 120), (500, 300)]
 
     def test_ring_marker_in_header_word(self):
