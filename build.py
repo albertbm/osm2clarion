@@ -899,6 +899,11 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         same_base()
         run(tool('stale_search.py'), part, '--listed', ','.join(str(Q.country) for Q in [P] + [o[0] for o in others]),
             '--tiles', *[os.path.join(fac, c + '.DAT') for c in cells])
+        # a North American card has search files for each state: [areas.X] search_files = [25]
+        own = A.get('search_files')
+        if own:
+            run(tool('stale_search.py'), part, '--files', ','.join(str(int(n)) for n in own),
+                '--kinds', 'ADDRE,POINT,FRWAY')
 
     def font_step():
         """The letters of [build] map_letters copied into the card's map font, under the bytes
