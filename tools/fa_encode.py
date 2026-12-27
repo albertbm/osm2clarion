@@ -75,6 +75,15 @@ CLASSES = {
     'ferry':          ((0, 10), 10, 10),
 }
 DEFAULT = ((5, 8), 7, 7)
+# The 2014 North American card has its Interstates and other freeways in class 0, where Europe has class 1.
+MARKET_CLASSES = {'usa': {'motorway': ((7, 0), 0, 3), 'motorway_link': ((7, 0), 0, 3)}}
+_EUR_CLASSES = dict(CLASSES)
+
+def use_market(name):
+    """The class table of a market; '' or None puts the European one back."""
+    CLASSES.clear(); CLASSES.update(_EUR_CLASSES); CLASSES.update(MARKET_CLASSES.get(name or '', {}))
+
+use_market(clarion_format.MARKET)
 # A ramp's class is not its road's: factory code 3 is on classes 6-9 only (0 of 49,962 class 0-2 links), class 6
 # where level 4 carries the slip and 7 where not; codes 2 and 6 are class 2. rd_build names the kind: 'slip:trunk_link'.
 RAMPS = {'slip6': ((6, 6), 6, 6), 'slip': ((6, 7), 7, 7), 'connector': ((7, 2), 2, 3), 'loop': ((7, 2), 2, 3)}
@@ -107,7 +116,7 @@ def layer_class(hw, level, layer=None):
         lay, cls = l1, c1
     else:
         cls = c2
-        lay = 0 if cls == 10 else (7 if cls in (1, 2) else 6)   # a ferry stays in layer 0 at L2 too
+        lay = 0 if cls == 10 else (7 if cls < 3 else 6)   # a ferry stays in layer 0 at L2 too
     return (layer if layer is not None else lay), cls
 
 def restyled(styles):
@@ -184,7 +193,7 @@ UPPER_LEVEL = {2: 0x2000, 4: 0x6000, 5: 0x8000}   # level code, top three bits o
 # factory shapes in a country with no table (Belarus, Albania) have it clear too.
 TRAFFIC = 0x4000
 # Level 4 takes numbered roads only: every level-4 link of classes 3-5 is numbered on QY7 (210,300 of 210,300).
-NUMBERED = {1, 3, 4, 5}
+NUMBERED = {0, 1, 3, 4, 5}
 JUNCTIONS = ('roundabout', 'circular')
 
 # Level 5 is whole routes, about 44% of the level-4 road km (43% on the QY7 card, 46% on QY8).

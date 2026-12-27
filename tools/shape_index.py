@@ -29,13 +29,27 @@ NUMBER_PART = re.compile(r'[A-Z0-9Ü][A-Z0-9Ü ()./-]*')
 LINK_NUMBER = re.compile(r'E[0-9]+\.[0-9]+')   # Sweden's numbers for the side roads of an E-road; the stock card has none
 
 
+# Between a number's letters and digits: nothing in Europe (E20), a hyphen in North America (US-277).
+MARKET_JOIN = {'usa': '-'}
+JOIN = ''
+
+
+def use_market(name):
+    global JOIN
+    JOIN = MARKET_JOIN.get(name or '', '')
+
+
+use_market(clarion_format.MARKET)
+
+
 def label_number(ref):
     """A way's ref tag as a road label writes it: 'E 20;26' is E20:26, None when nothing is left.
 
     Several numbers are joined by a colon, and the space after a number's letters goes. A part
     with any other sign than NUMBER_PART has (a name, a Cyrillic letter) is left out, and so
     is a LINK_NUMBER."""
-    parts = (re.sub(r'(?<=[A-Z]) +(?=[0-9])', '', ' '.join(p.upper().split())) for p in (ref or '').split(';'))
+    gap = r'(?<=[A-Z]) +(?=[A-Z]?[0-9])' if JOIN else r'(?<=[A-Z]) +(?=[0-9])'    # I H1 is I-H1
+    parts = (re.sub(gap, JOIN, ' '.join(p.upper().split())) for p in (ref or '').split(';'))
     return ':'.join(dict.fromkeys(p for p in parts if NUMBER_PART.fullmatch(p) and not LINK_NUMBER.fullmatch(p))) or None
 
 
