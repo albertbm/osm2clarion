@@ -106,6 +106,11 @@ def add(src, out, P, ways, l2_tiles=(), cells=None):
         raise SystemExit('%s is %s, the profile says %s' % (src, lev['fmt'].name, P.fmt.name))
     rd_build.use_profile(P)
     levels = {L['level']: L['dirs'] for L in lev_file.section(lev, 0)['levels']}
+    origin, meshes = lev_roads.file_grid(levels)
+    if origin != tuple(P.mesh_origin) or meshes != P.coarse_meshes:
+        raise SystemExit('%s covers %d by %d meshes from mesh %s; the profile\'s [grid] bounds give %d by %d from %s'
+                         % (src, *meshes, origin, *P.coarse_meshes, tuple(P.mesh_origin)))
+    lev_roads.use_grid(meshes)
     stats = lev_roads.build(levels, ways, P.mesh_origin, P.country, keep=True,
                             only=(3,) if l2_tiles else (3, 4, 5))
     if l2_tiles:

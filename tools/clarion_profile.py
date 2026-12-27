@@ -43,6 +43,12 @@ def mesh_origin(bounds):
     return round(bounds[1] / 40), 924 + round(bounds[2] / 60)
 
 
+def coarse_meshes(bounds):
+    """(rows, columns) of meshes a database box spans. The one directory of levels 4 and 5 covers
+    them all, in parcels of 2 and 8 meshes: 44 and 11 a side in Europe, 60 and 15 in North America."""
+    return round((bounds[0] - bounds[1]) / 40), round((bounds[3] - bounds[2]) / 60)
+
+
 class Profile:
     """A region's settings, with the general defaults filled in."""
 
@@ -133,6 +139,11 @@ class Profile:
     @property
     def mesh_origin(self):
         return mesh_origin(self.bounds)
+
+    @property
+    def coarse_meshes(self):
+        """(rows, columns) of the database box in meshes: 88 by 88 in Europe, 120 by 120 in North America."""
+        return coarse_meshes(self.bounds)
 
     def target(self, name):
         if name not in self.targets:

@@ -412,8 +412,22 @@ ONEWAY_ALONG, ONEWAY_AGAINST = 0x4000, 0x8000     # y bits of a one-way link's p
 RINGS = ('roundabout', 'circular')   # junction values of a ring, as fa_encode.JUNCTIONS
 RING = 0x7000             # word 3 of a roundabout ring's shape, the code its graph link has in w4
 ONEWAY_NAMED = 0x1000     # word 3 of a named one-way shape; an unnamed one keeps FMT.coarse_unnamed
-DIR_MESHES = {3: 8, 4: 88, 5: 88}
-GRID = {3: 16, 4: 44, 5: 11}
+DIR_MESHES = {3: (8, 8), 4: (88, 88), 5: (88, 88)}
+GRID = {3: (16, 16), 4: (44, 44), 5: (11, 11)}
+
+
+def use_grid(meshes):
+    """The (rows, columns) of meshes the one directory of levels 4 and 5 spans: Europe's 88 by 88
+    unless a coarse file says otherwise."""
+    DIR_MESHES[4] = DIR_MESHES[5] = tuple(meshes)
+    GRID[4], GRID[5] = (meshes[0] // 2, meshes[1] // 2), (meshes[0] // 8, meshes[1] // 8)
+
+
+def file_grid(levels):
+    """(south-west mesh, (rows, columns) of meshes) of a read coarse file's level-4 directory."""
+    import fa_encode
+    y1, y0, x0, x1 = levels[4][0]['box']
+    return (y0, (x0 + fa_encode.FMT.x_base) & 0xffff), (y1 - y0, (x1 - x0) & 0xffff)
 
 
 def chains(ways):
@@ -458,10 +472,10 @@ def parcel_runs(pts, level, origin):
     import clarion_bg
     oy, ox = origin
     lon0, lat0, w, h = clarion_bg.parcel_geo(level, oy, ox, 0, 0)
-    n = GRID[level]; m = DIR_MESHES[level]
+    (nr, nc), (mr, mc) = GRID[level], DIR_MESHES[level]
     def key(lon, lat):
         r, c = int((lat - lat0) // h), int((lon - lon0) // w)
-        return (oy + m * (r // n), ox + m * (c // n), r % n, c % n)
+        return (oy + mr * (r // nr), ox + mc * (c // nc), r % nr, c % nc)
     def q(p, k):
         x0, y0, pw, ph = clarion_bg.parcel_geo(level, *k)
         return (max(0, min(2047, round((p[0] - x0) / pw * 2048))), max(0, min(2047, round((p[1] - y0) / ph * 2048))))
