@@ -878,29 +878,29 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in own_cells], '--shapes', *[shapes[c] for c in own_cells])
 
     def zcode():
-        """Postcodes (REFER001 ZCODE) of the country, opt-in via [build] zcode on QY8."""
+        """Postcodes (REFER001 ZCODE) of the country, opt-in via [build] zcode."""
         if os.path.isdir(zcode_dir):
             shutil.rmtree(zcode_dir)
         if not B.get('zcode'):
             print('the profile sets no [build] zcode; the card keeps its postcodes')
             return
-        if P.fmt.refer_v5:
-            print('ZCODE in area mode is currently built for X08-03 via qy8-extras; keeping %s postcodes' % P.fmt.name)
+        if P.fmt.refer_v5 and not B.get('qy8_extras'):
+            print('ZCODE in area mode is opt-in via qy8-extras (set [build] qy8_extras = true); keeping %s postcodes' % P.fmt.name)
             return
-        _run_qy8_extra('zcode', zcode_dir)
+        _run_qy8_extra('zcode', zcode_dir, fmt=P.fmt.name)
 
     def house():
-        """Building-scale 3D maps (HOUSE001) of the country, opt-in via [build] house = "cities"|"full" on QY8."""
+        """Building-scale 3D maps (HOUSE001) of the country, opt-in via [build] house = "cities"|"full"."""
         if os.path.isdir(house_dir):
             shutil.rmtree(house_dir)
         mode_val = B.get('house')
         if mode_val not in ('cities', 'full'):
             print('the profile sets no [build] house; the card keeps its building maps')
             return
-        if P.fmt.refer_v5:
-            print('HOUSE001 in area mode is currently built for X08-03 via qy8-extras; keeping %s buildings' % P.fmt.name)
+        if P.fmt.refer_v5 and not B.get('qy8_extras'):
+            print('HOUSE001 in area mode is opt-in via qy8-extras (set [build] qy8_extras = true); keeping %s buildings' % P.fmt.name)
             return
-        _run_qy8_extra('house', house_dir, house_mode=mode_val, floors=int(B.get('house_floors', 1)))
+        _run_qy8_extra('house', house_dir, house_mode=mode_val, floors=int(B.get('house_floors', 1)), fmt=P.fmt.name)
 
     def icode():
         """The country's area tree (regions down to settlements) written anew from OSM, where the
@@ -960,8 +960,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
                                 (point_dir, B.get('point') and (P.fmt.refer_v5 or want_qy8_extras), 'point'),
                                 (ev_dir, B.get('ev') and (P.fmt.refer_v5 or want_qy8_extras), 'ev'),
                                 (frway_dir, B.get('frway') and (P.fmt.refer_v5 or want_qy8_extras), 'frway'),
-                                (zcode_dir, B.get('zcode') and not P.fmt.refer_v5 and has_extras_bin, 'zcode'),
-                                (house_dir, want_house and not P.fmt.refer_v5 and has_extras_bin, 'house'),
+                                (zcode_dir, B.get('zcode') and (not P.fmt.refer_v5 or bool(B.get('qy8_extras'))) and has_extras_bin, 'zcode'),
+                                (house_dir, want_house and (not P.fmt.refer_v5 or bool(B.get('qy8_extras'))) and has_extras_bin, 'house'),
                                 (icode_dir, want_icode, 'icode')):
             if step in ('point', 'ev', 'frway', 'zcode', 'house', 'icode') and not wanted:
                 continue

@@ -5,7 +5,10 @@
 //! and `clarion_format.X08_03` container, header, zlib window (`wbits=13`, `0x58 0x85`),
 //! and parcel record formats.
 
-use crate::clarion::{addr, pad_align, put_u16be, put_u32be, zlib_compress_w13, ALIGN, Boundary};
+use crate::clarion::{
+    addr, pad_align, put_u16be, put_u32be, zlib_compress_w13, zlib_compress_w15_pad4, ALIGN,
+    Boundary,
+};
 use anyhow::{bail, Context, Result};
 use clap::ValueEnum;
 use geo::{Area, BooleanOps, Coord, InteriorPoint, LineString, MultiPolygon, Polygon, Rect, Simplify};
@@ -43,8 +46,18 @@ pub enum HouseMode {
     Full,
 }
 
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum, Default)]
+pub enum ClarionFormat {
+    #[default]
+    #[value(name = "x08-03")]
+    X0803,
+    #[value(name = "x08-02")]
+    X0802,
+}
+
 #[derive(Clone, Debug)]
 pub struct TemplateHeader {
+    pub fmt: ClarionFormat,
     pub db_bounds: (i16, i16, i16, i16), // (lat_max, lat_min, lon_min, lon_max) arc-minutes
     pub data_version: String,
     pub source: Option<String>,
@@ -53,6 +66,7 @@ pub struct TemplateHeader {
 impl Default for TemplateHeader {
     fn default() -> Self {
         Self {
+            fmt: ClarionFormat::X0803,
             db_bounds: (4800, 1280, -1200, 4080),
             data_version: "18/02/05/01".to_string(),
             source: None,
@@ -161,7 +175,14 @@ pub fn read_template_header(path: &Path) -> Result<TemplateHeader> {
     } else {
         Some(decode_utf16be(src_bytes))
     };
+    let fmt_str = decode_utf16be(&raw[0xA0..0xA0 + 48]);
+    let fmt = if fmt_str.contains("X08-02") {
+        ClarionFormat::X0802
+    } else {
+        ClarionFormat::X0803
+    };
     Ok(TemplateHeader {
+        fmt,
         db_bounds,
         data_version,
         source,
@@ -172,30 +193,59 @@ pub fn author_house_header(cell: Cell, hdr: &TemplateHeader) -> Result<[u8; 0x10
     let (my, r, mx, _c) = cell;
     let (lon0, _lat0, cw, _ch) = cell_geo(my, r, mx, cell.3);
     let mut h = [0xFFu8; 0x1000];
-    for &(a, b) in &[
-        (0x4ACusize, 0x4EDusize),
-        (0x52C, 0x5CC),
-        (0x5D6, 0x800),
-        (0x800 + 6 * 300, 0x1000),
-    ] {
-        h[a..b].fill(0);
-    }
-    for &(off, txt) in &[
-        (0x00usize, "CLARION"),
-        (0x40, "ZENRIN"),
-        (0x80, "CLA-NAVI06-01"),
-        (0xA0, "FORMAT VERSION X08-03-00"),
-        (0x162, "V06.00.00"),
-    ] {
-        let b = encode_utf16be(txt);
-        h[off..off + b.len()].copy_from_slice(&b);
+    let sect_slots: usize = match hdr.fmt {
+        ClarionFormat::X0803 => 300,
+        ClarionFormat::X0802 => 341,
+    };
+    match hdr.fmt {
+        ClarionFormat::X0803 => {
+            for &(a, b) in &[
+                (0x4ACusize, 0x4EDusize),
+                (0x52C, 0x5CC),
+                (0x5D6, 0x800),
+                (0x800 + 6 * sect_slots, 0x1000),
+            ] {
+                h[a..b].fill(0);
+            }
+            for &(off, txt) in &[
+                (0x00usize, "CLARION"),
+                (0x40, "ZENRIN"),
+                (0x80, "CLA-NAVI06-01"),
+                (0xA0, "FORMAT VERSION X08-03-00"),
+                (0x162, "V06.00.00"),
+            ] {
+                let b = encode_utf16be(txt);
+                h[off..off + b.len()].copy_from_slice(&b);
+            }
+            h[0x3AC..0x3AE].copy_from_slice(&[0x01, 0x00]);
+            // house_encode.py overrides 0x4ed..0x4f4 to 00 ff*6
+            h[0x4ED..0x4F4].copy_from_slice(&[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        }
+        ClarionFormat::X0802 => {
+            for &(a, b) in &[
+                (0x4ACusize, 0x5CCusize),
+                (0x5D6, 0x800),
+                (0x800 + 6 * sect_slots, 0x1000),
+            ] {
+                h[a..b].fill(0);
+            }
+            h[0x1AC..0x3AC].fill(0x00);
+            for &(off, txt) in &[
+                (0x00usize, "CLARION"),
+                (0x40, "HITACHI"),
+                (0x80, "CLA-NAVI05-01"),
+                (0xA0, "FORMAT VERSION X08-02-00"),
+                (0x162, "V05.00.00"),
+            ] {
+                let b = encode_utf16be(txt);
+                h[off..off + b.len()].copy_from_slice(&b);
+            }
+            h[0x3AC..0x3AE].copy_from_slice(&[0x00, 0x00]);
+        }
     }
     h[0x160..0x162].copy_from_slice(&[0x16, 0x00]);
     h[0x182..0x184].copy_from_slice(&[0x24, 0xFF]);
     h[0x18C..0x1A0].fill(0x3F);
-    h[0x3AC..0x3AE].copy_from_slice(&[0x01, 0x00]);
-    // house_encode.py overrides 0x4ed..0x4f4 to 00 ff*6
-    h[0x4ED..0x4F4].copy_from_slice(&[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
     h[0x5CC..0x5D0].copy_from_slice(&[0x80, 0x00, 0x00, 0x00]);
     h[0x5D4..0x5D6].copy_from_slice(&[0x0B, 0x0B]);
 
@@ -245,8 +295,8 @@ pub fn author_house_header(cell: Cell, hdr: &TemplateHeader) -> Result<[u8; 0x10
     h[p + 6..p + 8].copy_from_slice(&x0.to_be_bytes());
     h[p + 8..p + 10].copy_from_slice(&x1.to_be_bytes());
 
-    // Section table at 0x800: 300 slots, slot 14 points to TABLE_OFF (0x1000)
-    for i in 0..300usize {
+    // Section table at 0x800: 300 slots (X08-03) or 341 slots (X08-02), slot 14 points to TABLE_OFF (0x1000)
+    for i in 0..sect_slots {
         put_u32be(&mut h, 0x800 + 6 * i, 0xFFFF_FFFF);
         put_u16be(&mut h, 0x800 + 6 * i + 4, 0);
     }
@@ -590,7 +640,10 @@ pub fn build_cell_file(cell: Cell, feats: &[&PolyFeat], hdr: &TemplateHeader) ->
             }
             let (w0, w1) = parcel_code_l0(my, r, s, mx, c, k);
             let plain = build_parcel_record(w0, w1, &layer_map);
-            let comp = zlib_compress_w13(&plain);
+            let comp = match hdr.fmt {
+                ClarionFormat::X0803 => zlib_compress_w13(&plain),
+                ClarionFormat::X0802 => zlib_compress_w15_pad4(&plain),
+            };
             rows.entry(s).or_default().insert(k, (plain, comp));
         }
     }
@@ -1144,6 +1197,17 @@ mod tests {
         let hdr = TemplateHeader::default();
         let h = author_house_header(cell, &hdr).unwrap();
         assert_eq!(decode_utf16be(&h[0xA0..0xA0 + 48]), "FORMAT VERSION X08-03-00");
+        let hdr7 = TemplateHeader {
+            fmt: ClarionFormat::X0802,
+            data_version: "14/01/01/01".to_string(),
+            ..TemplateHeader::default()
+        };
+        let h7 = author_house_header(cell, &hdr7).unwrap();
+        assert_eq!(decode_utf16be(&h7[0x40..0x40 + 14]), "HITACHI");
+        assert_eq!(decode_utf16be(&h7[0x80..0x80 + 26]), "CLA-NAVI05-01");
+        assert_eq!(decode_utf16be(&h7[0xA0..0xA0 + 48]), "FORMAT VERSION X08-02-00");
+        assert_eq!(&h7[0x3AC..0x3AE], &[0x00, 0x00]);
+        assert_eq!(h7[0x800 + 6 * 340 + 4], 0x00);
         assert_eq!(decode_utf16be(&h[0xE0..0xE0 + 48]), "DATA VERSION 18/02/05/01");
         assert_eq!(unaddr(u32be(&h, 0x800 + 6 * 14)), TABLE_OFF);
         assert_eq!(u16be(&h, 0x800 + 6 * 14 + 4), 1);

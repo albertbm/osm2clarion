@@ -29,9 +29,121 @@ pub fn norm_postcode(raw: &str) -> Vec<String> {
     }
 }
 
+pub const ZCODE_HDR_START: usize = 0x1000;
+pub const ZCODE_HDR_END: usize = 0x1800;
+
+/// Locate the active ZCODE frame header offset (`0x1000` for QY8 / QY7 Form A,
+/// or `0x1100`+ for QY7 Form B which opens with a stub at `0x1000`).
+/// Matches `osm2clarion/tools/zcode_io.py:records_at`.
+pub fn find_zcode_header(raw: &[u8]) -> Result<usize> {
+    let mut h = ZCODE_HDR_START;
+    while h + 0x40 <= raw.len() && h < ZCODE_HDR_END {
+        let node_w = u32be(raw, h + 6);
+        let rec_addr = u32be(raw, h + 0x12);
+        if node_w != 0 && node_w != 0xFFFF_FFFF && rec_addr != 0xFFFF_FFFF {
+            let off = unaddr(rec_addr);
+            let n = (u32be(raw, h + 0x16) as usize) / ZCODE_REC_W;
+            if off + n * ZCODE_REC <= raw.len() {
+                return Ok(h);
+            }
+        }
+        h += ALIGN;
+    }
+    bail!("no active ZCODE frame header found in 0x1000..0x1800")
+}
+
+/// Walk a QY7 Form B ZCODE table (12-byte entries starting at `hdr_off + 0x104`).
+/// Entry layout (docs/REFER-FILES.md): `u16 size, u16 0, u8 tag, u8 0, u16 count, u32 offset`.
+/// When `count > 0`, `target = base + offset * 2` points at `count` 16-byte records.
+/// When `count == 0`, `target` points at a child table ending in `size == 0` (or `tag == 0xFF`).
+fn walk_zcode_form_b_table(
+    raw: &[u8],
+    base: usize,
+    node_off: usize,
+    prefix: &mut Vec<u8>,
+    rec_base: usize,
+    out: &mut ZcodeMap,
+    depth: usize,
+) {
+    if depth > 16 {
+        return;
+    }
+    let mut p = node_off;
+    while p + 12 <= raw.len() {
+        let size = u16be(raw, p);
+        let tag = raw[p + 4];
+        let count = u16be(raw, p + 6) as usize;
+        let off_w = u32be(raw, p + 8) as usize;
+        p += 12;
+        if size == 0 || tag == 0xFF {
+            break;
+        }
+        let target = base + off_w * 2;
+        prefix.push(tag);
+        if count > 0 {
+            let mut lads = Vec::with_capacity(count);
+            for j in 0..count {
+                let o = rec_base + off_w * 2 + j * ZCODE_REC;
+                if o + ZCODE_REC > raw.len() {
+                    break;
+                }
+                let mut lv = Vec::with_capacity(7);
+                for w in 0..7 {
+                    let v = u16be(raw, o + 2 * w);
+                    if v == 0xFFFF {
+                        break;
+                    }
+                    lv.push(v);
+                }
+                lads.push(lv);
+            }
+            if !lads.is_empty() {
+                out.insert(prefix.clone(), lads);
+            }
+        } else if target > node_off && target + 12 <= raw.len() {
+            walk_zcode_form_b_table(raw, base, target, prefix, rec_base, out, depth + 1);
+        }
+        prefix.pop();
+    }
+}
+
 pub fn read_zcode_map(raw: &[u8]) -> Result<(Vec<u8>, ZcodeMap)> {
-    let off = unaddr(u32be(raw, 0x1012));
-    let keys = walk_trie(raw, ZCODE_TRIE_AT, ZCODE_CR, ZCODE_KW, ZCODE_REC_W);
+    let hdr_off = find_zcode_header(raw)?;
+    let trie_at = hdr_off + 0x100;
+    let off = unaddr(u32be(raw, hdr_off + 0x12));
+    if hdr_off > ZCODE_HDR_START {
+        // QY7 Form B: stub at 0x1000, real header at hdr_off (e.g. 0x1100).
+        // Try Form A trie first if the header looks like a Form A trie; else Form B table at hdr_off + 0x104.
+        let mut mapping = ZcodeMap::new();
+        let table_at = hdr_off + 0x104;
+        if table_at + 12 <= raw.len() {
+            let mut pfx = Vec::new();
+            walk_zcode_form_b_table(raw, table_at, table_at, &mut pfx, off, &mut mapping, 0);
+        }
+        if mapping.is_empty() && trie_at + ZCODE_CR <= raw.len() {
+            for (k, idx, cnt) in walk_trie(raw, trie_at, ZCODE_CR, ZCODE_KW, ZCODE_REC_W) {
+                let mut lads = Vec::with_capacity(cnt);
+                for j in 0..cnt {
+                    let o = off + (idx + j) * ZCODE_REC;
+                    if o + ZCODE_REC > raw.len() {
+                        break;
+                    }
+                    let mut lv = Vec::with_capacity(7);
+                    for w in 0..7 {
+                        let v = u16be(raw, o + 2 * w);
+                        if v == 0xFFFF {
+                            break;
+                        }
+                        lv.push(v);
+                    }
+                    lads.push(lv);
+                }
+                mapping.insert(k, lads);
+            }
+        }
+        return Ok((raw[..trie_at].to_vec(), mapping));
+    }
+    let keys = walk_trie(raw, trie_at, ZCODE_CR, ZCODE_KW, ZCODE_REC_W);
     let mut mapping = ZcodeMap::new();
     for (k, idx, cnt) in keys {
         let mut lads = Vec::with_capacity(cnt);
@@ -49,10 +161,19 @@ pub fn read_zcode_map(raw: &[u8]) -> Result<(Vec<u8>, ZcodeMap)> {
         }
         mapping.insert(k, lads);
     }
-    Ok((raw[..ZCODE_TRIE_AT].to_vec(), mapping))
+    Ok((raw[..trie_at].to_vec(), mapping))
 }
 
 pub fn assemble_zcode_map(prefix: &[u8], mapping: &ZcodeMap) -> Result<Vec<u8>> {
+    let hdr_off = if prefix.len() >= ZCODE_HDR_START + 0x200 {
+        prefix.len() - 0x100
+    } else {
+        ZCODE_HDR_START
+    };
+    assemble_zcode_map_at(prefix, mapping, hdr_off)
+}
+
+pub fn assemble_zcode_map_at(prefix: &[u8], mapping: &ZcodeMap, hdr_off: usize) -> Result<Vec<u8>> {
     let mut keys: Vec<(Vec<u8>, usize, usize)> = Vec::with_capacity(mapping.len());
     let mut recs: Vec<u8> = Vec::with_capacity(mapping.len() * ZCODE_REC);
 
@@ -76,16 +197,16 @@ pub fn assemble_zcode_map(prefix: &[u8], mapping: &ZcodeMap) -> Result<Vec<u8>> 
     let (node, first) = build_trie(&keys, ZCODE_CR, ZCODE_KW, ZCODE_REC_W);
     let mut out = Vec::with_capacity(prefix.len() + node.len() + recs.len() + 2 * ALIGN);
     out.extend_from_slice(prefix);
-    out[0x1032] = (ZCODE_CR / 2) as u8;
-    out[0x1033] = ZCODE_KW as u8;
-    put_u32be(&mut out, 0x1006, (node.len() / 2) as u32);
-    put_u16be(&mut out, 0x100E, first);
-    put_u32be(&mut out, 0x1016, ((recs.len() / ZCODE_REC) * ZCODE_REC_W) as u32);
-    put_u16be(&mut out, 0x101A, ZCODE_REC_W as u16);
+    out[hdr_off + 0x32] = (ZCODE_CR / 2) as u8;
+    out[hdr_off + 0x33] = ZCODE_KW as u8;
+    put_u32be(&mut out, hdr_off + 0x06, (node.len() / 2) as u32);
+    put_u16be(&mut out, hdr_off + 0x0E, first);
+    put_u32be(&mut out, hdr_off + 0x16, ((recs.len() / ZCODE_REC) * ZCODE_REC_W) as u32);
+    put_u16be(&mut out, hdr_off + 0x1A, ZCODE_REC_W as u16);
     out.extend_from_slice(&node);
     pad_align(&mut out, ALIGN);
     let recs_off = out.len();
-    put_u32be(&mut out, 0x1012, addr(recs_off)?);
+    put_u32be(&mut out, hdr_off + 0x12, addr(recs_off)?);
     out.extend_from_slice(&recs);
     pad_align(&mut out, ALIGN);
     Ok(out)
@@ -172,6 +293,23 @@ mod tests {
         map.insert(b"4000".to_vec(), vec![vec![26, 13, 12, 1]]);
         let bin = assemble_zcode_map(&pfx, &map).unwrap();
         let (_, back) = read_zcode_map(&bin).unwrap();
+        assert_eq!(back, map);
+    }
+
+    #[test]
+    fn test_zcode_form_b_stub_at_0x1000_header_at_0x1100() {
+        // Synthetic QY7 Form B: stub at 0x1000 (node_w=0, rec_addr=0xffffffff),
+        // real header at 0x1100, trie/table at 0x1200.
+        let mut pfx = vec![0u8; 0x1200];
+        put_u32be(&mut pfx, 0x1006, 0);
+        put_u32be(&mut pfx, 0x1012, 0xFFFF_FFFF);
+        let mut map = ZcodeMap::new();
+        map.insert(b"4700".to_vec(), vec![vec![26, 3, 1]]);
+        let bin = assemble_zcode_map_at(&pfx, &map, 0x1100).unwrap();
+        assert_eq!(find_zcode_header(&bin).unwrap(), 0x1100);
+        assert_eq!(u32be(&bin, 0x1012), 0xFFFF_FFFF);
+        let (p2, back) = read_zcode_map(&bin).unwrap();
+        assert_eq!(p2.len(), 0x1200);
         assert_eq!(back, map);
     }
 }

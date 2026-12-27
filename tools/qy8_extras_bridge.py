@@ -193,6 +193,7 @@ def build_command(
     house_mode: str = "cities",
     floors: int = 1,
     adm_lang: int = 0,
+    fmt: str | None = None,
 ) -> list[str]:
     """Build the exact ``qy8-extras`` argv for ``step``."""
     if step not in VALID_STEPS:
@@ -261,6 +262,7 @@ def build_command(
         "--out-dir", str(out_dir),
         "--house-mode", house_mode,
         "--floors", str(floors),
+        *(["--format", fmt] if fmt in ("x08-02", "x08-03") else []),
         bbox_arg,
     ]
     tpl = stock_dir / "template.DAT"
@@ -298,6 +300,7 @@ def run_step(
     house_mode: str = "cities",
     floors: int = 1,
     adm_lang: int = 0,
+    fmt: str | None = None,
     binary: str | None = None,
 ) -> dict[str, object]:
     """Run one ``qy8-extras`` step for ``build.py`` and write ``card.json``."""
@@ -333,6 +336,7 @@ def run_step(
             house_mode=house_mode,
             floors=floors,
             adm_lang=adm_lang,
+            fmt=fmt,
         )
         print("\n$", " ".join(cmd), flush=True)
         subprocess.run(cmd, check=True)

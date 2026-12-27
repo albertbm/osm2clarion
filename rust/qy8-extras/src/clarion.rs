@@ -138,6 +138,45 @@ pub fn zlib_compress_w13(data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Compress with a 15-bit (32 KiB) zlib window (`0x78 0x9c` header), padded to 4-byte alignment.
+/// Matches `clarion_format.X08_02.deflate` (QY7).
+pub fn zlib_compress_w15_pad4(data: &[u8]) -> Vec<u8> {
+    let mut comp = Compress::new_with_window_bits(Compression::default(), true, 15);
+    let mut out = Vec::with_capacity((data.len() / 2).max(64));
+    let mut buf = [0u8; 4096];
+    let mut pos = 0usize;
+    loop {
+        let before_in = comp.total_in();
+        let before_out = comp.total_out();
+        let flush = if pos >= data.len() {
+            FlushCompress::Finish
+        } else {
+            FlushCompress::None
+        };
+        let status = comp
+            .compress(&data[pos..], &mut buf, flush)
+            .expect("zlib w15 compress");
+        let consumed = (comp.total_in() - before_in) as usize;
+        let produced = (comp.total_out() - before_out) as usize;
+        pos += consumed;
+        if produced > 0 {
+            out.extend_from_slice(&buf[..produced]);
+        }
+        match status {
+            Status::StreamEnd => break,
+            Status::Ok | Status::BufError => {
+                if consumed == 0 && produced == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+    out
+}
+
 pub fn zlib_decompress(data: &[u8]) -> Result<Vec<u8>> {
     let mut dec = ZlibDecoder::new(data);
     let mut out = Vec::new();
@@ -894,6 +933,14 @@ mod tests {
         let z = zlib_compress_w13(&data);
         assert_eq!(z[0], 0x58);
         assert_eq!(z[1], 0x85);
+        assert_eq!(z.len() % 2, 0);
+        let z15 = zlib_compress_w15_pad4(b"CLARION QY7 X08-02 TEST PAYLOAD " .repeat(8).as_slice());
+        assert_eq!(z15[0], 0x78);
+        assert_eq!(z15.len() % 4, 0);
+        assert_eq!(
+            zlib_decompress(&z15).unwrap(),
+            b"CLARION QY7 X08-02 TEST PAYLOAD ".repeat(8)
+        );
         assert_eq!(z.len() % 2, 0);
         let back = zlib_decompress(&z).unwrap();
         assert_eq!(back, data);

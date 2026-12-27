@@ -130,6 +130,8 @@ enum Cmd {
         cells: Option<PathBuf>,
         #[arg(long, value_enum, default_value_t = house::HouseMode::Cities)]
         house_mode: house::HouseMode,
+        #[arg(long, value_enum)]
+        format: Option<house::ClarionFormat>,
         #[arg(long, default_value_t = 1)]
         floors: u16,
         #[arg(long, allow_hyphen_values = true, default_value_t = format!("{},{},{},{}", PT_BBOX_DEFAULT.0, PT_BBOX_DEFAULT.1, PT_BBOX_DEFAULT.2, PT_BBOX_DEFAULT.3))]
@@ -496,15 +498,19 @@ fn main() -> Result<()> {
             boundary,
             cells,
             house_mode,
+            format,
             floors,
             bbox,
         }) => {
             let bb = parse_bbox(&bbox)?;
             let bnd = load_boundary(boundary.as_ref())?;
-            let hdr = match template.as_ref() {
+            let mut hdr = match template.as_ref() {
                 Some(t) => house::read_template_header(t)?,
                 None => house::TemplateHeader::default(),
             };
+            if let Some(f) = format {
+                hdr.fmt = f;
+            }
             let st = house::build_house_from_pbf(
                 &pbf,
                 &out_dir,
