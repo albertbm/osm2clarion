@@ -729,12 +729,21 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         if not B.get('point'):
             print('the profile sets no [build] point; the card keeps its POI files')
             return
-        if not P.fmt.refer_v5:
+        if not P.fmt.refer_v5 and not A.get('search_files'):
             print('POINT is written for X08-02 cards only; on %s POI search keeps the card\'s old data' % P.fmt.name)
             return
         same_base()
         os.makedirs(point_dir)
         pois = os.path.join(point_dir, 'pois.json')
+        if not P.fmt.refer_v5:
+            # a North American card has a POINT file for each state
+            run(tool('extract_pois.py'), need_osm(), pois, '--relations', ','.join(map(str, A['relations'])),
+                *(['--genres', B['poi_genres']] if B.get('poi_genres') else []))
+            for n in A['search_files']:
+                run(tool('poi_point.py'), 'rebuild', '--card', base, '--file', str(int(n)), pois, point_dir,
+                    *(['--calling-code', str(B['calling_code'])] if B.get('calling_code') else []),
+                    *[x for c in own_cells for x in ('--road-tile', os.path.join(outmap, c + '.DAT'))])
+            return
         if recipe:
             shutil.copyfile(product('pois.json'), pois)
         else:
@@ -831,7 +840,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         the work folder does not go onto a card resumed with it off."""
         files, index = {}, {}
         for d, wanted, step in ((addr_dir, has_addr, 'addr'), (inter_dir, B.get('inter'), 'inter'),
-                                (point_dir, B.get('point') and P.fmt.refer_v5, 'point'), (ev_dir, B.get('ev'), 'ev'),
+                                (point_dir, B.get('point') and (P.fmt.refer_v5 or A.get('search_files')), 'point'),
+                                (ev_dir, B.get('ev'), 'ev'),
                                 (frway_dir, B.get('frway'), 'frway'),
                                 (icode_dir, want_icode, 'icode')):
             if step in ('ev', 'frway', 'icode') and not wanted:
@@ -903,7 +913,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         own = A.get('search_files')
         if own:
             run(tool('stale_search.py'), part, '--files', ','.join(str(int(n)) for n in own),
-                '--kinds', 'ADDRE,POINT,FRWAY')
+                '--kinds', ','.join(['ADDRE', 'FRWAY'] if B.get('point') else ['ADDRE', 'POINT', 'FRWAY']))
 
     def font_step():
         """The letters of [build] map_letters copied into the card's map font, under the bytes
