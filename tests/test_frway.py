@@ -116,6 +116,92 @@ class TestRamps(unittest.TestCase):
         self.assertEqual(extract_frway.route_refs('A4; E 40;S8', p), ['A4', 'S8'])
         self.assertEqual(extract_frway.route_refs(None, p), [])
 
+    def test_a_route_number_may_be_the_international_one(self):
+        # Finland writes E75 in int_ref beside ref=4; the factory lists the ramps under both
+        import re
+        p = re.compile('^(E[0-9]+|[0-9]+)$')
+        self.assertEqual(extract_frway.route_refs('4', p) + extract_frway.route_refs('E 75', p), ['4', 'E75'])
+        self.assertEqual(extract_frway.route_refs('E 08;E 18', p), ['E8', 'E18'])
+
+    ROADS_LOC = {1: (60.0, 25.0), 2: (60.0, 25.01), 3: (60.0, 25.02), 10: (60.001, 25.011), 11: (60.002, 25.012),
+                 12: (60.003, 25.013), 20: (59.999, 25.0), 21: (59.998, 25.0)}
+
+    def by_road(self, roads, exits, links=None):
+        links = links or [([2, 10, 11], 'Lahti', 100, False), ([20, 1], 'rest_area', 101, False)]
+        out, left = extract_frway.ramps([(['4', 'E75'], [1, 2, 3])], links, {2: 'Koivukylän eritasoliittymä'},
+                                        self.ROADS_LOC, roads=roads, exits=exits)
+        return sorted((e['route'], e['kind'], e['name']) for e in out), left
+
+    def test_a_ramp_is_named_by_the_road_at_its_other_end(self):
+        # the factory: exit 49(TRONDHEIMSVEGEN), entrance TRONDHEIMSVEGEN; no junction name, no sign text
+        roads = {11: [(3, 'Koivukyläntie', '152', '')], 20: [(2, '', '45', '')]}
+        got, left = self.by_road(roads, {2: '7'})
+        self.assertEqual(got, [('4', 'entrance', '45'), ('4', 'exit', '7(Koivukyläntie)'),
+                               ('E75', 'entrance', '45'), ('E75', 'exit', '7(Koivukyläntie)')])
+        self.assertEqual(left, {})
+
+    def test_the_road_may_lie_past_a_second_link(self):
+        links = [([2, 10], '', 100, False), ([10, 11, 12], '', 102, False)]
+        got, _ = self.by_road({12: [(4, 'Asematie', '', '')]}, {}, links)
+        self.assertEqual(got, [('4', 'exit', 'Asematie'), ('E75', 'exit', 'Asematie')])
+
+    def test_an_exit_with_a_number_and_no_road_keeps_the_number(self):
+        got, left = self.by_road({}, {2: '7'})
+        self.assertEqual(got, [('4', 'exit', '7'), ('E75', 'exit', '7')])
+        self.assertEqual(left, {'entrance without a name': 2}, 'rest_area is no name')
+
+    def test_a_road_with_a_name_in_two_languages_is_listed_twice(self):
+        # the factory lists KEHÄ I and RING I
+        got, _ = self.by_road({11: [(1, 'Kehä I', '101', 'Ring I')]}, {})
+        self.assertEqual([n for r, k, n in got if r == '4'], ['Kehä I', 'Ring I'])
+
+    def test_the_route_itself_is_not_the_road_a_ramp_leads_to(self):
+        got, _ = self.by_road({11: [(0, '', '4', ''), (3, 'Vanha Lahdentie', '140', '')]}, {})
+        self.assertEqual([n for r, k, n in got if r == '4'], ['Vanha Lahdentie'])
+
+
+
+class TestResolve(unittest.TestCase):
+    """frway_resolve.py: a record's references are one link of the card's roads, end to end."""
+    SHAPES = [dict(at=16, length=20, points={20: ('start', 1), 22: ('vertex', 1), 24: ('end', 1), 26: ('vertex', 2),
+                                             28: ('end', 2)})]
+
+    def problems(self, refs, attr=frway_io.EXIT):
+        import frway_resolve
+        return frway_resolve.link_problems(dict(attr=attr, refs=refs), 16, self.SHAPES)
+
+    def test_a_whole_link_passes(self):
+        self.assertEqual(self.problems(((2, 0x40, 4), (2, 0, 6), (3, 0x40, 8))), [])
+        self.assertEqual(self.problems(((4, 0x40, 8), (4, 0, 6), (5, 0x40, 4))), [])
+
+    def test_a_record_that_points_at_no_road_fails(self):
+        # the card's own records after their roads were replaced: words that are no point of a shape
+        self.assertTrue(self.problems(((2, 0x40, 5), (3, 0x40, 9))))
+        self.assertTrue(self.problems(((2, 0x40, 400), (3, 0x40, 404))))
+
+    def test_half_a_link_or_two_links_fail(self):
+        self.assertIn('the references are not one link from end to end', self.problems(((2, 0x40, 4), (3, 0x40, 6))))
+        self.assertIn('the references are not one link from end to end', self.problems(((2, 0x40, 4), (3, 0x40, 12))))
+
+    def test_tags_flags_and_kind(self):
+        self.assertIn('order does not match the tags', self.problems(((4, 0x40, 4), (4, 0, 6), (5, 0x40, 8))))
+        self.assertIn('flags are not 0x40 at the two ends alone', self.problems(((2, 0x40, 4), (2, 0x40, 6), (3, 0x40, 8))))
+        self.assertIn('attribute 0x0800', self.problems(((2, 0x40, 4), (2, 0, 6), (3, 0x40, 8)), 0x800))
+
+
+class TestNordicProfiles(unittest.TestCase):
+    def test_the_route_pattern_takes_the_roads_the_card_lists(self):
+        import re
+        import clarion_profile
+        want = {'finland': ['4', 'E75', '3495'], 'sweden': ['E4', '73', '229'], 'norway': ['E6', '159'],
+                'denmark': ['E45', 'O4', '21']}
+        for name, routes in want.items():
+            B = clarion_profile.load(name).raw['build']
+            self.assertTrue(B.get('frway'), name)
+            self.assertEqual(B.get('frway_names'), 'road', name)
+            p = re.compile(B['frway_refs'])
+            self.assertEqual([r for r in routes if p.match(r)], routes, name)
+            self.assertFalse(p.match('E4.04') or p.match('Ring 3'), name)
 
 
 class TestWholeFile(unittest.TestCase):
@@ -165,6 +251,14 @@ class TestPlacement(unittest.TestCase):
     def test_the_sidecar_names_the_links_of_a_way(self):
         self.assertEqual(build_frway.way_links([self.side], {100}), {100: {(self.code, 8, 1)}})
 
+    def test_a_ramp_on_the_neighbours_road_is_not_this_countrys(self):
+        # Sweden's extract reaches Tornio: its ramps are on the card, as Finland's roads
+        side = dict(records=[dict(code=list(self.code), shapes=[
+            dict(cls=8, country=246, links=[dict(id=1, way=100)]), dict(cls=8, country=752, links=[dict(id=2, way=200)]),
+            dict(cls=8, links=[dict(id=3, way=300)])])])
+        self.assertEqual(sorted(build_frway.way_links([side], {100, 200, 300}, 752)), [200, 300])
+        self.assertEqual(sorted(build_frway.way_links([side], {100, 200, 300})), [100, 200, 300])
+
     def test_a_ramp_lands_on_its_own_way_not_on_the_nearer_road(self):
         links = build_frway.way_links([self.side], {100})
         routes, st, skipped = build_frway.build([self.ramp()], lambda lat, lon: (20, 1, 2, 3, 4), self.tiles, links)
@@ -179,6 +273,17 @@ class TestPlacement(unittest.TestCase):
         routes, st, skipped = build_frway.build([self.ramp(way=300)], lambda lat, lon: (20,), self.tiles, links)
         self.assertEqual(routes, [])
         self.assertEqual([s['why'] for s in skipped], ['its way is not a road of the card'])
+
+    def test_a_name_is_cut_to_what_the_cards_definition_allows(self):
+        # the Danish and Norwegian files allow 14 words, the Polish 19
+        links = build_frway.way_links([self.side], {100})
+        long = dict(self.ramp(), name='45(TRONDHEIMSVEGEN-JESSHEIM VEST INDUSTRI)')
+        routes, _, _ = build_frway.build([long], lambda lat, lon: (20, 1), self.tiles, links, limit=28)
+        self.assertEqual([f['name'] for _, recs in routes for f in recs], [b'45(TRONDHEIMSVEGEN-JESSHEIM'])
+        df = bytearray(frway_io.DF_LEN)
+        self.assertEqual(frway_io.name_limit(df), 38, 'a file that names no limit: the Polish one')
+        df[0xfd] = 14
+        self.assertEqual(frway_io.name_limit(df), 28)
 
     def test_the_cards_records_outside_the_rebuilt_cells_stay(self):
         rc = code_rc(*self.code)

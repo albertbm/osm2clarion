@@ -7,13 +7,14 @@ Four genres of the unit's search list, with the ICODE codes the factory card use
 sub-code, hospital 11 and rest area 30 without one. A way or relation takes its centroid.
 Needs osmium and shapely.
 
-    extract_pois.py iceland-latest.osm.pbf pois.json [--rest-area-name ÁNINGARSTAÐUR] [--genres eu2011]
+    extract_pois.py iceland-latest.osm.pbf pois.json [--rest-area-name ÁNINGARSTAÐUR] [--genres eu2011|na2014]
                     [--fuel-brands JSON] [--relations ID,ID] [-v]
 
 --genres eu2011 adds petrol stations (with the brand sub-list), supermarkets, shopping centres,
 pharmacies, banks, cash machines, post offices, police, cinemas, theatres, museums, pubs, and
 railway and bus stations, under the codes of the 2011 European QY7 card. The 2017 QY8 card's
 genre list has every one of these codes with the same meaning.
+--genres na2014 files everything under the list of the 2014 North American QY8 card instead.
 --fuel-brands '{"N1": 444}' files petrol stations under these chains instead of the card's own
 ({name: sub-category}); accents and case do not count, and the rest go under 400 OTHERS.
 
@@ -75,7 +76,9 @@ FUEL, FUEL_OTHER = 2, 400
 FUEL_BRANDS = {'BP': 403, 'AUCHAN': 408, 'SHELL': 414, 'CARREFOUR': 417, 'TOTAL': 420, 'TOTALENERGIES': 420,
                'E.LECLERC': 426, 'E. LECLERC': 426, 'OMV': 432, 'INTERMARCHE': 446, 'INTERMARCHÉ': 446,
                'LOTOS': 449, 'NESTE': 454, 'ORLEN': 459, 'PKN ORLEN': 459, 'SLOVNAFT': 469, 'STATOIL': 471,
-               'TESCO': 475}
+               'TESCO': 475,
+               # the brands the 2014 card's Finnish, Swedish, Norwegian and Danish files list
+               'ESSO': 407, 'GULF': 410, 'Q8': 427, 'OK': 457, 'OKQ8': 458, 'PREEM': 463, 'TEBOIL': 474, 'UNO-X': 479}
 EU2011_AMENITY = {'bank': 14, 'atm': 34, 'pharmacy': 72, 'post_office': 71, 'police': 12, 'cinema': 47,
                   'theatre': 9, 'pub': 69, 'bar': 69, 'bus_station': 26}
 EU2011_SHOP = {'supermarket': 35, 'mall': 20}
@@ -126,21 +129,90 @@ def classify_eu2011(tags):
     return None
 
 
-GENRES = {'eu2011': classify_eu2011}
+# --genres na2014: the list of the 2014 North American QY8 card (GNAMX-20), read from its ICODE001.DAT.
+# A set of its own: several European sub-codes mean another chain there (3516 is LA QUINTA INN).
+NA_CUISINES = dict({k: v for k, v in CUISINES.items() if v not in (903, 916, 917, 918, 922)},
+                   hawaiian=954, polynesian=954, korean=935, thai=926, vietnamese=920, filipino=952,
+                   coffee_shop=944, bubble_tea=944, tea=944, sandwich=968, deli=968, bbq=928, barbecue=928,
+                   steak_house=940, steak=940, grill=933, cajun=932, caribbean=932, middle_eastern=936,
+                   lebanese=936, portuguese=960, vegetarian=919, vegan=919, indonesian=956, malaysian=956,
+                   spanish=916, turkish=918)
+NA_CHAINS = {'BEST WESTERN': 3501, 'COURTYARD': 3504, 'CROWNE PLAZA': 3505, 'DAYS INN': 3506, 'EMBASSY SUITES': 3508,
+             'FAIRFIELD': 3509, 'HAMPTON INN': 3510, 'HILTON GARDEN INN': 3624, 'HILTON': 3511,
+             'HOLIDAY INN EXPRESS': 3547, 'HOLIDAY INN': 3512, 'HYATT': 3619, 'INTERCONTINENTAL': 3515,
+             'LA QUINTA': 3516, 'MARRIOTT': 3517, 'MOTEL 6': 3518, 'QUALITY INN': 3519, 'RADISSON': 3520,
+             'RAMADA': 3521, 'RESIDENCE INN': 3523, 'RITZ-CARLTON': 3524, 'RITZ CARLTON': 3524, 'SHERATON': 3526,
+             'SUPER 8': 3527, 'TRAVELODGE': 3528, 'COMFORT INN': 3537, 'FOUR SEASONS': 3544, 'RENAISSANCE': 3560,
+             'W HOTELS': 3572, 'DOUBLETREE': 3622, 'ST. REGIS': 3665, 'ST REGIS': 3665}
+NA_FUEL = {'ARCO': 402, 'BP': 403, 'CHEVRON': 404, 'CITGO': 405, 'CONOCO': 406, 'EXXON': 408, 'GULF': 410,
+           'MOBIL': 411, 'PHILLIPS 66': 413, 'SHELL': 414, 'SINCLAIR': 415, 'SPEEDWAY': 416, 'SUNOCO': 417,
+           'TEXACO': 419, 'MARATHON': 440, 'VALERO': 442, '76': 445, 'UNION 76': 445}
+NA_STORES = {'7-ELEVEN': 801, 'AMPM': 802, 'CIRCLE K': 804}
+NA_STORE_OTHER = 800
+NA_AMENITY = {'bank': 14, 'atm': 34, 'post_office': 71, 'police': 12, 'cinema': 9, 'theatre': 9, 'pub': 49, 'bar': 49,
+              'nightclub': 49, 'bus_station': 26, 'library': 36, 'fire_station': 92, 'school': 51, 'university': 22,
+              'college': 22, 'car_rental': 3, 'car_wash': 85, 'hospital': HOSPITAL, 'ferry_terminal': 15}
+NA_SHOP = {'supermarket': 35, 'mall': 110, 'department_store': 20}
+NA_TOURISM = {'museum': 8, 'attraction': 21, 'zoo': 118}
+NA_NAMED_BY_BRAND = {FUEL, 14, 34, 35, 68, 71}
+NA_KEYS = ('amenity', 'tourism', 'healthcare', 'highway', 'railway', 'shop', 'aeroway')
+
+
+def brand_code(tags, brands, other):
+    b = fold(tags.get('brand') or tags.get('operator') or tags.get('name'))
+    return next((c for n, c in brands.items() if b == n or b.startswith(n + ' ')), other)
+
+
+def classify_na2014(tags):
+    """(category, sub-category) under the North American list, or None."""
+    a, t = tags.get('amenity'), tags.get('tourism')
+    if a in ('restaurant', 'fast_food', 'cafe'):
+        code = next((NA_CUISINES[c.strip()] for c in (tags.get('cuisine') or '').lower().replace(',', ';').split(';')
+                     if c.strip() in NA_CUISINES), None)
+        return RESTAURANT, code or {'fast_food': FAST_FOOD, 'cafe': 944}.get(a, CUISINE_OTHER)
+    if t in ('hotel', 'guest_house', 'hostel', 'motel'):
+        return HOTEL, brand_code(tags, NA_CHAINS, CHAIN_OTHERS)
+    if a == 'fuel':
+        return FUEL, brand_code(tags, NA_FUEL, FUEL_OTHER)
+    if a == 'pharmacy' or tags.get('shop') in ('convenience', 'chemist'):
+        return 68, brand_code(tags, NA_STORES, NA_STORE_OTHER)
+    if a in NA_AMENITY:
+        return NA_AMENITY[a], NO_SUB
+    if tags.get('healthcare') == 'hospital':
+        return HOSPITAL, NO_SUB
+    if tags.get('shop') in NA_SHOP:
+        return NA_SHOP[tags['shop']], NO_SUB
+    if t in NA_TOURISM:
+        return NA_TOURISM[t], NO_SUB
+    if tags.get('highway') in ('rest_area', 'services'):
+        return REST_AREA, NO_SUB
+    if tags.get('railway') == 'station' and tags.get('station') not in ('subway', 'light_rail'):
+        return 38, NO_SUB
+    if tags.get('aeroway') == 'aerodrome' and tags.get('iata'):
+        return 25, NO_SUB
+    return None
+
+
+GENRES = {'eu2011': classify_eu2011, 'na2014': classify_na2014}
+WHOLE = {'na2014': (NA_KEYS, NA_NAMED_BY_BRAND)}      # sets that replace the base list: (keys read, named by brand)
 # every key classify_base() and classify_eu2011() can say yes on: an object with none of them is
 # never a facility, so the reader leaves it out before Python sees it (None: no filter)
 KEYS = ('amenity', 'tourism', 'healthcare', 'highway', 'railway', 'shop')
 _more = None
+_whole = None
 
 
 def classify(tags):
     """(category, sub-category) of a tagged object, or None."""
+    if _whole:
+        return _more(tags) if _more else None
     return classify_base(tags) or (_more(tags) if _more else None)
 
 
 def place_name(tags, cat, wider):
     """The name a place is listed under, or None. wider: --genres is on."""
-    return tags.get('name') or (tags.get('brand') or tags.get('operator') if wider and cat in EU2011_NAMED_BY_BRAND else None)
+    by_brand = _whole[1] if _whole else EU2011_NAMED_BY_BRAND
+    return tags.get('name') or (tags.get('brand') or tags.get('operator') if wider and cat in by_brand else None)
 
 
 def classify_base(tags):
@@ -230,11 +302,12 @@ def main(argv):
         rest_name = argv[i + 1]
         del argv[i:i + 2]
     if '--genres' in argv:
-        global _more
+        global _more, _whole
         i = argv.index('--genres')
         if argv[i + 1] not in GENRES:
             raise SystemExit('--genres %s: one of %s' % (argv[i + 1], ', '.join(GENRES)))
         _more = GENRES[argv[i + 1]]
+        _whole = WHOLE.get(argv[i + 1])
         del argv[i:i + 2]
     if '--fuel-brands' in argv:
         i = argv.index('--fuel-brands')
@@ -292,7 +365,8 @@ def main(argv):
             take('w' if a.from_way() else 'r', a.orig_id(), tags, c.x, c.y)
 
     # only objects with a key classify() reads reach Python: a country has 200 million bare nodes
-    H().apply_file(src, locations=True, filters=[osmium.filter.KeyFilter(*KEYS)] if KEYS else [])
+    keys = _whole[0] if _whole else KEYS
+    H().apply_file(src, locations=True, filters=[osmium.filter.KeyFilter(*keys)] if keys else [])
     out, twins = dedupe(out)
     out.sort(key=lambda p: (p['cat'], p['lat'], p['lon'], p['id']))
     with open(dest, 'w') as f:

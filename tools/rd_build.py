@@ -566,16 +566,33 @@ def near_cell(ways, cell):
     x0 -= CELL_MARGIN; y0 -= CELL_MARGIN; x1 += CELL_MARGIN; y1 += CELL_MARGIN
     return [w for w in ways if any(x0 <= p[0] <= x1 and y0 <= p[1] <= y1 for p in w['nodes'])]
 
+def home_water(ways):
+    """The ways without the ferry water that leaves the country for good.
+
+    A country's own set has each ferry's stretches past its border (osm_roads.py
+    --ferry-water) for roads_join.py to keep or drop. One with a way of the country at both
+    ends is a crossing at home through open water (Køge to Rønne) and roads_join keeps it
+    whatever the other countries are. The rest run to harbours the set has no road in, where
+    they meet each other: Finland's pick took two Helsinki lines that land on no level-5
+    road for landed, by way of Tallinn."""
+    ends = {tuple(q) for w in ways if w.get('water') for q in (w['nodes'][0], w['nodes'][-1])}
+    if not ends: return ways
+    shore = {q for w in ways if not w.get('water') for q in (tuple(w['nodes'][0]), tuple(w['nodes'][-1])) if q in ends}
+    return [w for w in ways if not w.get('water') or (tuple(w['nodes'][0]) in shore and tuple(w['nodes'][-1]) in shore)]
+
+
 def whole_set(rpath, skip, coarse, P, report, l2=None):
     """The road set, with what only the whole of it can say: which links end a carriageway,
     which minor ways level 2 needs to be one net (l2 is its road kinds) and, for the coarse
     levels, which routes level 5 takes."""
     if not rpath:
         raise SystemExit('no road set: set source.roads in the profile or pass roads.json')
-    ways = [w for w in json.load(open(rpath)) if w['hw'] not in skip]
+    ways = home_water([w for w in json.load(open(rpath)) if w['hw'] not in skip])
     derive_dir(ways)
     ends = carriageway_links(ways)
     if ends: report.append(f'motorway links that are the end of a carriageway: {len(ends)}')
+    both = two_way_motorways(ways)
+    if both: report.append(f'motorway ways that run both ways, written as trunk roads: {both}')
     for w in ways: w['hw'] = fa_encode.road_kind(w['hw'], w.get('ref'))
     if coarse:
         # from every way, before any cell is cut out, so all cells pick the same routes
@@ -583,12 +600,22 @@ def whole_set(rpath, skip, coarse, P, report, l2=None):
         report.append(f'level 5: {len(fa_encode.LEVEL5_ROUTES)} routes, {km5:.0f} of {km4:.0f} level-4 km; '
                       f'{len(fa_encode.PIECES)} unnumbered pieces between numbered roads')
     if l2:
-        lifted, joined, left = lift_ways(ways, l2)
-        report.append('level 2: %d minor ways lifted to join %d parts to its net; %d parts still apart, %.1f km'
-                      % (lifted, joined, len(left), sum(p[0] for p in left) / 1000))
+        landed = []
+        lifted, joined, left = lift_ways(ways, l2, landed)
+        report.append('level 2: %d minor ways lifted to join %d parts to its net; %d parts still apart, %.1f km; '
+                      '%d ferry ends landed on a level-2 road, %d left loose'
+                      % (lifted, joined, len(left), sum(p[0] for p in left) / 1000,
+                         sum(m is not None for m in landed), sum(m is None for m in landed)))
+        if coarse:
+            for level, (took, joined, left, on, loose, off, ashore) in sorted(join_levels(ways, l2).items()):
+                report.append('level %d: %d ways put on it to join %d parts to its net; %d ways of small parts nothing '
+                              'reaches taken off it; %d parts still apart, %.1f km'
+                              % (level, took, joined, off, len(left), sum(p[0] for p in left) / 1000)
+                              + ('; %d ferry ends landed on a level-4 road, %d left loose' % (on, loose) if on or loose else '')
+                              + ('; %d ferries that land on a road off the level taken off it' % ashore if ashore else ''))
     return ways
 
-def lift_ways(ways, l2):
+def lift_ways(ways, l2, landed=None):
     """Mark the ways below level 2 that join a part of the level-2 net to the rest of it
     (w['lift']); returns (ways marked, parts joined, the parts left as osm_roads.joiners gives them).
 
@@ -596,8 +623,9 @@ def lift_ways(ways, l2):
     that reaches the next one over a short street, is a piece of its own there and no route
     planned on level 2 gets to it. The factory's level 2 is one net: no ferry end of the QY7
     tiles B50R058R and B50R060R is loose on it, and the road at the landing is class 7 at 85
-    of 179. The chain is the shortest by osm_roads.joiners, a ferry counted as road so that
-    a line landing on minor roads at both ends is joined too."""
+    of 179. The chain is the shortest by osm_roads.joiners. A ferry's own ends are landed one
+    by one (landed, as joiners takes it): a line across a fjord cuts no part off, and a chain
+    to one end would leave it a dead end."""
     l2 = set(l2) | {fa_encode.UNNUMBERED[h] for h in l2 if h in fa_encode.UNNUMBERED}
     rings = ring_kinds(ways, l2)
     fa_encode.RING_LEVELS.clear()           # main() fills it again, cell by cell
@@ -606,12 +634,265 @@ def lift_ways(ways, l2):
     for w in ways:
         refs = [ids.setdefault(tuple(p), len(ids)) for p in w['nodes']]
         if rings.get(w['id'], 'ring7') != 'ring9' and (w['id'] in rings or w['hw'] in l2):
-            upper.append((refs, 1000 * fa_encode.way_km(w['nodes']), True))
+            upper.append((refs, 1000 * fa_encode.way_km(w['nodes']), w['hw'] != 'ferry'))
         else:
             lower.append((refs, osm_roads._along(w['nodes']))); which.append(w)
-    picked, joined, left = osm_roads.joiners(upper, lower)
+    picked, joined, left = osm_roads.joiners(upper, lower, landed=[] if landed is None else landed)
     for k in {k for k, _, _ in picked}: which[k]['lift'] = True
     return len({k for k, _, _ in picked}), joined, left
+
+def joined_minor(w):
+    """Whether a way below class 6 is on level 4, where join_levels put it: it is class 6 then (fa_encode.RAMPS)."""
+    return (7 <= fa_encode.CLASSES.get(w['hw'], fa_encode.DEFAULT)[1] <= 9
+            and bool(fa_encode.coarse_levels(w['hw'], w.get('ref'), w.get('junction'), w['id'])))
+
+
+def join_levels(ways, l2):
+    """Put the level-2 ways that join a part of level 4 to the rest of it on level 4, then the
+    level-4 ways that do so for level 5 on level 5 (fa_encode.JOINED). Returns {level: (ways
+    put on it, parts joined, parts left, ferry ends landed, ferry ends left loose, ways taken
+    off it, ferries taken off it by ferries_ashore)}.
+
+    The coarse levels take roads by route number, so an island's main road, or a ferry that
+    lands on a harbour street, is a part of its own there and a long route cannot use it.
+    The factory's are close to one net: over the Nordic tiles of the 2014 QY7 card 107 of
+    73,597 km of level 4 lie outside the largest part and no ferry is a part by itself. The
+    chain is the shortest by osm_roads.joiners. On level 4 it may be any length: the roads it
+    takes are level-2 roads, and a numbered road that reaches the rest only over a longer one
+    of a lower class is cut off otherwise (Norway's 221, 22 km, behind 218). On level 5 it
+    stays within osm_roads.within_reach, so a far part does not pull a long road up. Ferry
+    ends are landed where the format's stock card lands them (Format.ferries_land4), over
+    osm_roads.JOIN_CAP_M at most. A part no chain reaches, with less road than that, comes
+    off the level: nothing gets to it there, and fa_encode.pick_level5 does the same with the
+    small parts of level 5. A longer one stays and is counted as left. A way in two pieces
+    under one id is never taken: the levels go by id, and the other piece would come along
+    and lie on the level by itself. Call it after lift_ways."""
+    l2 = set(l2) | {fa_encode.UNNUMBERED[h] for h in l2 if h in fa_encode.UNNUMBERED}
+    loops = {k for k, kind in ramp_kinds(ways, slip_ways(ways)).items() if kind == 'loop'}
+    rings = ring_kinds(ways, l2)
+    fa_encode.RING_LEVELS.clear()           # main() fills it again, cell by cell
+    on2 = [w for w in ways if w['id'] not in loops and rings.get(w['id'], 'ring7') != 'ring9'
+           and (w['id'] in rings or w['hw'] in l2 or w.get('lift'))]
+    pieces = collections.Counter(w['id'] for w in ways)
+    ids, out = {}, {}
+
+    def one(level, land, ashore=frozenset()):
+        upper, lower, which, held = [], [], [], []
+        for w in on2:
+            if w['id'] in ashore: continue
+            on = fa_encode.coarse_levels(w['hw'], w.get('ref'), w.get('junction'), w['id'])
+            if level not in on and level == 5 and 4 not in on: continue
+            refs = [ids.setdefault(tuple(p), len(ids)) for p in w['nodes']]
+            if level in on:
+                upper.append((refs, 1000 * fa_encode.way_km(w['nodes']), w['hw'] != 'ferry')); held.append(w)
+            elif pieces[w['id']] == 1:
+                lower.append((refs, osm_roads._along(w['nodes']))); which.append(w)
+        landed = [] if land else None
+        picked, joined, left = osm_roads.joiners(upper, lower, math.inf if level == 4 else osm_roads.JOIN_CAP_M,
+                                                 landed=landed, land_cap=osm_roads.JOIN_CAP_M)
+        took = {k for k, _, _ in picked}
+        took |= ways_back(held, which, took)
+        took |= ways_on(held, which, took)
+        for k in took: fa_encode.JOINED[which[k]['id']] = (5, 4) if level == 5 else (4,)
+        off = 0
+        for part in [p for p in left if p[0] < osm_roads.JOIN_CAP_M]:
+            for k in part[2]:
+                # a ferry stays on level 4, where the check counts a ferry by itself apart
+                if level == 4 and not upper[k][2]: continue
+                fa_encode.JOINED[held[k]['id']] = (4,) if level == 5 else (); off += 1
+            left.remove(part)
+        return [len(took), joined, left, sum(m is not None for m in landed or ()), sum(m is None for m in landed or ()), off]
+
+    def on4():
+        return {w['id'] for w in on2 if 4 in fa_encode.coarse_levels(w['hw'], w.get('ref'), w.get('junction'), w['id'])}
+
+    for level, land in ((4, FMT.ferries_land4), (5, False)):
+        before = dict(fa_encode.JOINED)
+        res, ashore = one(level, land), set()
+        if level == 4 and land:
+            ashore = ferries_ashore(ways, on4())
+            if ashore:
+                # again without them, so that no road is put on the level to land a ferry that is not on it
+                fa_encode.JOINED.clear(); fa_encode.JOINED.update(before)
+                for k in ashore: fa_encode.JOINED[k] = ()
+                res = one(level, land, frozenset(ashore))
+                more = ferries_ashore(ways, on4())
+                for k in more: fa_encode.JOINED[k] = ()
+                ashore |= more
+        out[level] = (*res, len(ashore))
+    return out
+
+
+def ferries_ashore(ways, on4):
+    """The ids of the level-4 ferries of the lines that do not run between two level-4 roads.
+
+    A ferry follows the roads it lands on. On the 2014 QY7 tiles B58R050R and B58R060R, of the
+    ferry lines with a road at both ends, the 26 with a level-4 road at both are on level 4 or
+    5, and of the 253 with a lower road at one end or both, 2 are: Turku to Långnäs, which
+    goes on to Stockholm. Ours all were, so Finland's 180 lay on level 4 as three ferries with
+    no road between.
+
+    on4 is the ids of the ways on level 4. Ferry ways that meet where no road is are one line.
+    A line stays with a level-4 road at two of its quays, and with an end on nothing: it runs
+    on past the set, to a road nothing here tells of."""
+    ferries = [w for w in ways if w['hw'] == 'ferry' and w['id'] in on4]
+    ends = collections.Counter(tuple(p) for f in ferries for p in (f['nodes'][0], f['nodes'][-1]))
+    road, road4 = set(), set()
+    for w in ways:
+        if w['hw'] == 'ferry': continue
+        for p in map(tuple, w['nodes']):
+            if p in ends:
+                road.add(p)
+                if w['id'] in on4: road4.add(p)
+    line = list(range(len(ferries)))
+    def find(a):
+        while line[a] != a:
+            line[a] = line[line[a]]; a = line[a]
+        return a
+    at = {}
+    for i, f in enumerate(ferries):
+        for p in (tuple(f['nodes'][0]), tuple(f['nodes'][-1])):
+            if p not in road: line[find(i)] = find(at.setdefault(p, i))
+    quays, open_end = collections.defaultdict(set), set()
+    for i, f in enumerate(ferries):
+        for p in (tuple(f['nodes'][0]), tuple(f['nodes'][-1])):
+            if p in road: quays[find(i)].add(p)
+            elif ends[p] == 1: open_end.add(find(i))
+    return {f['id'] for i, f in enumerate(ferries) if find(i) not in open_end and len(quays[find(i)] & road4) < 2}
+
+
+def two_way_motorways(ways):
+    """Class a motorway way that runs both ways as a trunk road, and return how many.
+
+    OSM keeps the motorway tag where the carriageways come together before the motorway ends
+    (Finland's road 4 north of Jyväskylä, road 5 at Heinola). The stock card has no motorway
+    link that runs both ways, 0 of 4,784 ends on the 2014 QY7 tile there, and draws those
+    stretches as class 3. Call it after carriageway_links, which looks for motorway ends."""
+    both = [w for w in ways if w['hw'] == 'motorway' and not w.get('dir') and w.get('junction') not in ('roundabout', 'circular')]
+    for w in both: w['hw'] = 'trunk'
+    return len(both)
+
+
+def ways_back(upper, lower, took):
+    """The indexes into `lower` of the ways that carry traffic back past each one-way way of `took`.
+
+    osm_roads.joiners picks a chain whatever way its ways run, so of a divided road or of the
+    two arms at a roundabout it takes one side, and a route the other way falls off the level
+    there: SCAN-004 had Finland's 180 on level 4 through Parainen on one arm of each side of
+    a roundabout. For each one-way way taken, the shortest drive from its end back to its
+    start over the level's ways and the lower ones goes on the level too, when it is no more
+    than the way's length and osm_roads.JOIN_CAP_M. upper and lower are ways, took indexes
+    into lower."""
+    import heapq
+    out = collections.defaultdict(list)
+    for k, w in [(-1, w) for w in upper] + list(enumerate(lower)):
+        pts = [tuple(p) for p in w['nodes']]
+        d = w.get('dir') or 0
+        for a, b in zip(pts, pts[1:]):
+            m = osm_roads._metres(a, b)
+            if d >= 0: out[a].append((b, m, k))
+            if d <= 0: out[b].append((a, m, k))
+    more, todo = set(), sorted(took)
+    while todo:
+        w = lower[todo.pop()]
+        if not w.get('dir'): continue
+        a, b = tuple(w['nodes'][0]), tuple(w['nodes'][-1])
+        if w['dir'] < 0: a, b = b, a
+        if a == b: continue
+        most = osm_roads._length(w['nodes']) + osm_roads.JOIN_CAP_M
+        best, before, heap = {b: 0.0}, {}, [(0.0, b)]
+        while heap:
+            m, p = heapq.heappop(heap)
+            if p == a: break
+            if m > best[p]: continue
+            for q, step, k in out[p]:
+                if m + step <= most and m + step < best.get(q, math.inf):
+                    best[q] = m + step; before[q] = (p, k); heapq.heappush(heap, (m + step, q))
+        p = a if a in before else None
+        while p in before:
+            p, k = before[p]
+            if k >= 0 and k not in took and k not in more:
+                more.add(k); todo.append(k)
+    return more
+
+
+def ways_on(upper, lower, took, cap=None):
+    """The indexes into `lower` of the ways a drive needs from each way of `took` on to the
+    level's net, and from the net to it.
+
+    osm_roads.joiners joins by place, whatever way the ways run. SCAN-006 had the Stadsgården
+    ferries in Stockholm landed on the end of the one-way arm of road 222 that runs towards
+    the quay: on level 4 a route off the boat could only circle there, as the arm that leads
+    away starts 80 m on. The net is the largest set of the level's points a drive joins both
+    ways. For a taken way outside it, the shortest drive on to the net and the shortest from
+    the net to it go on the level, each when no longer than `cap`, osm_roads.JOIN_CAP_M when
+    not given. upper and lower are ways, took indexes into lower."""
+    import heapq
+    cap = osm_roads.JOIN_CAP_M if cap is None else cap
+    ids = {}
+    def steps(w):
+        pts = [ids.setdefault(tuple(p), len(ids)) for p in w['nodes']]
+        d = w.get('dir') or 0
+        for (a, pa), (b, pb) in zip(zip(pts, w['nodes']), zip(pts[1:], w['nodes'][1:])):
+            m = osm_roads._metres(pa, pb)
+            if d >= 0: yield a, b, m
+            if d <= 0: yield b, a, m
+    on = collections.defaultdict(list)                     # the level alone, to find its net
+    fwd, back = collections.defaultdict(list), collections.defaultdict(list)
+    for k, w in [(-1, w) for w in upper] + list(enumerate(lower)):
+        level = k < 0 or k in took
+        for a, b, m in steps(w):
+            if level: on[a].append(b)
+            fwd[a].append((b, m, -1 if level else k)); back[b].append((a, m, -1 if level else k))
+    net = largest_loop(on)
+    more = set()
+    for k in sorted(took):
+        pts = [ids[tuple(p)] for p in lower[k]['nodes']]
+        if all(p in net for p in pts): continue
+        for out in (fwd, back):
+            best, before, heap, end = {p: 0.0 for p in pts}, {}, [(0.0, p) for p in pts], None
+            heapq.heapify(heap)
+            while heap:
+                m, p = heapq.heappop(heap)
+                if m > best[p]: continue
+                if p in net:
+                    end = p; break
+                for q, step, j in out[p]:
+                    if m + step <= cap and m + step < best.get(q, math.inf):
+                        best[q] = m + step; before[q] = (p, j); heapq.heappush(heap, (m + step, q))
+            while end in before:
+                end, j = before[end]
+                if j >= 0: more.add(j)
+    return more - took
+
+
+def largest_loop(out):
+    """The largest set of points of {point: [points a step leads to]} in which a drive leads
+    from each to every other (a strongly connected component)."""
+    index, low, stack, on_stack, best = {}, {}, [], set(), set()
+    for root in list(out):
+        if root in index: continue
+        index[root] = low[root] = len(index); stack.append(root); on_stack.add(root)
+        work = [(root, iter(out.get(root, ())))]
+        while work:
+            p, it = work[-1]
+            for q in it:
+                if q not in index:
+                    index[q] = low[q] = len(index); stack.append(q); on_stack.add(q)
+                    work.append((q, iter(out.get(q, ()))))
+                    break
+                if q in on_stack: low[p] = min(low[p], index[q])
+            else:
+                work.pop()
+                if work: low[work[-1][0]] = min(low[work[-1][0]], low[p])
+                if low[p] == index[p]:
+                    part = set()
+                    while True:
+                        q = stack.pop(); on_stack.discard(q); part.add(q)
+                        if q == p: break
+                    if len(part) > len(best): best = part
+    return best
+
 
 def carriageway_links(ways):
     """Give a motorway_link that is the road itself its road's class and number, and return the
@@ -1055,8 +1336,11 @@ UPPER_NAMES = False   # factory labels are upper case, accents kept (1=ÅRHUSVEJ
 
 def label(name, ref):
     """The shipped label text: `1=NAME;2=REF`, either part alone when the other is missing."""
+    # ';' parts two names in OSM and two fields in a label: the first name, as label_name reads it
+    name = next((n.strip() for n in (name or '').split(';') if n.strip()), None)
     if name and UPPER_NAMES: name = name.upper()
-    if name: name = shape_index.label_text(FMT.spellable(name))
+    # a '?' in an OSM name stands for a word the mapper did not know; no stock label has one
+    if name: name = shape_index.label_text(FMT.spellable(' '.join(name.replace('?', ' ').split())))
     ref = shape_index.label_number(ref)
     parts = ([f'1={name}'] if name else []) + ([f'2={ref}'] if ref else [])
     return ';'.join(parts)
@@ -1855,7 +2139,7 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
         out[pc] = rd_encode.build_record_edges(level, pc[0], pc[1], pc[2], pc[3], nodes, links, edges,
                                                integrated=integrated, tops=tops,
                                                classes=[l[5] for l in P['links']],
-                                               speeds=[rd_encode.speed_of(l[5], l[7], SPEED_UNIT) for l in P['links']],
+                                               speeds=[rd_encode.travel_kmh(l[5], l[7], SPEED_UNIT) for l in P['links']],
                                                regs=(regs or {}).get(pc), country=here,
                                                dirs=[l[10] for l in P['links']], ids=ids, link_w4=link_w4,
                                                oneway_regs=oneway_regs, l2_twin=l2_flags, l1_pair=l1_pair,
@@ -2150,10 +2434,11 @@ def main():
     hws = {w['hw'] for w in ways}
     for w in ways:
         if w['id'] in kinds: w['hw'] = kinds[w['id']] + ':' + w['hw']
+        elif joined_minor(w): w['hw'] = 'lift6:' + w['hw']
         elif w.get('lift'): w['hw'] = 'lift:' + w['hw']
     report.append('one-way streets written as class 9: %d' % street_kinds(ways, l2))
     l2 |= {k + ':' + h for h in l2 if h.endswith('_link') for k in ('slip', 'slip6', 'connector')}   # a loop is a level-1 road: 11,206 of 11,209
-    l2 |= {k + ':' + h for h in hws for k in ('ring6', 'ring7', 'lift')}   # a ring's kind says whether level 2 has it
+    l2 |= {k + ':' + h for h in hws for k in ('ring6', 'ring7', 'lift', 'lift6')}   # a ring's kind says whether level 2 has it
     tally = collections.Counter(kinds.values())
     report.append('ramps: %d slips on level 4, %d below it, %d connectors, %d loops' % (tally['slip6'], tally['slip'], tally['connector'], tally['loop']))
     report.append('rings: %d ways on level 4, %d on level 2, %d on level 1; %d ways of rings whose ways disagreed about a level' % (

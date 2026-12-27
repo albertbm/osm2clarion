@@ -717,7 +717,10 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             print('the profile sets no [build] inter; the card keeps its intersection files')
             return
         same_base()
-        run(tool('addr/build_inter.py'), inter_dir, '--profile', prof, '--card', base, '--roads', roads, *streets_arg,
+        # a kept tree: the crossings take each street's town from the addr step, where one ran
+        ours = not streets_arg and os.path.exists(os.path.join(addr_dir, 'street_ladders.json'))
+        addr_streets = ['--addr-dir', addr_dir] if ours else []
+        run(tool('addr/build_inter.py'), inter_dir, '--profile', prof, '--card', base, '--roads', roads, *streets_arg, *addr_streets,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in own_cells])
 
     def point():
@@ -726,12 +729,21 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         if not B.get('point'):
             print('the profile sets no [build] point; the card keeps its POI files')
             return
-        if not P.fmt.refer_v5:
+        if not P.fmt.refer_v5 and not A.get('search_files'):
             print('POINT is written for X08-02 cards only; on %s POI search keeps the card\'s old data' % P.fmt.name)
             return
         same_base()
         os.makedirs(point_dir)
         pois = os.path.join(point_dir, 'pois.json')
+        if not P.fmt.refer_v5:
+            # a North American card has a POINT file for each state
+            run(tool('extract_pois.py'), need_osm(), pois, '--relations', ','.join(map(str, A['relations'])),
+                *(['--genres', B['poi_genres']] if B.get('poi_genres') else []))
+            for n in A['search_files']:
+                run(tool('poi_point.py'), 'rebuild', '--card', base, '--file', str(int(n)), pois, point_dir,
+                    *(['--calling-code', str(B['calling_code'])] if B.get('calling_code') else []),
+                    *[x for c in own_cells for x in ('--road-tile', os.path.join(outmap, c + '.DAT'))])
+            return
         if recipe:
             shutil.copyfile(product('pois.json'), pois)
         else:
@@ -772,7 +784,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         if recipe:
             shutil.copyfile(product('ramps.json'), ramps)
         else:
-            run(tool('extract_frway.py'), need_osm(), ramps, *(['--refs', B['frway_refs']] if B.get('frway_refs') else []))
+            run(tool('extract_frway.py'), need_osm(), ramps, *(['--refs', B['frway_refs']] if B.get('frway_refs') else []),
+                *(['--names', B['frway_names']] if B.get('frway_names') else []))
         run(tool('addr/build_frway.py'), frway_dir, '--profile', prof, '--card', base, '--ramps', ramps, *streets_arg,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in own_cells], '--shapes', *[shapes[c] for c in own_cells])
 
@@ -827,7 +840,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         the work folder does not go onto a card resumed with it off."""
         files, index = {}, {}
         for d, wanted, step in ((addr_dir, has_addr, 'addr'), (inter_dir, B.get('inter'), 'inter'),
-                                (point_dir, B.get('point') and P.fmt.refer_v5, 'point'), (ev_dir, B.get('ev'), 'ev'),
+                                (point_dir, B.get('point') and (P.fmt.refer_v5 or A.get('search_files')), 'point'),
+                                (ev_dir, B.get('ev'), 'ev'),
                                 (frway_dir, B.get('frway'), 'frway'),
                                 (icode_dir, want_icode, 'icode')):
             if step in ('ev', 'frway', 'icode') and not wanted:
@@ -895,6 +909,11 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         same_base()
         run(tool('stale_search.py'), part, '--listed', ','.join(str(Q.country) for Q in [P] + [o[0] for o in others]),
             '--tiles', *[os.path.join(fac, c + '.DAT') for c in cells])
+        # a North American card has search files for each state: [areas.X] search_files = [25]
+        own = A.get('search_files')
+        if own:
+            run(tool('stale_search.py'), part, '--files', ','.join(str(int(n)) for n in own),
+                '--kinds', ','.join(['ADDRE', 'FRWAY'] if B.get('point') else ['ADDRE', 'POINT', 'FRWAY']))
 
     def font_step():
         """The letters of [build] map_letters copied into the card's map font, under the bytes
@@ -938,16 +957,23 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
                 # every street record of the rewritten file lands on a point of its own road
                 names = os.path.join(addr_dir, 'place_streets.json')
                 share = P.raw.get('addr', {}).get('joined')     # [addr] joined: the check's share for this source
+                other = os.path.join(addr_dir, 'other_names.json')
                 checks.append((4, tool('addr_resolve.py'), part, *(['--place-streets', names] if os.path.exists(names) else []),
+                               *(['--other-names', other] if os.path.exists(other) else []),
                                *(['--joined', str(share)] if share is not None else []), '--only', fn, *land))
                 if country_addr:
                     checks.append((1, tool('addr_scope_check.py'), part, '--base', base, '--iso', str(P.country), *icode_arg, *scope_limits(P.raw)))
             elif fn.startswith('INTER'):
                 # every crossing lands on a node both streets' shapes share
-                checks.append((1, tool('inter_resolve.py'), part, '--only', fn, *land))
+                streets = 'ADDRE' + fn[5:]       # held against the street file, where the build wrote both
+                checks.append((1, tool('inter_resolve.py'), part, *(['--streets', streets] if 'REFER001:' + streets in own_card()[1] else []),
+                               '--only', fn, *land))
             elif fn.startswith('POINT'):
                 # every place lands on a link of our roads, and the search frames hold every place
                 checks.append((1, tool('point_resolve.py'), part, '--only', fn, *land))
+            elif fn.startswith('FRWAY'):
+                # every entrance and exit in the rebuilt cells is a link of our roads
+                checks.append((1, tool('frway_resolve.py'), part, '--cells', ','.join(own_cells), '--only', fn, *land))
         return checks
 
     def check():
@@ -990,7 +1016,10 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             extracts = [j('bg.pickle')] * os.path.exists(j('bg.pickle'))
         borders = ['--borders', *outlines] if outlines and B.get('coarse_graph') else []
         checks.append((3, tool('card_check.py'), '--card', part, '--base', base, '--cells', ','.join(cells), *redrawn, *borders))
-        checks.append((9, tool('drive_check.py'), '--tiles', *ours, '--lev', lev_cells))
+        # an end on a part a country's own extract has no way in to is the parts rule's, as in a one-country build
+        lists = [q.path('cut_off.json') for q in countries] if recipe else []
+        left = ['--cut-off', *lists, '--profile', prof, *[q.prof for q in countries if q.prof != prof]] if lists else []
+        checks.append((9, tool('drive_check.py'), '--tiles', *ours, '--lev', lev_cells, *left))
         if osm_names() and extracts:
             # every label drawn from OSM reads as its name, letter for letter
             checks.append((4, tool('label_check.py'), '--names', *extracts, '--tiles', *ours, '--lev', lev_out,

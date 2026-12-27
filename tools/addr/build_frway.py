@@ -9,7 +9,8 @@ block and definition region are those of the card's own file for the country.
 
 A ramp keeps its own position. Its references are every point of the link the roads step
 drew from the ramp's own OSM way (the --shapes sidecars name each link's way), the nearest
-one where the way became several links; a ramp whose way is not on the card is left out.
+one where the way became several links; a ramp whose way is not on the card, or is a road of
+the country next door, is left out.
 Its ladder is that of the nearest record in the card's POI file of the country, which is
 what the unit shows in brackets after the name. Ramps of one route, kind and name closer
 than 300 m to one another are one entry.
@@ -62,14 +63,15 @@ def latin(s, limit):
     return t.strip()
 
 
-def way_links(sidecars, ways):
+def way_links(sidecars, ways, country=None):
     """{way id: {(parcel code, class, link id)}} of the links the roads step drew from these
-    OSM ways, out of its shape sidecars (already parsed)."""
+    OSM ways, out of its shape sidecars (already parsed). With country only that country's
+    roads: an extract reaches over the border, and those ramps are the neighbour's list's."""
     out = {}
     for side in sidecars:
         for R in side['records']:
             code = tuple(R['code'])
-            for S in R['shapes']:
+            for S in shape_index.own(R['shapes'], country):
                 for ln in S.get('links', ()):
                     if ln.get('way') in ways:
                         out.setdefault(ln['way'], set()).add((code, S['cls'], ln['id']))
@@ -120,9 +122,10 @@ def in_cells(f, boxes):
     return any(a <= lon < c and b <= lat < d for a, b, c, d in boxes)
 
 
-def build(ramps, ladder, tile_recs, links, old=(), boxes=()):
+def build(ramps, ladder, tile_recs, links, old=(), boxes=(), limit=frway_io.NAME_MAX):
     """([(route bytes, [main record fields])], stats, skipped). links is way_links(); old the
-    card's own [(route, [fields])], of which the records outside the rebuilt cells' boxes stay."""
+    card's own [(route, [fields])], of which the records outside the rebuilt cells' boxes stay.
+    limit: the longest name the card's file allows."""
     st, skipped, kept = collections.Counter(), [], {}
     routes: dict[bytes, list[frway_io.Ramp]] = {}
     for route, recs in old:
@@ -132,7 +135,7 @@ def build(ramps, ladder, tile_recs, links, old=(), boxes=()):
         if stay:
             routes[route] = stay
     for r in ramps:
-        name = latin(r['name'], frway_io.NAME_MAX)
+        name = latin(r['name'], limit)
         route = r['route'].upper().encode('ascii', 'ignore')
         if not name or not route or len(route) > frway_io.ROUTE_MAX:
             skipped.append(dict(r, why='name or route number does not fit'))
@@ -193,11 +196,11 @@ def main():
     ways, links = {r['way'] for r in ramps}, {}
     for p in a.shapes:           # one at a time: a sidecar is hundreds of megabytes
         with open(p) as f:
-            links.update(way_links([json.load(f)], ways))
+            links.update(way_links([json.load(f)], ways, P.country))
     boxes = [clarion_profile.cell_box(Path(t).name.split('.')[0]) for t in a.tiles]
     ladders = StreetLadders(a.streets) if a.streets else Ladders(fields)
     routes, st, skipped = build(ramps, ladders, poi_point.road_tile_records(a.tiles), links,
-                                template.routes, boxes)
+                                template.routes, boxes, frway_io.name_limit(template.df))
     if not routes:
         raise SystemExit('no ramp lands on a road of these tiles')
     out = frway_io.assemble(template, routes, P.fmt.deflate)

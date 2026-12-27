@@ -89,8 +89,11 @@ def classify(tags, chains=(), plain=PLAIN):
         return code, 0
     a, t = tags.get('amenity'), tags.get('tourism')
     if t in ('hotel', 'motel', 'guest_house', 'hostel'):
-        import extract_pois
-        sub = extract_pois.chain_code(tags.get('brand'))     # the card's own hotel chain logos
+        import clarion_format, extract_pois
+        if clarion_format.MARKET == 'usa':      # that card's chain codes are its own (3516 is LA QUINTA INN)
+            sub = extract_pois.brand_code(tags, extract_pois.NA_CHAINS, extract_pois.CHAIN_OTHERS)
+        else:
+            sub = extract_pois.chain_code(tags.get('brand'))     # the card's own hotel chain logos
         if sub != extract_pois.CHAIN_OTHERS:
             return sub, 0
         return (HOTEL, 1) if 'hotel' in plain and t in ('hotel', 'motel') else None

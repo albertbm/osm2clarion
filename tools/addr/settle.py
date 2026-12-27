@@ -8,7 +8,8 @@ so it decides here. For each address:
   a. the kunta is the one its municipality key names: the OSM boundary (admin_level 8, or
      the profile's [addr] admin_level) with that ref or name, matched on its name, Finnish name or Swedish name (the tree spells some in
      Swedish, TAMMERFORS). A kunta merged away since the card was made keeps its own row,
-     so where one lies inside the municipality the nearest factory record picks between them;
+     so where one lies inside the municipality the nearest factory record of the address's
+     street picks between them, and the nearest of any street where the street is new;
   b. a street the factory has in one settlement of that kunta goes there;
   c. a street it has in several goes to the settlement of its nearest record of that name;
   d. any other street goes to the settlement of the nearest factory record in the kunta.
@@ -42,6 +43,7 @@ import clarion_bg  # noqa: E402
 import icode_io  # noqa: E402
 
 MERGED_REACH = 0.1     # degrees of latitude, about 11 km, from a merged kunta's record to an address
+STREET_REACH = 0.03    # degrees, about 3 km: a level-1 parcel is 2.3 km high, and a record sits at its centre
 KUNTA_TOWN = 'a: kunta by town name'
 PATH_TOWN = 't: settlement named like the town'
 KUNTA_PATHS = ('a: municipality number', 'a: merged kunta by position', 'a: kunta by position only', KUNTA_TOWN)
@@ -60,11 +62,15 @@ def kunta_name(key):
 def spellings(name):
     """The ways the card may spell an OSM municipality name. Poland's rural gmina is `gmina X`
     in OSM; the card has it as X (GMINA) where a town X has a row of its own, else as X.
-    A Danish kommune is `X Kommune` in OSM and X on the card."""
+    A Danish kommune is `X Kommune` in OSM and X on the card. A Swedish one is `X kommun` or
+    the genitive `Xs kommun` (Tierps kommun, but Vännäs kommun), and X on the card."""
     if name.lower().startswith('gmina '):
         return [name[6:] + ' (GMINA)', name[6:]]
     if name.lower().endswith(' kommune'):
         return [name[:-8], name]
+    if name.lower().endswith(' kommun'):
+        bare = name[:-7]
+        return [bare, bare[:-1]] if bare.endswith('s') else [bare]
     return [name]
 
 
@@ -322,6 +328,10 @@ class Settler:
                 kunta[i] = k
                 if k != known:
                     khow[i] = tag
+            if len(cand) > 1:
+                for i, k in self._by_street(rows, idx, lat, lon, cand).items():
+                    kunta[i] = k = prefer.get(self.tree[k][0][:-1], k)
+                    khow[i] = KUNTA_PATHS[0] if k == known else KUNTA_PATHS[1]
         settle: list[Any] = [None] * n
         self.extra = [()] * n       # per row, the other settlements that list its links
         groups = collections.defaultdict(list)
@@ -358,6 +368,33 @@ class Settler:
                 how[i] = tag
                 self.extra[i] = self._others(k, s, name, at)
         return list(zip(kunta, settle, khow, how)), home
+
+    def _by_street(self, rows, idx, lat, lon, cand):
+        """{row: the candidate kunta with the nearest factory record of the row's street name},
+        for the rows with one within STREET_REACH. The nearest record of any street is a parcel
+        centre and picks the neighbouring old row along the old boundary; the factory's own
+        entry for the street says which row it is in."""
+        groups = collections.defaultdict(list)
+        for i in idx:
+            names = [f for f in (self.fold(rows[i]['street']), self.fold(rows[i].get('street_swe'))) if f]
+            name = next((f for f in names if any(f in self.streets[k] for k in cand)), None)
+            if name:
+                groups[name].append(i)
+        out = {}
+        for name, ii in groups.items():
+            pos = sorted({(la, lo, k) for k in cand for _s, la, lo in self.streets[k].get(name, ()) if la is not None})
+            if not pos:
+                continue
+            plane = addr_links.Plane([p[1] for p in pos], [p[0] for p in pos])
+            tree = shapely.STRtree(plane.points([p[1] for p in pos], [p[0] for p in pos]))
+            ii = np.array(ii)
+            a, b = tree.query_nearest(plane.points(lon[ii], lat[ii]), max_distance=STREET_REACH, all_matches=True)
+            near = collections.defaultdict(set)
+            for x, y in zip(a, b):
+                near[int(ii[x])].add(pos[int(y)][2])
+            # equally near records of two rows (one parcel on the old boundary) leave it to position
+            out.update((i, ks.pop()) for i, ks in near.items() if len(ks) == 1)
+        return out
 
     def _by_town(self, rows, idx, lat, lon, kunta, khow, key=''):
         """Give the rows whose town names a kunta or a settlement their kunta: the only one of
@@ -403,6 +440,21 @@ class Settler:
         if not pos:
             return [best(collections.Counter(s for s, _, _ in recs))] * len(lat), [((None, None),)] * len(lat)
         return zip(*Centres(pos).nearest(lat, lon, spots=True))
+
+
+NAMED_ROWS = 0.5    # the lowest share before the fix was Norway's 329 of 428, merged rows and all
+
+
+def enough_named(S):
+    """Stop when OSM's municipality names find under half of the card's kunta rows.
+
+    Unnamed rows are placed by the vote meant for a few merged ones, and that vote files
+    whole towns under a neighbour when every row goes through it."""
+    named = set(S.kunta_of.values()) | set(S.shared)
+    if len(named) >= NAMED_ROWS * len(S.tree):
+        return
+    raise SystemExit('OSM municipality names match %d of the card\'s %d kunta rows; settle.spellings() or '
+                     '[addr] admin_level does not fit this country' % (len(named), len(S.tree)))
 
 
 def counts(rows, out, fold):

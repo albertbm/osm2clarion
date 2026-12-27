@@ -18,7 +18,7 @@ build's files before the background step, with its sea names). A label passes wh
 its place has a name that reads as the label, letter for letter, once spelt the way the card
 spells (spelling()). A Danish card that drew VGGEN for Væggen fails here. A label with no such
 shape is listed with the name it was most likely drawn for: a shape at its place whose name
-has the same plain letters.
+has the same plain letters. A bay's name may lie as far off its shape as the build moves one.
 
 label_places: every city and town of the extract that a level names (bg_osm.owed) has its place
 label there, at its node. A place may go without one only beside a bigger place whose text
@@ -28,7 +28,8 @@ label_forms: the type word, the flags and the text offset word of every label th
 (not the base card's own) are ones the stock card of that format has on that level
 (label_forms.json). --scan prints that table for stock files.
 
-label_airports: every airport of the extract with an IATA code has its name and its icon, at its
+label_airports: every airport of the extract with an IATA code (or another within AIRFIELD_KM of
+it, the same field) has its name and its icon, at its
 point, on the near band of each level that names airports (levels 1 to 3 on the stock cards).
 One that is not on a level's wide band is counted, and passes: stock has 64% of its level-2
 airport names there.
@@ -41,7 +42,8 @@ names are left out.
 label_bays: every bay, fjord and strait of the extract that a level names (bg_osm.BAY_KM; with
 --bays all, as the build's [build] background_bays, every named one on levels 1 and 2) has its
 name on that level, under the bay code or the sea's. One with no water wide enough for a name,
-or whose place another name has, is counted and passes; one off the files read is left out. An
+or whose place another name has, or that the base card names in a
+parcel beside it, is counted and passes; one off the files read is left out. An
 extract made before bays were read fails. With --bays all a named bay is on the wide band of
 levels 1 and 2 as well, unless none of its names is far enough off land for that band or
 another name of that band stands beside each.
@@ -75,6 +77,7 @@ SEA_LABEL = 0x89
 SEA_CLEAR = {1: (40, 85), 2: (40, 85), 3: (40, 85), 4: (115,), 5: (0,)}
 SEA_MOST = {1: (2.23, 0.56), 2: (2.23, 0.56), 3: (1.63, 0.41), 4: (0.30,), 5: (0.18,)}
 AIRPORT_ICONS = (0x26,)
+AIRFIELD_KM = 3     # OSM maps one field twice (Aalborg and its air station); the card names one
 
 
 def spelling(name, codec='latin-1', slots=()):
@@ -188,6 +191,11 @@ class Names:
         return {self.names[int(i)] for i in self.tree.query(shapely.box(lon - margin, lat - margin, lon + margin, lat + margin))}
 
 
+def bay_reach(level):
+    """How far off its bay's shape the build may put the name, in degrees (bg_osm.BAY_NUDGE)."""
+    return MARGIN[level] + (max(bg_osm.BAY_NUDGE) + 5) * bg_osm.PARCEL[level][0] / bg_osm.UNITS
+
+
 def check(labels, names, codec, base=()):
     """(counts, [(level, lon, lat, label, the name it was drawn for or None)]) of the labels
     inside the outlines that no shape at their place is named for. base: the base card's labels."""
@@ -197,7 +205,8 @@ def check(labels, names, codec, base=()):
         return st, bad
     inside = names.inside(numpy.array([l[1] for l in labels]), numpy.array([l[2] for l in labels]))
     base = {b[:4] for b in base}
-    for (level, lon, lat, raw, *_form), ours in zip(labels, inside):
+    bays = {name for name, _g in names.bays}
+    for (level, lon, lat, raw, *form), ours in zip(labels, inside):
         if not ours:
             st['outside the built countries'] += 1
             continue
@@ -210,15 +219,20 @@ def check(labels, names, codec, base=()):
         if any(names.spelt[n] == text for n in near):
             st['spelt as their name'] += 1
             continue
+        if form and form[0] & 0xff in (bg_osm.BAY_LABEL, SEA_LABEL) and level in bg_osm.BAY_KM and any(
+                names.spelt[n] == text for n in bays & names.at(lon, lat, bay_reach(level))):
+            st['spelt as their name'] += 1
+            continue
         lost = sorted(n for n in near if plain(n) == plain(text) or plain(names.spelt[n]) == plain(text))
         st['letters lost or changed' if lost else 'no shape of that name there'] += 1
         bad.append((level, lon, lat, text, lost[0] if lost else None))
     return st, bad
 
 
-def check_places(labels, parcels, names, codec, levels, slots=()):
+def check_places(labels, parcels, names, codec, levels, slots=(), base=()):
     """(counts, missing, gave way) of the cities and towns inside the outlines that a level owes
-    a place label and has none for: [(level, kind, name, lon, lat, people, why)]; for one that
+    a place label and has none for (the base card's own label of that name in the place's parcel,
+    of any kind, names it too: the build does not write a text twice): [(level, kind, name, lon, lat, people, why)]; for one that
     gave way, why names the bigger place. parcels: the parcel_key of every background record
     read; levels: the levels the files given hold."""
     import numpy
@@ -229,6 +243,8 @@ def check_places(labels, parcels, names, codec, levels, slots=()):
     for level, lon, lat, raw, typ, *_ in labels:
         if typ & 0xff == bg_osm.PLACE_LABEL:
             at[level, raw.decode(codec, 'replace')].append((lon, lat))
+    on_card = {l[:4] for l in labels}
+    own = {(bg_osm.parcel_key(b[0], b[1], b[2]), b[3].decode(codec, 'replace')) for b in base if b[:4] in on_card}
     for level in sorted(levels):
         w, h = bg_osm.PARCEL[level]
         wide, high = bg_osm.CHAR_W * w / bg_osm.UNITS, bg_osm.CHAR_H * h / bg_osm.UNITS
@@ -242,12 +258,16 @@ def check_places(labels, parcels, names, codec, levels, slots=()):
                 named.append((lon, lat, len(text), name))
                 st['named'] += 1
                 continue
+            if (bg_osm.parcel_key(level, lon, lat), text) in own:
+                st['named by the base card\'s label'] += 1
+                continue
             people = size.get('population')
             if bg_osm.parcel_key(level, lon, lat) not in parcels:
                 bad.append((level, kind, name, lon, lat, people, 'no background record read there'))
                 continue
             # wherever either text starts, the two would meet
-            beside = next((big for x, y, n, big in named if abs(x - lon) < max(n, len(text)) * wide and abs(y - lat) < high), None)
+            reach = wide * bg_osm.stretch(lat)
+            beside = next((big for x, y, n, big in named if abs(x - lon) < max(n, len(text)) * reach and abs(y - lat) < high), None)
             if beside is not None:
                 st['gave way to a bigger place'] += 1
                 gave.append((level, kind, name, lon, lat, people, beside))
@@ -307,7 +327,7 @@ def check_sea(seas, base=()):
     return st, bad
 
 
-def check_bays(labels, parcels, seas, names, codec, levels, every=False, slots=()):
+def check_bays(labels, parcels, seas, names, codec, levels, every=False, slots=(), base=()):
     """(counts, missing, gave way) of the bays a level owes a name: missing [(level, name, lon,
     lat, why)], gave way [(level, name, the label that has its place)]. every: --bays all."""
     import math
@@ -324,6 +344,9 @@ def check_bays(labels, parcels, seas, names, codec, levels, every=False, slots=(
             at[level, text].append((lon, lat, typ))
         if typ & 0xff != SEA_LABEL or text in bay_texts:      # the sea's own name gives way to a bay's
             others[bg_osm.parcel_key(level, lon, lat)].append((lon, lat, text, typ))
+    on_card = {l[:4] for l in labels}
+    own = {(*bg_osm.parcel_key(b[0], b[1], b[2]), b[3].decode(codec, 'replace'))
+           for b in base if b[4] & 0xff in codes and b[:4] in on_card}
     lands = {}
 
     def land(key):
@@ -386,6 +409,10 @@ def check_bays(labels, parcels, seas, names, codec, levels, every=False, slots=(
                     else:
                         st['near band alone'] += 1
                 continue
+            # the build leaves a name the base card has in a parcel beside it (bg_osm.place_labels)
+            if any((level, key[1] + i, key[2] + j, text) in own for i in (-1, 0, 1) for j in (-1, 0, 1)):
+                st['named by the base card\'s label'] += 1
+                continue
             if not any(room(level, (x + 924) / w * bg_osm.UNITS, y / h * bg_osm.UNITS, True) for x, y, _ in spots):
                 st['no water wide enough'] += 1
                 continue
@@ -402,6 +429,7 @@ def check_bays(labels, parcels, seas, names, codec, levels, every=False, slots=(
 def check_airports(labels, icons, parcels, names, codec, levels, slots=()):
     """(counts, missing) of the airports inside the outlines against the levels that name them:
     [(level, name, lon, lat, why)]. levels: the levels the files given hold."""
+    import math
     import numpy
     st, bad = collections.Counter(), []
     row = next(r for r in bg_osm.LABELS if AIRPORT in r[0])
@@ -413,6 +441,14 @@ def check_airports(labels, icons, parcels, names, codec, levels, slots=()):
     for level, lon, lat, typ in icons:
         if typ & 0xff == row[6]:
             marks[level].append((lon, lat, typ))
+    def km(a, b):
+        return 111.2 * math.hypot((a[1] - b[1]) * math.cos(math.radians(a[2])), a[2] - b[2])
+
+    def drawn(level, a, what):
+        _name, lon, lat = a
+        m = MARGIN[level]
+        return [t for x, y, t in what if abs(x - lon) <= m and abs(y - lat) <= m and t & bg_osm.LABEL_BANDS[level][0]]
+
     for level in sorted(set(levels) & set(row[4])):
         near, far = bg_osm.LABEL_BANDS[level]
         m = MARGIN[level]
@@ -425,6 +461,10 @@ def check_airports(labels, icons, parcels, names, codec, levels, slots=()):
             icon = [t for x, y, t in marks[level] if abs(x - lon) <= m and abs(y - lat) <= m]
             if bg_osm.parcel_key(level, lon, lat) not in parcels:
                 bad.append((level, name, lon, lat, 'no background record read there'))
+            elif not got and any(a != (name, lon, lat) and km(a, (name, lon, lat)) <= AIRFIELD_KM
+                                 and drawn(level, a, at.get((level, spelling(a[0], codec, slots)), ()))
+                                 and drawn(level, a, marks[level]) for a in names.airports):
+                st['named by the airfield\'s other name'] += 1
             elif not any(t & near for t in got):
                 bad.append((level, name, lon, lat, 'no name'))
             elif not any(t & near for t in icon):
@@ -535,7 +575,7 @@ def main(argv):
         print('    level %d %.4f,%.4f: %s has no shape of that name there' % (level, lat, lon, text))
     if len(rest) > 30:
         print('    ... and %d more with no shape of that name' % (len(rest) - 30))
-    pst, missing, gave = check_places(labels, parcels, names, fmt.codec, levels, slots)
+    pst, missing, gave = check_places(labels, parcels, names, fmt.codec, levels, slots, base)
     print('[%s] label_places   %s' % ('FAIL' if missing else 'PASS', counts(pst)))
     for level, kind, name, _lon, _lat, people, beside in gave[:40]:
         print('    level %d: %s %s (%s people) gave way to %s' % (level, kind, name, people if people is not None else 'no count of', beside))
@@ -563,7 +603,7 @@ def main(argv):
     print('[%s] label_sea      %s' % ('FAIL' if wrong else 'PASS', counts(sst)))
     for line in wrong:
         print('    ' + line)
-    bst, unnamed, yielded = check_bays(labels, parcels, seas, names, fmt.codec, levels, args.bays == 'all', slots)
+    bst, unnamed, yielded = check_bays(labels, parcels, seas, names, fmt.codec, levels, args.bays == 'all', slots, base)
     print('[%s] label_bays     %s' % ('FAIL' if unnamed or names.no_bays else 'PASS', counts(bst)))
     for path in names.no_bays:
         print('    %s was made before bays were read: run from the background step' % path)

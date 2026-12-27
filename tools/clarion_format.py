@@ -202,7 +202,7 @@ class Format:
                  level_count=True, refer_v5=False, style_every_link=False, colon_names=False, slip_code=0x3000,
                  class_flag=0x80, class_plain=10, reg_exit=0, oneway_end_words=True, pairing_by_child=False, next_across=False,
                  sign_sep='\x1f', sign_sorted=False, sign_bare=False, sec4_pad=2, lane_dist=0, lane_tail=(0x8000, 1), lane_one_exit=False,
-                 bg_by_type=True, coarse_x_base=None, coarse_bg=None):
+                 bg_by_type=True, coarse_x_base=None, coarse_bg=None, ferries_land4=False, speed_bands=()):
         self.name, self.unit = name, unit
         self.ident = ident              # UTF-16BE strings by offset
         self.consts = consts            # raw hex by offset, outside the 0xff fill
@@ -236,6 +236,12 @@ class Format:
         self.class_plain = class_plain  # the first link class whose word lacks 0x10
         self.reg_exit = reg_exit        # bits 8-11 of a regulation word
         self.oneway_end_words = oneway_end_words  # a one-way link's arriving end bars every entry, its leaving end itself
+        # a level-4 ferry ends on a level-4 road: no ferry-only part over the Nordic tiles of the 2014 QY7 card,
+        # 877 of 1,136 ferry lines on no road on the QY8 card
+        self.ferries_land4 = ferries_land4
+        # the km/h a link's time is counted at: 96% and more of the road km of three 2014 QY7 tiles is at one of
+        # these and none of it at 40, 80 or 110; empty where no stock card was measured
+        self.speed_bands = speed_bands
         self.pairing_by_child = pairing_by_child  # coarse part B lists a child parcel's nodes by child index; level 2 does in both formats
         self.next_across = next_across  # a level-2 link triple may name the twin across a level-1 parcel line, with that parcel's cell
         self.sign_sep = sign_sep        # between the names of one field of a signpost text
@@ -325,10 +331,77 @@ X08_02 = Format(
     level_count=False, refer_v5=True, style_every_link=True, colon_names=True,
     class_flag=0, class_plain=11, reg_exit=3, oneway_end_words=False, pairing_by_child=True, next_across=True,
     sign_sep=':', sign_sorted=True, sign_bare=True, sec4_pad=4, lane_dist=0x7f00, lane_tail=(0xbfe0, 2), lane_one_exit=True,
-    bg_by_type=False)
+    bg_by_type=False, ferries_land4=True, speed_bands=(10, 30, 50, 70, 90, 100, 130, 160))
 
 FORMATS = {f.name: f for f in (X08_03, X08_02)}
 DEFAULT = X08_03
+
+
+# The North American QY8 database is X08-03 with two other header values, the same on all 117 tiles
+# and the coarse file of the 2014 card. O2C_MARKET passes the market to tools that take no profile.
+MARKET_ENV = 'O2C_MARKET'
+MARKET_CONSTS = {'usa': {0x182: '26ff', 0x5d4: '0f0f'}}
+_EUR_CONSTS = dict(X08_03.consts)
+MARKET = ''
+
+
+def market(name):
+    """Turn a market's header values on, or back to the European ones for '' / None."""
+    global MARKET
+    name = name or ''
+    if name and name not in MARKET_CONSTS:
+        raise ValueError('unknown market %r (known: %s)' % (name, ', '.join(MARKET_CONSTS)))
+    MARKET = name
+    X08_03.consts.clear()
+    X08_03.consts.update(_EUR_CONSTS)
+    X08_03.consts.update(MARKET_CONSTS.get(name, {}))
+    if name:
+        os.environ[MARKET_ENV] = name
+    else:
+        os.environ.pop(MARKET_ENV, None)
+
+
+# The time zone of a level-1 road record. The low byte of words 5 and 19 is the offset from UTC in
+# quarter hours, with 0x80 set west of Greenwich: 04 in Spain, 00 in Portugal, a8 in Hawaii.
+# Daylight saving is 0x0004 in word 3 and 0x80 in a link's class word; Arizona's parcels have neither.
+ZONE_ENV = 'O2C_ZONE'
+_EUR_ZONE = (X08_03.shape_w3, X08_03.shape_w5, X08_03.shape_w19, X08_03.class_flag)
+
+
+def zone_words(hours, daylight_saving):
+    """(word 3 bits, word 5, word 19, class word bit) for an offset from UTC in hours."""
+    q = round(abs(hours) * 4)
+    if not 0 <= q < 0x80:
+        raise ValueError('utc_offset %r is out of range' % hours)
+    z = q | (0x80 if hours < 0 else 0)
+    return (4 if daylight_saving else 0), 0x8000 | z, 0x8100 | z, (0x80 if daylight_saving else 0)
+
+
+def zone(hours=None, daylight_saving=True):
+    """Set the time zone words of X08-03 road records, or put the European ones back for None."""
+    if hours is None:
+        words = _EUR_ZONE
+        os.environ.pop(ZONE_ENV, None)
+    else:
+        words = zone_words(hours, daylight_saving)
+        os.environ[ZONE_ENV] = '%s,%d' % (hours, bool(daylight_saving))
+    X08_03.shape_w3, X08_03.shape_w5, X08_03.shape_w19, X08_03.class_flag = words
+
+
+# what a parent build put in the environment: a profile that names neither goes back to these
+ENV_MARKET, ENV_ZONE = os.environ.get(MARKET_ENV, ''), os.environ.get(ZONE_ENV, '')
+
+
+def inherited_zone():
+    if ENV_ZONE:
+        hours, dst = ENV_ZONE.split(',')
+        zone(float(hours), dst == '1')
+    else:
+        zone(None)
+
+
+market(ENV_MARKET)
+inherited_zone()
 
 
 def get(name):

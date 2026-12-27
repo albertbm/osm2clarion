@@ -392,11 +392,17 @@ def length_top(level, up):
     return 1 if level == 4 and 5 not in up else 0
 
 
+Countries = dict[tuple[int, Parcel], list[int]]
+
+
 def encode_level(child: Layer, records: dict[Parcel, LevelRec], level: int, origin: Parcel, country: int,
-                 occurrences: dict[Gid, list[tuple[Parcel, int]]], hierarchy: set[Gid] | None = None) -> None:
-    """Encode prepared records after the next level's hierarchy membership is known."""
+                 occurrences: dict[Gid, list[tuple[Parcel, int]]], hierarchy: set[Gid] | None = None,
+                 listed: Countries | None = None) -> None:
+    """Encode prepared records after the next level's hierarchy membership is known.
+    listed: {(level, parcel): countries} for the records that name more than the profile's."""
     hierarchy = hierarchy or set()
     for parent, R in records.items():
+        here = (listed or {}).get((level, parent)) or country
         nodes = R['nodes']
         links = [(R['pos'][l['a']], R['pos'][l['b']], l['length']) for l in R['links']]
         classes = [l['cls'] for l in R['links']]; speeds = [l['speed'] for l in R['links']]
@@ -417,7 +423,7 @@ def encode_level(child: Layer, records: dict[Parcel, LevelRec], level: int, orig
                  else 0 for i, gid in enumerate(R['gids'])]
         a, _ = rd_encode.build_record_edges(level, origin[0], origin[1], parent[0], parent[1],
                                             nodes, links, edges, compress=False, class_codes=classes,
-                                            speeds=speeds, country=country, dirs=dirs, ids=ids,
+                                            speeds=speeds, country=here, dirs=dirs, ids=ids,
                                             node_flags=flags, link_w4=w4,
                                             tops=[length_top(level, l['up']) for l in R['links']])
         refs = R['refs']
@@ -430,7 +436,7 @@ def encode_level(child: Layer, records: dict[Parcel, LevelRec], level: int, orig
             far_ref = records[far_parent]['refs'][far_i]
             adjacency[i].append((far_i, far_ref[0], far_ref[1]))
         code = struct.unpack_from('>HH', a)
-        b = pairing_record(level, origin, parent, country, code, R['gids'], refs, adjacency)
+        b = pairing_record(level, origin, parent, here, code, R['gids'], refs, adjacency)
         pa = clarion_rd.parse_record(a); pb = clarion_rd.parse_part_b(b)
         assert clarion_rd.encode_record(pa) == a and clarion_rd.encode_part_b(pb) == b
         assert sorted(n['upper'] for n in pb['nodes']) == list(range(len(pa['nodes'])))
@@ -470,7 +476,8 @@ def link_shapes(level: int, records: dict[Parcel, LevelRec], origin: Parcel,
     return out
 
 
-def build_level(child: Layer, level: Literal[4, 5], origin: Parcel, country: int) -> tuple[dict[Parcel, LevelRec], LayerUp, dict[Gid, list[tuple[Parcel, int]]]]:
+def build_level(child: Layer, level: Literal[4, 5], origin: Parcel, country: int,
+                listed: Countries | None = None) -> tuple[dict[Parcel, LevelRec], LayerUp, dict[Gid, list[tuple[Parcel, int]]]]:
     """Reparcel one child graph, retaining its topology and adding resolving down-pointers.
     A link goes in where its level-2 shape's header has a word for the level."""
     per: collections.defaultdict[Parcel, list[Link]] = collections.defaultdict(list)
@@ -500,7 +507,7 @@ def build_level(child: Layer, level: Literal[4, 5], origin: Parcel, country: int
         refs = [(child_word(level, pc), i) for pc, i in refpc]
         records[parent] = LevelRec(gids=gids, pos=pos, links=links, nodes=nodes, refpc=refpc, refs=refs,
                                    a=b'', b=b'', edges={}, ids=[])
-    encode_level(child, records, level, origin, country, occurrences)
+    encode_level(child, records, level, origin, country, occurrences, listed=listed)
     geo = {gid: geo_of(child, gid) for gid in occurrences}
     layer_nodes: collections.defaultdict[Gid, list[tuple[Parcel, int]]] = collections.defaultdict(list)
     layer_links: list[Link] = []
@@ -513,11 +520,12 @@ def build_level(child: Layer, level: Literal[4, 5], origin: Parcel, country: int
 
 
 def directory(level: int, records: dict[Parcel, LevelRec], origin: Parcel, box: tuple[int, int, int, int], fmt=clarion_format.DEFAULT) -> lev_file.LevDir:
-    n = {4: 44, 5: 11}[level]
+    side = {4: 2, 5: 8}[level]      # meshes a parcel; the box is 88 meshes a side in Europe, 120 in North America
+    nrows, n = (box[0] - box[1]) // side, ((box[3] - box[2]) & 0xffff) // side
     two = two_records(fmt, level)
     rows = []
     npairs = 2 * n if two else n
-    for row in range(n):
+    for row in range(nrows):
         recs: list[lev_file.LevRec | None] = [None] * npairs
         for col in range(n):
             if (row, col) in records:
@@ -639,8 +647,11 @@ def fill_coarse_words(paths: Sequence[str], upper: dict[tuple[Parcel, int, int],
     return st
 
 
-def build(ways, profile, l2_tiles: Sequence[str], bbox=None) -> tuple[dict[int, lev_file.LevDir], GraphStats]:
+def build(ways, profile, l2_tiles: Sequence[str], bbox=None,
+          listed: Countries | None = None) -> tuple[dict[int, lev_file.LevDir], GraphStats]:
     """({4: directory, 5: directory}, GraphStats) for lev_build.
+
+    listed is {(level, parcel): countries}: a record there names those, the rest the profile's.
 
     bbox=(lon0, lat0, lon1, lat1) keeps only the emitted L2 links with both ends inside
     it, for a minimal test graph, and skips patching hierarchy flags into the L2 tiles
@@ -658,10 +669,10 @@ def build(ways, profile, l2_tiles: Sequence[str], bbox=None) -> tuple[dict[int, 
             return lon0 <= lon <= lon1 and lat0 <= lat <= lat1
         child['links'] = [l for l in child['links'] if inside(l['a']) and inside(l['b'])]
     origin = profile.mesh_origin
-    r4, layer4, occ4 = build_level(child, 4, origin, profile.country)
-    r5, layer5, _ = build_level(layer4, 5, origin, profile.country)
+    r4, layer4, occ4 = build_level(child, 4, origin, profile.country, listed)
+    r5, layer5, _ = build_level(layer4, 5, origin, profile.country, listed)
     upper5 = set(layer5['nodes'])
-    encode_level(child, r4, 4, origin, profile.country, occ4, upper5)
+    encode_level(child, r4, 4, origin, profile.country, occ4, upper5, listed)
     flags: dict[tuple[Parcel, int], int] = {}
     for parent, R in r4.items():
         for gid in R['gids']:
@@ -677,7 +688,8 @@ def build(ways, profile, l2_tiles: Sequence[str], bbox=None) -> tuple[dict[int, 
         words = fill_coarse_words(l2_tiles, upper)
         patch_l2_flags(l2_tiles, flags)
     fmt = profile.fmt
-    box = (origin[0] + 88, origin[0], (origin[1] - fmt.x_base) & 0xffff, (origin[1] + 88 - fmt.x_base) & 0xffff)
+    my, mx = profile.coarse_meshes
+    box = (origin[0] + my, origin[0], (origin[1] - fmt.x_base) & 0xffff, (origin[1] + mx - fmt.x_base) & 0xffff)
     dirs = {4: directory(4, r4, origin, box, fmt), 5: directory(5, r5, origin, box, fmt)}
     stats = GraphStats(
         counts={4: (len(r4), sum(len(r['nodes']) for r in r4.values()), sum(len(r['links']) for r in r4.values())),

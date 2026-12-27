@@ -43,6 +43,12 @@ def mesh_origin(bounds):
     return round(bounds[1] / 40), 924 + round(bounds[2] / 60)
 
 
+def coarse_meshes(bounds):
+    """(rows, columns) of meshes a database box spans. The one directory of levels 4 and 5 covers
+    them all, in parcels of 2 and 8 meshes: 44 and 11 a side in Europe, 60 and 15 in North America."""
+    return round((bounds[0] - bounds[1]) / 40), round((bounds[3] - bounds[2]) / 60)
+
+
 class Profile:
     """A region's settings, with the general defaults filled in."""
 
@@ -57,6 +63,15 @@ class Profile:
         # the map format the unit reads: "x08-03" (QY8, the default) or "x08-02" (QY7)
         self.format = data.get('format', clarion_format.DEFAULT.name)
         self.fmt = clarion_format.get(self.format)
+        # "" for Europe, "usa" for North America; a profile without one keeps its parent build's
+        self.market = data.get('market', clarion_format.ENV_MARKET)
+        try:
+            clarion_format.market(self.market)
+        except ValueError as e:
+            raise SystemExit(str(e))
+        import fa_encode, shape_index
+        fa_encode.use_market(self.market)
+        shape_index.use_market(self.market)
 
         src = data.get('source', {})
         self.osm = self.resolve(src.get('osm'))
@@ -111,6 +126,18 @@ class Profile:
         self.cut_off_km = {int(k.removeprefix('level_')): float(v) for k, v in cut.items()} if cut else None
         # {way id: reason} for the parts over 5 km that OSM gives no way in to: drive_check leaves their ends to the parts rule
         self.cut_off_named = {int(k): str(v) for k, v in rd.get('cut_off_named', {}).items()}
+        # hours from UTC; unset writes the European words
+        self.utc_offset = rd.get('utc_offset')
+        self.daylight_saving = bool(rd.get('daylight_saving', True))
+        if self.utc_offset is not None and self.fmt is not clarion_format.X08_03:
+            raise SystemExit('[roads] utc_offset is measured on X08-03 cards only')
+        try:
+            if self.utc_offset is not None:
+                clarion_format.zone(self.utc_offset, self.daylight_saving)
+            else:
+                clarion_format.inherited_zone()
+        except ValueError as e:
+            raise SystemExit('[roads] %s' % e)
         self.speed_unit = rd.get('speed_unit', 'km/h')      # what the posted-limit signs read in
         if self.speed_unit not in ('km/h', 'mph'):
             raise SystemExit('speed_unit must be km/h or mph, not %r' % self.speed_unit)
@@ -133,6 +160,11 @@ class Profile:
     @property
     def mesh_origin(self):
         return mesh_origin(self.bounds)
+
+    @property
+    def coarse_meshes(self):
+        """(rows, columns) of the database box in meshes: 88 by 88 in Europe, 120 by 120 in North America."""
+        return coarse_meshes(self.bounds)
 
     def target(self, name):
         if name not in self.targets:

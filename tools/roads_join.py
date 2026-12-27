@@ -26,6 +26,12 @@ crossing that changes way at sea too: its far end may be a harbour of no listed 
 another cell is dropped, since no road is written there, and so is what it leaves of the
 ferry with no road at either end.
 
+A ferry line that does not run from road to road once the sets are joined is left out: a
+line through a country's waters to harbours of no listed country, or one whose quay has no
+kept road (adrift). On the 13 Nordic tiles of the 2014 QY7 card no ferry link ends on a node
+with nothing else: 0 of 27,380 link ends at level 1 and 0 of 16,082 at level 2, where
+SCAN-004 had 75 and 159.
+
 What happens to a ferry depends on every country of the card, so a join of only some of
 them (one cell's) cannot decide it. --ferries writes what the whole join decided: the water
 pieces it kept and the pieces it dropped. --plan takes such a file (or the part of it near
@@ -100,6 +106,39 @@ def stranded(ways, ids):
         for q in w['nodes']:
             if tuple(q) in at: ashore |= at[tuple(q)]
     return {i for i in parts if top(i) not in ashore}
+
+
+def adrift(ways):
+    """The indexes of the ferry pieces on no line from road to road.
+
+    A piece stays while two of its points lie on a road or on another ferry piece that
+    stays; the rest come off one by one. What is left of a line with fewer than two points
+    on a road goes too, so two ferries that only hold each other do not stay."""
+    ferries = [i for i, w in enumerate(ways) if w['hw'] == 'ferry']
+    on = collections.defaultdict(set)
+    for i in ferries:
+        for q in ways[i]['nodes']: on[tuple(q)].add(i)
+    ashore = {q for w in ways if w['hw'] != 'ferry' for q in map(tuple, w['nodes']) if q in on}
+    gone, todo = set(), list(ferries)
+    def held(i):
+        return sum(q in ashore or any(j != i and j not in gone for j in on[q]) for q in {tuple(q) for q in ways[i]['nodes']})
+    while todo:
+        i = todo.pop()
+        if i in gone or held(i) >= 2: continue
+        gone.add(i)
+        todo += [j for q in ways[i]['nodes'] for j in on[tuple(q)] if j not in gone]
+    line = {i: i for i in ferries if i not in gone}
+    def top(i):
+        while line[i] != i: line[i] = i = line[line[i]]
+        return i
+    for same in on.values():
+        same = [i for i in same if i in line]
+        for i in same[1:]: line[top(i)] = top(same[0])
+    landings = collections.defaultdict(set)
+    for q in ashore:
+        for i in on[q]:
+            if i in line: landings[top(i)].add(q)
+    return gone | {i for i in line if len(landings[top(i)]) < 2}
 
 
 def ferry_water(sets, cells=None):
@@ -209,6 +248,12 @@ def join(sets, cells=None, plan=None, decided=None):
         gone_keys += [piece_key(w) + [box_of(w['nodes'])] for i, w in enumerate(out) if i in gone]
         out = [w for i, w in enumerate(out) if i not in gone]
         if gone: wet.append('ferry water: %d pieces of those ferries meet no road now and are left out' % len(gone))
+    if plan is None:
+        gone = adrift(out)
+        if gone:
+            gone_keys += [piece_key(w) + [box_of(w['nodes'])] for i, w in enumerate(out) if i in gone]
+            out = [w for i, w in enumerate(out) if i not in gone]
+            wet.append('ferry: %d pieces left out, on no line from road to road' % len(gone))
     if plan is not None and plan['gone']:
         drop = {json.dumps(k[:3]) for k in plan['gone']}
         n = len(out)

@@ -163,6 +163,31 @@ class TestCoarseShapes(unittest.TestCase):
         self.assertEqual((w[g + 12], w[g + 13]), (11, 1), 'layer 6: data at dword 11, one shape')
         self.assertEqual(list(w[g + 22:g + 22 + len(shapes[0])]), shapes[0])
 
+    def test_a_record_lists_its_background_records_countries(self):
+        # stock QY7: the two lists are the same on 5,368 of 5,368 road records of levels 3 and 4
+        shapes = [lev_roads.shape(4, 4, [[(0, 0), (100, 100)]], 12)]
+        for codes, unit in (([752], 11), ([578, 752], 11), ([208, 616, 752], 12), ([208, 440, 616, 752], 12)):
+            plain = lev_roads.record((0x9400, 0xc600), shapes, codes)
+            w = struct.unpack('>%dH' % (len(plain) // 2), plain)
+            self.assertEqual(w[7], unit, codes)
+            self.assertEqual(lev_roads.parcel_countries(plain, 246), codes)
+            g = 2 * w[7]
+            self.assertEqual(list(w[g + 22:g + 22 + len(shapes[0])]), shapes[0])
+
+    def test_a_background_record_with_no_country_leaves_the_profiles(self):
+        w = [0x9400, 0xc600, 0x00fa, 0xffff, 0xffff, 0, 0, 0xffff, 0, 11, 1] + [0xffff, 0] * 4 + [0, 0xffff, 0]
+        self.assertEqual(lev_roads.parcel_countries(struct.pack('>22H', *w), 352), [352])
+
+    def test_a_graph_record_takes_the_listed_countries(self):
+        import clarion_rd, lev_graph, rd_encode
+        for codes in ([246], [246, 578, 752]):
+            a, _ = rd_encode.build_record_edges(4, 32, 904, 3, 2, [(10, 10), (500, 500)], [(0, 1, 9000.0)], {},
+                                                compress=False, class_codes=[4], speeds=[80.0], country=codes)
+            self.assertEqual([c for c in clarion_rd.parse_record(a)['countries'] if c], codes)
+            b = lev_graph.pairing_record(4, (32, 904), (3, 2), codes, struct.unpack_from('>HH', a), [0, 1],
+                                         [(1, 0), (1, 1)], [[], []])
+            self.assertEqual(len(clarion_rd.parse_part_b(b)['nodes']), 2)
+
     def test_a_level5_parcel_with_no_background_is_refused_by_name(self):
         shapes = [lev_roads.shape(5, 4, [[(0, 0), (100, 100)]], 12)]
         w = [0x9400, 0xc600, 0xfa0, 0xffff, 0xffff, 0, 0, 0xffff, 0, 0xffff, 0] + [0xffff, 0] * 4 + [0, 0xffff, 0]
@@ -510,7 +535,7 @@ class TestSealOverTheCutCells(unittest.TestCase):
     def lev(self):
         import clarion_format
         rec = TestSealSeams.record(self, 5)     # in column 1, with an edge entry west into column 0
-        D = dict(box=(0, 88, 936, 0), cols=11, rows=[[None, rec] + [None] * 9])
+        D = dict(box=(176, 88, 936, 1024), cols=11, rows=[[None, rec] + [None] * 9])   # one row of 88 meshes, 11 columns of 8
         return dict(fmt=clarion_format.DEFAULT, sections=[dict(id=1, levels=[]), dict(id=2, levels=[dict(level=4, typ=0, dirs=[D])])])
 
     def sealed(self, cells):
@@ -831,6 +856,17 @@ class TestLiftLess(unittest.TestCase):
         self.assertEqual(fa_encode.coarse_levels('secondary', '428'), ())
         fa_encode.LIFT_ROUTES, fa_encode.LIFT_SECONDARY = frozenset(), True
         self.assertEqual(fa_encode.coarse_levels('secondary', '428'), (4,))
+
+    def test_denmark_lifts_the_routes_the_stock_card_has_whole(self):
+        # 501 is the road the Odden ferry lands on in Aarhus
+        P = clarion_profile.load('denmark')
+        self.assertEqual(P.lift_routes, {'151', '153', '154', '170', '501'})
+        self.assertFalse(P.lift_secondary)
+
+    def test_sweden_lifts_the_route_the_stock_card_has_whole(self):
+        # 274 carries the Vaxholm ferries
+        self.assertEqual(clarion_profile.load('sweden').lift_routes, {'274'})
+        self.assertEqual(clarion_profile.load('norway').lift_routes, set())
 
     def test_the_profile_keys(self):
         P = clarion_profile.load('iceland')

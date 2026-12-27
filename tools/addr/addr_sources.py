@@ -198,6 +198,18 @@ class MunicipalityLookup:
         self.tree = shapely.STRtree([geom for _, geom in ordered])
         shapely.prepare(self.tree.geometries)
 
+    def at_home(self, outline: BaseGeometry, used: Iterable[str]) -> None:
+        """Forget the names of the neighbours' municipalities.
+
+        A country's extract holds the relations along its border too, and one named like a row
+        of the card would take that row. A boundary belongs here when a point of it lies in the
+        outline; a relation with no boundary when an address names its key."""
+        used = set(used)
+        inside: dict[str, bool] = {}
+        for key, geom in zip(self.keys, self.tree.geometries):
+            inside[key] = inside.get(key, False) or bool(outline.covers(geom.representative_point()))
+        self.names = {k: v for k, v in self.names.items() if inside.get(k, k in used)}
+
     def lookup(self, lats: Iterable[float], lons: Iterable[float]) -> list[str]:
         points = shapely.points(list(lons), list(lats))
         point_ids, area_ids = self.tree.query(points)
@@ -248,6 +260,10 @@ def _osm_points(pbf, box, places=False) -> Iterator[AddrRow]:
             yield row
 
 
+# short_name is Falun for Falu kommun; the 2014 card has Gothenburg in English
+MUNICIPALITY_NAMES = ('name', 'name:fi', 'name:sv', 'short_name', 'name:en')
+
+
 def osm_municipalities(pbf: str | Path, admin_level='8') -> MunicipalityLookup:
     """Index relation geometry and retain all names used to match the card's area tree."""
     import osmium
@@ -265,7 +281,7 @@ def osm_municipalities(pbf: str | Path, admin_level='8') -> MunicipalityLookup:
             continue
         if o.tags.get('boundary') != 'administrative' or o.tags.get('admin_level') != admin_level:
             continue
-        aliases = [v for k in ('name', 'name:fi', 'name:sv') if (v := (o.tags.get(k) or '').strip())]
+        aliases = [v for k in MUNICIPALITY_NAMES if (v := (o.tags.get(k) or '').strip())]
         key = (o.tags.get('ref') or '').strip() or next(iter(aliases), '')
         if not key:
             continue

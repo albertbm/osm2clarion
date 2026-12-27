@@ -226,6 +226,7 @@ def load_lev_shapes(path, errors=None):
     data = path if isinstance(path, (bytes, bytearray)) else open(path, 'rb').read()
     out = {}
     lev = lev_file.read(data, decode=True)
+    out['countries'] = coarse_countries(lev)
     for layer in lev_file.section(lev, 0)['levels']:
         level = layer['level']
         if level not in (3, 4, 5):
@@ -266,6 +267,50 @@ def load_lev_shapes(path, errors=None):
                             end = nxt[1] if nxt else len(pts) - 1
                             if end - at >= 2:
                                 places.append((geo[(at + end) // 2], way[(at + end) // 2]))
+    return out
+
+
+def coarse_countries(lev):
+    """[(kind, level, row, col, the record's countries, its parcel's background record's)] of
+    the road records of levels 3 and 4 and the graph records of levels 4 and 5, where the
+    background record names a country."""
+    import lev_roads
+    out, ground = [], {}
+    for layer in lev_file.section(lev, 0)['levels']:
+        level = layer['level']
+        if level not in (3, 4, 5):
+            continue
+        for k, d in enumerate(layer['dirs']):
+            per = d['pairs'] // d['cols']
+            for row, rr in enumerate(d['rows']):
+                if not rr:
+                    continue
+                for col in range(d['cols']):
+                    road, bg = rr[col * per], rr[col * per + per - 1]
+                    plain = bg.get('plain', b'') if bg else b''
+                    listed = lev_roads.parcel_countries(plain, 0) if len(plain) >= 44 else [0]
+                    if listed == [0]:
+                        continue
+                    if level != 3 and k == 0:
+                        ground[level, row, col] = listed
+                    plain = road.get('plain', b'') if road else b''
+                    if level != 5 and per > 1 and len(plain) >= 44:
+                        out.append(('road', level, row, col, lev_roads.parcel_countries(plain, 0), listed))
+    sec = next((x for x in lev['sections'] if x['id'] == 2), None)
+    for layer in sec['levels'] if sec else ():
+        level = layer['level']
+        if level not in (4, 5):
+            continue
+        two = two_records(lev['fmt'], level)
+        for d in layer['dirs'][:1]:
+            for row, rr in enumerate(d['rows']):
+                rr = rr or []
+                for col in range(len(rr) // 2 if two else len(rr)):
+                    rec = rr[2 * col] if two else rr[col]
+                    if not rec or (level, row, col) not in ground:
+                        continue
+                    a = clarion_rd.parse_record(lev_file.plain_of(rec) if two else lev_file.raw_of(rec)[0])
+                    out.append(('graph', level, row, col, [c for c in a['countries'] if c], ground[level, row, col]))
     return out
 
 
@@ -832,6 +877,30 @@ def check_l1_link_direction(L1, L2):
           (side_total == 0 or side_set / side_total <= 0.1))
     return result('l1_link_direction', ok, st,
                   ['classes 8/9/12 with w4&6 set: %r (want 0)' % dict(never)])
+
+
+def check_class_directions(L1):
+    """No motorway link runs both ways and no class-8 street is one-way.
+
+    The 13 Nordic tiles of the 2014 QY7 card have 0 two-way ends among 19,646 of class 1 and
+    0 one-way ends among 10,496,562 of class 8: where a motorway's carriageways come together
+    the stock card goes on as class 3, and a one-way local street is class 9."""
+    st = collections.Counter()
+    for a in L1.values():
+        for nd in a['nodes']:
+            for z in nd['entries']:
+                if z['cls'] & 0x8000:
+                    continue
+                cls, one_way = z['cls'] & 0xf, bool(z['w5'] & 0xc000)
+                if cls < 2:
+                    st['motorway link ends'] += 1
+                    st['motorway link ends that run both ways'] += not one_way
+                elif cls == 8:
+                    st['class-8 link ends'] += 1
+                    st['class-8 link ends that are one-way'] += one_way
+    bad = st['motorway link ends that run both ways'], st['class-8 link ends that are one-way']
+    return result('class directions', not any(bad), st,
+                  ['motorway link ends that run both ways: %d, class-8 link ends that are one-way: %d (want none of either)' % bad])
 
 
 def check_l2_nflags(L2, fmt=None):
@@ -1721,7 +1790,8 @@ def check_road_continuity(drawn, L1, L2, lev4, lev5):
 
     A shape end on a parcel line needs a shape across it. At levels 2, 4 and 5 a road may fall
     into pieces only where level 1 has it in pieces, read both from the level-1 shapes that
-    name a link of the level and from those of the classes it carries. Level 1 is held against
+    name a link of the level and from those in a class the road itself has there (a way put on
+    the level to join it brings its class for that road alone). Level 1 is held against
     the OSM ways the same way when they are given. At level 1 any gap is a break: each one on
     our Iceland card was a road cut in the graph beside a parcel corner. Above it a gap of GAP
     units passes, as 1,711 of the 1,725 gaps on factory B50R068R are that narrow (a slip road
@@ -1737,6 +1807,13 @@ def check_road_continuity(drawn, L1, L2, lev4, lev5):
         sx, sy = drawn[level]['scale']
         return '%.4f,%.4f' % (p[1] * sy, p[0] * sx - 924)
 
+    keys = {}
+
+    def key_of(label):
+        if label not in keys:
+            keys[label] = road_key(label)
+        return keys[label]
+
     for level in (1, 2, 4, 5):
         D = drawn.get(level)
         if not D or not D['roads']:
@@ -1747,10 +1824,13 @@ def check_road_continuity(drawn, L1, L2, lev4, lev5):
         notes += ['level %d: %s ends on a parcel line at %s with no shape across' % (level, label or 'an unnamed road', where(level, a))
                   for label, a in bad[:20]]
         ok = ok and len(bad) <= OPEN_ENDS[level] * ends
-        classes = {r.cls for r in D['roads']}
+        own = collections.defaultdict(set)
+        for r in D['roads']:
+            own[key_of(r.label)].add(r.cls)
         refs = ([('against OSM', 'OSM has whole', drawn['osm']['roads'], NAMED_BREAKS[1])] if 'osm' in drawn else []) if level == 1 else [
             ('by name', 'level 1 names whole', [r for r in drawn[1]['roads'] if level in r.above], NAMED_BREAKS[level]),
-            ('by class', 'level 1 has whole in these classes', [r for r in drawn[1]['roads'] if r.cls in classes], CLASS_BREAKS[level])]
+            ('by class', 'level 1 has whole in the classes it has here',
+             [r for r in drawn[1]['roads'] if r.cls in own.get(key_of(r.label), ())], CLASS_BREAKS[level])]
         told = set()
         for tag, what, roads, share in refs:
             n, breaks = road_breaks(D, dict(drawn[1], roads=roads, exact=drawn['osm'].get('exact') if level == 1 else None))
@@ -1813,6 +1893,17 @@ def net_parts(recs, span=1, base=(0, 0)):
     return [(v, ferry[p], longest[p][1]) for p, v in km.most_common()]
 
 
+def over_tiles(recs, L2, span, base):
+    """The coarse records over the level-2 parcels read, all of them when none was read.
+
+    A card built over part of a stock card keeps the stock roads elsewhere, and those are not
+    one net: the 2014 QY7 card has 6,292 km of level 4 outside its largest part."""
+    if not L2:
+        return recs
+    own = {((4 * r - base[0]) // span, (4 * c - base[1]) // span) for r, c in L2}
+    return {pc: a for pc, a in recs.items() if pc in own}
+
+
 def check_parts(L1, L2, lev4, lev5, origin=None, limits=None):
     """Each level's graph is one net: the km outside its largest connected part stay within a limit.
 
@@ -1820,12 +1911,15 @@ def check_parts(L1, L2, lev4, lev5, origin=None, limits=None):
     Without it the limit is the stock card's share of all km. A road outside the largest part
     cannot be routed to, whatever is drawn. On level 4 a part that is all ferry is counted
     apart and held to no limit (FERRY_APART). A record the reader skips splits the net:
-    level 2 of a QY8 stock tile reads as many parts for that reason."""
+    level 2 of a QY8 stock tile reads as many parts for that reason. Levels 4 and 5 are
+    counted over the tiles read (over_tiles)."""
     st: dict[str, float] = {}
     notes, ok = [], True
     base = (origin[0] * 32, origin[1] * 32) if origin else (0, 0)
     for level, recs, span, at in ((1, L1, 1, (0, 0)), (2, L2nodes(L2), 4, (0, 0)), (4, L2nodes(lev4), COARSE_SPAN[4], base),
                                   (5, L2nodes(lev5), COARSE_SPAN[5], base)):
+        if level in COARSE_SPAN:
+            recs = over_tiles(recs, L2, span, at)
         found = net_parts(recs, span, at)
         if not found:
             continue
@@ -1851,17 +1945,21 @@ def check_parts(L1, L2, lev4, lev5, origin=None, limits=None):
     return result('parts', ok, st, notes)
 
 
-# every road number in the 1,550,375 level-1 and 162,589 level-2 road labels of the 2014 QY7 card's Nordic tiles
-ROAD_NUMBER = re.compile(r'[A-Z0-9]+(:[A-Z0-9]+)*')
+# A road number as shape_index.label_number leaves it, colon-joined. The 1,550,375 level-1 and 162,589 level-2
+# road labels of the 2014 QY7 card's Nordic tiles have capitals and digits only; levels 4 and 5 of the whole
+# card add the signs of NUMBER_PART, and never a space between a number's letters and its digits.
+ROAD_NUMBER = re.compile(r'%s(:%s)*' % ((shape_index.NUMBER_PART.pattern,) * 2))
+LETTERS_APART = re.compile(r'[A-Z] +[0-9]')
 LABELS_LISTED = 5
 
 
 def check_road_labels(drawn):
     """Road labels are spelt as the stock card spells them.
 
-    A label is `1=NAME;2=NUMBER`. The number is capitals and digits, several joined by a colon
-    (E18:E20:50), so a `;` or a space from an OSM ref fails. A '?' fails anywhere: it is what
-    a letter the card's codec lacks is written as, and no stock label has one."""
+    A label is `1=NAME;2=NUMBER`. The number is capitals and digits and the few signs the stock
+    card writes with them (ROAD_NUMBER), several joined by a colon (E18:E20:50), so a `;` from
+    an OSM ref fails, and so does a space after a number's letters (E 20). A '?' fails
+    anywhere: it is what a letter the card's codec lacks is written as, and no stock label has one."""
     st, notes = collections.Counter(), []
     for level in (1, 2, 4, 5):
         seen = {r.label for r in (drawn or {}).get(level, {}).get('roads', ()) if r.label}
@@ -1871,7 +1969,8 @@ def check_road_labels(drawn):
             keyed = dict(p.split('=', 1) for p in parts if '=' in p)
             if len(keyed) < len(parts):
                 bad['a part without a key'].append(text)
-            elif '2' in keyed and not ROAD_NUMBER.fullmatch(keyed['2']):
+            elif '2' in keyed and (not ROAD_NUMBER.fullmatch(keyed['2']) or LETTERS_APART.search(keyed['2'])
+                                   or any(shape_index.LINK_NUMBER.fullmatch(n) for n in keyed['2'].split(':'))):
                 bad['a number the stock card does not write'].append(text)
             if '?' in text:
                 bad['a question mark'].append(text)
@@ -1880,6 +1979,23 @@ def check_road_labels(drawn):
             st['L%d %s' % (level, why)] = len(texts)
             notes.append('level %d, %s: %d, such as %s' % (level, why, len(texts), ', '.join(map(repr, texts[:LABELS_LISTED]))))
     return result('road labels', not notes, st, notes)
+
+
+def check_coarse_countries(coarse):
+    """A coarse record lists the countries of its parcel's background record.
+
+    On the 2014 QY7 card the lists are the same on every road record of levels 3 and 4 (5,368)
+    and every graph record of levels 4 and 5 (838). A parcel whose background record names no
+    country is not compared: a card of one country on a base without it has those."""
+    st, notes = collections.Counter(), []
+    for kind, level, row, col, listed, ground in (coarse or {}).get('countries', ()):
+        st['L%d %s records' % (level, kind)] += 1
+        if list(listed) != list(ground):
+            st['L%d %s records with other countries' % (level, kind)] += 1
+            if len(notes) < LABELS_LISTED:
+                notes.append('level %d %s record, row %d column %d: lists %s, its background record %s'
+                             % (level, kind, row, col, list(listed), list(ground)))
+    return result('coarse countries', not notes, st, notes)
 
 
 def rec_bytes(r):
@@ -2123,6 +2239,7 @@ def run_all(L1, L2, SH1, lev4, lev5, origin=None, coarse=None, fmt=None, drawn=N
     out.append(check_hierarchy_blocks(lev4, lev5))
     out.append(check_node_order(lev4, lev5, L1, L2))
     out.append(check_l1_link_direction(L1, L2))
+    out.append(check_class_directions(L1))
     out.append(check_l2_nflags(L2, fmt))
     out.append(check_roundabouts(L1, L2, SH1, fmt))
     out.append(check_shape_link_codes(L1, L2, SH1, SH2))
@@ -2141,6 +2258,7 @@ def run_all(L1, L2, SH1, lev4, lev5, origin=None, coarse=None, fmt=None, drawn=N
     out.append(check_road_continuity(drawn, L1, L2, lev4, lev5))
     out.append(check_parts(L1, L2, lev4, lev5, origin, cut_off))
     out.append(check_road_labels(drawn))
+    out.append(check_coarse_countries(coarse))
     return out
 
 

@@ -277,8 +277,10 @@ class Join(unittest.TestCase):
 
     def test_numbers_between_two_houses_go_by_distance(self):
         # 5 at 50 m, 31 at 250 m: 7 to 29 are 15.4 m apart, the links end at 104 and 207 m
+        # no even house: the even numbers lie across the road from the odd
         self.assertEqual(self.ranges([(3, 20, 'S'), (5, 50, 'S'), (31, 250, 'S'), (33, 290, 'S')]),
-                         [(1, [(0x54, 1, 11)], 2), (2, [(0x54, 13, 25)], 0), (3, [(0x54, 27, 33)], 2)])
+                         [(1, [(0x54, 1, 11), (0x58, 2, 10)], 2), (2, [(0x54, 13, 25), (0x58, 12, 26)], 0),
+                          (3, [(0x54, 27, 33), (0x58, 28, 32)], 2)])
 
     def test_each_parity_on_its_own_side(self):
         got = self.ranges([(1, 20, 'S'), (2, 20, 'N'), (21, 250, 'S'), (22, 250, 'N')])
@@ -288,21 +290,23 @@ class Join(unittest.TestCase):
     def test_numbers_below_the_lowest_house_run_from_the_streets_end(self):
         # 21 at 250 m: 1 to 19 are 22.7 m apart from the west end
         self.assertEqual(self.ranges([(21, 250, 'S'), (23, 290, 'S')]),
-                         [(1, [(0x54, 1, 7)], 0), (2, [(0x54, 9, 17)], 0), (3, [(0x54, 19, 23)], 2)])
+                         [(1, [(0x54, 1, 7), (0x58, 2, 8)], 0), (2, [(0x54, 9, 17), (0x58, 10, 18)], 0),
+                          (3, [(0x54, 19, 23), (0x58, 20, 22)], 2)])
 
     def test_numbers_falling_eastwards(self):
         # the street starts at its east end: the records run east to west, south is their left
         # 7 to 13 are 54 m apart going west from 290 m
         self.assertEqual(self.ranges([(5, 290, 'S'), (15, 20, 'S')]),
-                         [(3, [(0x58, 1, 7)], 1), (2, [(0x58, 9, 11)], 0), (1, [(0x58, 13, 15)], 1)])
+                         [(3, [(0x54, 2, 6), (0x58, 1, 7)], 1), (2, [(0x54, 8, 12), (0x58, 9, 11)], 0),
+                          (1, [(0x54, 14, 14), (0x58, 13, 15)], 1)])
 
     def test_one_house_takes_the_numbers_below_it(self):
-        self.assertEqual(self.ranges([(8, 150, 'N')]), [(2, [(0x58, 2, 8)], 1)])
+        self.assertEqual(self.ranges([(8, 150, 'N')]), [(2, [(0x54, 1, 7), (0x58, 2, 8)], 1)])
 
     def test_links_that_do_not_meet(self):
         # no link between 104 and 207 m: a number there goes to the nearer side
         self.assertEqual(self.ranges([(1, 50, 'S'), (27, 250, 'S')], cut=True),
-                         [(1, [(0x54, 1, 13)], 1), (3, [(0x54, 15, 27)], 1)])
+                         [(1, [(0x54, 1, 13), (0x58, 2, 14)], 1), (3, [(0x54, 15, 27), (0x58, 16, 26)], 1)])
 
     def test_an_entry_with_no_numbers_takes_the_range_of_its_link(self):
         rows = [dict(street='Katu', num=n, letter='', post=40100, town=t, lat=62.24, lon=25.7401 + 50 / 51845)
@@ -352,12 +356,90 @@ class Join(unittest.TestCase):
         ents, _ = build_addr_country.group(rows, lambda r: (None, lad[r['tag']]), lambda s: s, lambda r: [r['street']])
         placed, _ = build_addr_country.place(self.links(), ents, join_up=True)
         one, two = ([(r['link'], [(it['first'], it['last']) for it in r['items']]) for r in e['ranges']] for e in placed)
-        self.assertEqual(one, [(1, [(1, 7), (2, 2)]), (2, [(9, 13)]), (3, [(15, 21)])])
+        self.assertEqual(one, [(1, [(1, 7), (2, 6)]), (2, [(9, 13), (8, 14)]), (3, [(15, 21), (16, 20)])])
         self.assertEqual(two, one[:1])
+
+    def test_a_house_out_of_place_does_not_turn_the_numbers(self):
+        # 22 and 24 stand 40 m apart in the wrong order; 30, 40 and 50 say the street runs east
+        got = self.ranges([(22, 150, 'N'), (24, 110, 'N'), (30, 230, 'N'), (40, 260, 'N'), (50, 300, 'N')])
+        self.assertEqual([(link, [it[1:] for it in items if it[0] == 0x58]) for link, items, _ in got],
+                         [(1, [(2, 14)]), (2, [(16, 28)]), (3, [(30, 50)])])
+
+    def test_numbers_keep_off_a_link_that_has_its_own(self):
+        # 2 and 40 on the west link, 20 on the east: the west link's 2-40 holds every number
+        # between already, so none is filled along the middle link and the east keeps its 20
+        got = self.ranges([(2, 10, 'N'), (40, 60, 'N'), (20, 290, 'N')])
+        even = {link: [it[1:] for it in items if it[0] == 0x58] for link, items, _ in got}
+        self.assertEqual(even[1], [(2, 40)])
+        self.assertEqual((even.get(2, []), even[3]), ([], [(20, 20)]))
+
+    def twice(self, got):
+        """The numbers two links hold between them, as addr_resolve.py counts them."""
+        import addr_resolve
+        n = 0
+        for parity in (0, 1):
+            spans = []
+            for link, items, _ in got:
+                for flag, first, last in items:
+                    lo, hi = min(first, last), max(first, last)
+                    if flag in addr_resolve.TWO_PARITY or lo % 2 == parity:
+                        a, b = lo + (lo - parity) % 2, hi - (hi - parity) % 2
+                        if a <= b:
+                            spans.append((a, b, link))
+            n += addr_resolve.held(spans)[1]
+        return n
+
+    def test_a_filled_number_does_not_make_a_side_read_1_2_3(self):
+        # a loop: odd houses on both sides of the west link, the even ones from 6 on the middle
+        # link. 2 and 4 filled beside the odd 7 to 11 made that side 2-11, which claims 6 to 10
+        got = self.ranges([(1, 10, 'S'), (3, 40, 'S'), (5, 80, 'S'), (11, 20, 'N'), (9, 50, 'N'), (7, 90, 'N'),
+                           (6, 120, 'N'), (8, 150, 'N'), (12, 200, 'N')])
+        self.assertEqual(self.twice(got), 0, got)
+        self.assertFalse([it for _, items, _ in got for it in items if it[0] in (0x64, 0x68)], got)
+
+    def test_a_filled_number_keeps_off_the_numbers_of_another_link(self):
+        row = lambda n, link, house=False: (0.0, 0.0, n, {'num': n} if house else None, 1, link, None)
+        A, B, C = {'a': 1}, {'b': 1}, {'c': 1}
+        kept = lambda houses, fills: sorted((r[2], 'ABC'[[A, B, C].index(r[5])]) for r in addr_links.keep_off(houses, fills, 1))
+        # a link with no house filled 53 to 63 around the 55 of the next one
+        self.assertEqual(kept([row(55, B, True)], [row(53, A), row(63, A), row(61, B)]), [(53, 'A'), (61, 'B')])
+        # a fill below a link's houses stops at another link's houses, and two fills do not cross
+        self.assertEqual(kept([row(21, A, True), row(9, B, True), row(13, B, True)], [row(1, A), row(19, A), row(3, C), row(7, C)]),
+                         [(3, 'C'), (7, 'C'), (19, 'A')])
+        # the other parity's rows are not its business
+        self.assertEqual(kept([row(20, B, True)], [row(19, A), row(21, A)]), [(19, 'A'), (21, 'A')])
+
+    def test_a_side_gives_up_the_numbers_another_link_has(self):
+        house = lambda n, side: (10.0, 5.0, n, {'num': n}, side, 'link', None)
+        sides = lambda rows, others: sorted((r[2], r[4] > 0) for r in addr_links.clear_sides(rows, lambda p, lo, hi: sum(
+            n % 2 == p and lo <= n <= hi for n in others)))
+        # 4 and 9 at the end of a cul-de-sac read 4-9 as one side; 5 and 7 stand on the next link
+        self.assertEqual(sides([house(4, 1), house(9, 1)], [5, 7]), [(4, True), (9, False)])
+        # no other link in between: the side stays as the houses stand
+        self.assertEqual(sides([house(4, 1), house(9, 1)], [11, 12]), [(4, True), (9, True)])
+        # a ring road starts and ends on one link: 2 and 46, with 4 to 22 on the next link
+        self.assertEqual(sides([house(2, 1), house(46, 1)], [4, 10, 22]), [(2, True), (46, False)])
+        self.assertEqual(sides([house(2, 1), house(46, 1)], [48, 50]), [(2, True), (46, True)])
+        # the split falls in the gap that holds the other link's numbers
+        self.assertEqual(sides([house(2, 1), house(4, 1), house(30, 1), house(32, 1)], [10, 12]),
+                         [(2, True), (4, True), (30, False), (32, False)])
+        # both sides in use by the two parities: nothing to move
+        self.assertEqual(sides([house(2, 1), house(46, 1), house(3, -1)], [4, 10]), [(2, True), (3, False), (46, True)])
+
+    def test_fills_of_both_parities_go_one_to_a_side(self):
+        house, fill = (lambda n, side: (10.0, 5.0, n, {'num': n}, side, 'link', None)), (lambda n, side: (10.0, 0.0, n, None, side, 'link', None))
+        sides = lambda rows: sorted((r[2], r[4] > 0) for r in addr_links.by_side(rows))
+        # a link with no house: 3 and 8 on one side would read 3-8
+        self.assertEqual(sides([fill(3, 1), fill(8, 1)]), [(3, False), (8, True)])
+        # a fill beside houses of the other parity crosses the road, or goes where that is taken too
+        self.assertEqual(sides([house(7, 1), house(9, 1), fill(2, 1)]), [(2, False), (7, True), (9, True)])
+        self.assertEqual(sides([house(13, 1), fill(14, 1), house(15, -1), house(17, -1)]), [(13, True), (15, False), (17, False)])
+        # houses of both parities on a side are the street's own numbering and stay
+        self.assertEqual(sides([house(1, 1), house(2, 1), house(3, 1)]), [(1, True), (2, True), (3, True)])
 
     def test_houses_next_to_each_other_are_left_alone(self):
         self.assertEqual(self.ranges([(1, 50, 'S'), (3, 150, 'S'), (5, 250, 'S')]),
-                         [(1, [(0x54, 1, 1)], 1), (2, [(0x54, 3, 3)], 1), (3, [(0x54, 5, 5)], 1)])
+                         [(1, [(0x54, 1, 1), (0x58, 2, 2)], 1), (2, [(0x54, 3, 3), (0x58, 4, 4)], 1), (3, [(0x54, 5, 5)], 1)])
 
     def two_streets(self, west, east):
         """Two KATU 10 km apart in one kunta, each one link; west and east list their houses."""
@@ -371,6 +453,22 @@ class Join(unittest.TestCase):
         ents, _ = build_addr_country.group(rows, lambda r: (None, (6, 1, 1)), lambda s: s, lambda r: [r['street']])
         (e,), _ = build_addr_country.place(addr_links.Links(recs, named_only=True), ents, addr_links.NAME_REACH, join_up=True)
         return sorted((r['la'], r['lo_word'], [(it['first'], it['last']) for it in r['items']]) for r in e['ranges'])
+
+    def test_a_street_the_register_writes_short_takes_the_roads_long_spelling(self):
+        # DAR writes Gl. Århusvej where the road, and the factory card, say GAMMEL ÅRHUSVEJ
+        recs = []
+        for k, (lon, label) in enumerate(((25.74, 'GAMMEL KATU'), (25.94, 'GAMLE KATU'), (26.14, 'GL. TIE'))):
+            pts = [dict(word=55 + 5 * i, link=1, role='end' if i else 'start', lon=lon + 0.002 * i, lat=62.24) for i in range(2)]
+            recs.append(dict(code=list(addre_io.parcel_words(62.24, lon + 0.001)), unit=22,
+                             shapes=[dict(label='1=' + label, at=48, links=[dict(id=1, way=7 + k)], points=pts)]))
+        row = lambda street, lon: dict(street=street, num='1', letter='', post=1, town='', svf='1', lat=62.2401, lon=lon)
+        rows = [row('Gl. Katu', 25.7401), row('Gl. Katu', 25.9401), row('Gl. Tie', 26.1401), row('Gl. Polku', 25.7402),
+                row('Katu', 25.7401)]
+        n = build_addr_country.spell_long(rows, addr_links.Links(recs, named_only=True), lambda s: s,
+                                          {'GL.': ['GAMMEL', 'GAMLE']}, addr_links.NAME_REACH)
+        self.assertEqual([r['street'] for r in rows], ['GAMMEL Katu', 'GAMLE Katu', 'Gl. Tie', 'Gl. Polku', 'Katu'],
+                         'by the road near each house; a road spelled short, or none, leaves the name')
+        self.assertEqual(n, 2)
 
     def test_a_place_with_no_street_names_is_numbered_on_its_unlabelled_roads(self):
         # WOLA's houses stand by a road with no label; KATU beside it keeps to its own name
@@ -388,19 +486,19 @@ class Join(unittest.TestCase):
                 for i, n in enumerate((1, 3, 5))]
         ents, _ = build_addr_country.group(rows, lambda r: (None, (6, 1, 1)), lambda s: s, lambda r: [r['street']])
         (e,), skipped = build_addr_country.place(links, ents, addr_links.NAME_REACH, join_up=True)
-        self.assertEqual((skipped, [(it['first'], it['last']) for r in e['ranges'] for it in r['items']]), ([], [(1, 5)]))
+        self.assertEqual((skipped, [(it['first'], it['last']) for r in e['ranges'] for it in r['items']]), ([], [(2, 4), (1, 5)]))
         self.assertEqual(addr_links.Links([rec], named_only=True).items.__len__(), 1, 'no place list: labelled roads only')
         self.assertEqual([r[0] for r in addr_links.named_roads(links, str)], ['KATU'], 'the unlabelled road is no street of its own')
 
     def test_a_second_street_of_the_name_keeps_its_numbers(self):
         west, east = self.two_streets((1, 3, 5, 7), (1, 3, 5, 7))
-        self.assertEqual((west[2], east[2]), ([(1, 7)], [(1, 7)]))
+        self.assertEqual((west[2], east[2]), ([(2, 6), (1, 7)], [(2, 6), (1, 7)]))
         self.assertNotEqual(west[:2], east[:2])
 
     def test_two_streets_of_the_name_join_their_numbers_apart(self):
         # no 7 or 9 laid on the way from the east street's 5 to the west street's 11
         west, east = self.two_streets((1, 11), (1, 5))
-        self.assertEqual((west[2], east[2]), ([(1, 11)], [(1, 5)]))
+        self.assertEqual((west[2], east[2]), ([(2, 10), (1, 11)], [(2, 4), (1, 5)]))
 
 
 class Settlements(unittest.TestCase):
@@ -736,6 +834,21 @@ class Streets(unittest.TestCase):
         self.assertEqual((s.joined, s.pairs), (2, 3))
 
 
+    def test_a_number_lies_on_one_link(self):
+        s = addr_resolve.Streets()
+        s.add(self.rec('KATU', (0x54, 1, 9), (0x58, 2, 10)), 'KATU')
+        s.add(self.rec(None, (0x54, 11, 19), lat=3), 'KATU')
+        s.add(self.rec('TIE', (0x54, 1, 9), lat=4), 'TIE')       # another street's 1 to 9
+        self.assertTrue(s.apart())
+        self.assertEqual((s.numbers, s.twice), (20, 0))
+        # a link numbered 2 to 510 over the links that hold 72 to 502, and a side numbered 1, 2, 3
+        s.add(self.rec('KUJA', (0x58, 2, 510), lat=5), 'KUJA')
+        s.add(self.rec(None, (0x58, 72, 502), (0x64, 5, 8), lat=6), 'KUJA')
+        s.add(self.rec(None, (0x54, 7, 7), lat=7), 'KUJA')
+        self.assertFalse(s.apart())
+        self.assertEqual((s.numbers, s.twice), (20 + 255 + 2, 218 + 1))
+
+
 class Colon(unittest.TestCase):
     """KAARLE IX:N KATU keeps its colon in the street file; its road label has an apostrophe."""
 
@@ -865,10 +978,17 @@ class Bilingual(unittest.TestCase):
         lad = (6, 4, 4, 3, 1)
         r1 = dict(street='Kaupungintalonkatu', street_swe='Rådhusgatan')
         r2 = dict(street='Uusikatu', street_swe='')
-        skipped = [dict(street='KAUPUNGINTALONKATU', ladder=lad, rows=[r1]), dict(street='UUSIKATU', ladder=lad, rows=[r2])]
-        missing, other = build_addr_country.other_language(skipped, [dict(name='RÅDHUSGATAN', ladder=lad)],
-                                                           lambda s: s, fold)
+        entry = dict(street='KAUPUNGINTALONKATU', name='KAUPUNGINTALONKATU', key='KAUPUNGINTALONKATU', ladder=lad, n=1)
+        skipped = [dict(street='KAUPUNGINTALONKATU', ladder=lad, rows=[r1], entry=entry),
+                   dict(street='UUSIKATU', ladder=lad, rows=[r2], entry={})]
+        ranges = [dict(lo=1, hi=9)]
+        missing, other, more = build_addr_country.other_language(
+            skipped, [dict(name='RÅDHUSGATAN', ladder=lad, ranges=ranges)], lambda s: s, fold)
         self.assertEqual(([m['street'] for m in missing], [o['street'] for o in other]), (['UUSIKATU'], ['KAUPUNGINTALONKATU']))
+        self.assertEqual([(e['name'], e['ranges'] is ranges) for e in more], [('KAUPUNGINTALONKATU', True)],
+                         'found under its Finnish name too, on the links of the Swedish label')
+        self.assertEqual(other[0]['road'], 'RÅDHUSGATAN')
+        self.assertNotIn('entry', other[0])
 
 
 if __name__ == '__main__':

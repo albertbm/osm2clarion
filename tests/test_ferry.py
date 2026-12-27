@@ -80,6 +80,26 @@ class FerryEncoding(unittest.TestCase):
         finally:
             rd_encode.FMT = old
 
+    def test_qy7_travel_time_is_counted_at_a_speed_band(self):
+        import clarion_format
+        old = rd_encode.FMT
+        try:
+            rd_encode.FMT = clarion_format.X08_02
+            for limit, kmh in (('5', 10), ('30', 30), ('40', 50), ('60', 70), ('80', 90), ('90', 90), ('100', 100),
+                               ('110', 130), ('120', 130), ('140', 160), ('200', 160)):
+                self.assertEqual(rd_encode.travel_kmh('primary', limit), kmh, limit)
+            self.assertEqual(rd_encode.travel_kmh('living_street'), 30)       # the class default of 15
+            self.assertEqual(rd_encode.travel_kmh('ferry', '20'), 150)
+            for kind, kmh in (('slip', 70), ('slip6', 70), ('loop', 30), ('connector', 130)):
+                self.assertEqual(rd_encode.travel_kmh(kind + ':motorway_link', '120'), kmh, kind)
+            self.assertEqual(rd_encode.travel_kmh('slip:motorway_link', '50'), 50)
+            self.assertEqual(rd_encode.speed_of('primary', '80'), 80)         # a camera's limit stays the posted one
+            rd_encode.FMT = clarion_format.X08_03
+            self.assertEqual(rd_encode.travel_kmh('primary', '80'), 80)
+            self.assertEqual(rd_encode.travel_kmh('slip:motorway_link', '120'), 120)
+        finally:
+            rd_encode.FMT = old
+
     def test_l2_classes_always_includes_ferry(self):
         import clarion_profile
         self.assertIn('ferry', clarion_profile.l2_classes('narrow'))

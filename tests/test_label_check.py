@@ -63,6 +63,13 @@ class TestLabels(unittest.TestCase):
         self.assertEqual((st['spelt as their name'], st['letters lost or changed'], st['no shape of that name there']), (1, 1, 1))
         self.assertEqual((st['outside the built countries'], st["the base card's own"]), (1, 1))
 
+    def test_a_bays_name_may_be_nudged_off_its_shape(self):
+        names = self.names([('bay', box(9, 55, 9.1, 55.0001), 'Vig'), ('village', Point(9.0, 55.0), 'By')])
+        at = lambda text, typ: label_check.check([(2, 8.996, 55.0, text, typ, 0x2800, None)], names, 'latin-1')[1]
+        self.assertEqual(at(b'VIG', 0x5087), [])
+        self.assertEqual(len(at(b'VIG', 0x5068)), 1)        # only under a bay's or the sea's code
+        self.assertEqual(len(at(b'BY', 0x5087)), 1)         # and only a bay's name
+
     def test_a_label_far_from_its_shape_is_not_its_name(self):
         names = self.names([('village', Point(11.9, 55.1), 'Væggen')])
         st, bad = label_check.check([(1, 9.0, 57.0, b'V\xc6GGEN')], names, 'latin-1')
@@ -122,6 +129,22 @@ class TestPlaces(unittest.TestCase):
         st, bad, gave = self.run_check([self.label(4, self.NEXT)], {4})
         self.assertEqual([b[2] for b in bad], ['Reykjavík', 'Akureyri'])
 
+    def test_a_bigger_places_text_is_longer_on_the_ground_up_north(self):
+        # 9 letters are 0.18 degrees of a level-3 parcel at 52 N and 0.25 at 64 N
+        west = ('town', Point(self.BIG[1].x - 0.22, self.BIG[1].y), 'Vestur', dict(population=100))
+        st, bad, gave = self.run_check([self.label(3, self.BIG)], {3}, [self.BIG, west])
+        self.assertEqual((bad, st['gave way to a bigger place']), ([], 1))
+
+    def test_the_base_cards_own_name_of_it_counts(self):
+        island = self.label(3, self.SMALL, 0x8086)
+        names = self.names([self.SMALL])
+        parcels = {bg_osm.parcel_key(3, self.SMALL[1].x, self.SMALL[1].y)}
+        st, bad, _ = label_check.check_places([island], parcels, names, 'utf-8', {3}, base=[island])
+        self.assertEqual((bad, st["named by the base card's label"]), ([], 1))
+        # one the build wrote, or one no longer on the card, does not
+        self.assertEqual(len(label_check.check_places([island], parcels, names, 'utf-8', {3})[1]), 1)
+        self.assertEqual(len(label_check.check_places([], parcels, names, 'utf-8', {3}, base=[island])[1]), 1)
+
     def test_a_level_with_no_record_at_the_place_fails(self):
         st, bad, gave = label_check.check_places([], set(), self.names([self.BIG]), 'utf-8', {5})
         self.assertEqual([b[6] for b in bad], ['no background record read there'])
@@ -156,6 +179,14 @@ class TestAirports(unittest.TestCase):
         st, bad = self.run_check(labels, icons)
         # the wide band alone is not enough on level 2, and level 3 has nothing
         self.assertEqual([(b[0], b[4]) for b in bad], [(2, 'no name'), (3, 'no name')])
+
+    def test_a_field_mapped_twice_needs_one_name(self):
+        twin = ('p_airport', Point(self.KEF[1].x + 0.02, self.KEF[1].y), 'Herstöðin')
+        far = ('p_airport', Point(self.KEF[1].x + 0.2, self.KEF[1].y), 'Sandgerði')
+        label, icon = self.entry(3, 0x8091)
+        parcels = {bg_osm.parcel_key(3, self.KEF[1].x, self.KEF[1].y), bg_osm.parcel_key(3, far[1].x, far[1].y)}
+        st, bad = label_check.check_airports([label], [icon], parcels, self.names([self.KEF, twin, far]), 'utf-8', {3})
+        self.assertEqual(([b[1] for b in bad], st["named by the airfield's other name"]), (['Sandgerði'], 1))
 
     def test_a_name_without_its_icon_fails(self):
         label, _ = self.entry(3, 0x8091)
@@ -212,6 +243,16 @@ class TestBays(unittest.TestCase):
         # the sea's own name there is no reason: it gives way
         st, bad, _ = self.run_check(level1 + [self.label(2, 'ATLANTSHAF', 0x4089)])
         self.assertEqual(st['missing'], 1)
+
+    def test_the_base_cards_name_in_the_next_parcel_stands(self):
+        pt = self.VIK
+        labels = [self.label(1), self.label(1, typ=0x4089), self.label(2, dx=bg_osm.PARCEL[2][0])]
+        parcels = {bg_osm.parcel_key(level, pt.x, pt.y) for level in (1, 2)}
+        seas = {key: ([self.SQUARE], []) for key in parcels}
+        names = self.names([('bay', pt, 'Víkin')])
+        st, bad, _ = label_check.check_bays(labels, parcels, seas, names, 'utf-8', (1, 2), True, base=labels[2:])
+        self.assertEqual((bad, st["named by the base card's label"]), ([], 1))
+        self.assertEqual(label_check.check_bays(labels, parcels, seas, names, 'utf-8', (1, 2), True)[0]['missing'], 1)
 
     def test_one_with_no_water_or_beside_another_name_is_counted(self):
         st, bad, _ = self.run_check([], rings=None)

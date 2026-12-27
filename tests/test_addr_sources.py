@@ -64,6 +64,16 @@ class TestOsmRow(unittest.TestCase):
 
 
 class TestMunicipalityLookup(unittest.TestCase):
+    def test_a_neighbours_municipality_gives_no_name(self):
+        # Sweden's Bergs kommun reaches Norway's extract and took the card's Norwegian row BERG
+        home, over = box(17, 69, 18, 70), box(13, 62, 14, 63)
+        lookup = addr_sources.MunicipalityLookup(
+            [('5421', home), ('2326', over)],
+            {'5421': ['Senja'], '2326': ['Bergs kommun'], '2305': ['Bräcke kommun'], '1818': ['Herøy'], '5401': ['Tromsø']})
+        lookup.at_home(box(4, 57, 31, 71).difference(box(11, 61, 15, 64)), {'5421', '5401'})
+        self.assertEqual(sorted(lookup.names), ['5401', '5421'],
+                         'gone: a boundary over the border, and one with no boundary that no address names')
+
     def test_islands_holes_shared_edges_and_outside_points(self):
         main = Polygon([(0, 0), (4, 0), (4, 4), (0, 4)], holes=[[(1, 1), (2, 1), (2, 2), (1, 2)]])
         a = MultiPolygon([main, box(6, 6, 7, 7)])

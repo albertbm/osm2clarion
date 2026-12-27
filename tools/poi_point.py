@@ -45,6 +45,7 @@ import math
 import os
 import struct
 import sys
+import unicodedata
 
 import numpy as np
 
@@ -453,7 +454,272 @@ def merge(d, pois, fold=None, adm_lang=20, ref_base=0x8000, lang=point_io.LANG_L
     return add_frames(out, names, keys, recs, fold, adm_lang)
 
 
+STOCK_NAME = 40     # the longest name, text and key of a file whose records carry their text (POINT025)
+AROUND = [(dr, dc) for dr in (-1, 0, 1) for dc in (-1, 0, 1) if (dr, dc) != (0, 0)]
+
+
+def plain_name(name):
+    """A name as a file with text in its records spells it: capitals, ASCII, 40 characters at most."""
+    quotes = {'\u02bb': "'", '\u2018': "'", '\u2019': "'", '\u2013': '-'}
+    s = unicodedata.normalize('NFD', ''.join(quotes.get(c) or c for c in name))
+    s = ''.join(c for c in s if unicodedata.category(c) != 'Mn').upper()
+    return ' '.join(''.join(c if ' ' <= c <= '~' else ' ' for c in s).split())[:STOCK_NAME].rstrip()
+
+
+def near_refs(tile_recs, lat, lon):
+    """Where a place meets the road: (metres off, parcel code, refs, x, y, moved) for the nearest
+    link of its own level-1 parcel, or with no road there the nearest in the eight around it,
+    the place then standing in that parcel. None when none of the nine has a road."""
+    la, lo, y, x = addre_io.parcel_point(lat, lon)
+    row, col = clarion_bg.parcel_rowcol(1, la, lo)
+    mx, my = parcel_metres(lat)
+    for ring in ([(0, 0)], AROUND):
+        best = None
+        for dr, dc in ring:
+            code = clarion_bg.parcel_code(1, row + dr, col + dc)
+            rec = tile_recs.get(code)
+            got = nearest_link_refs(rec[0], rec[1], x - 2048 * dc, y - 2048 * dr, lat) if rec is not None else None
+            if got is None:
+                continue
+            refs, (fx, fy) = got
+            off = math.hypot((fx - (x - 2048 * dc)) * mx, (fy - (y - 2048 * dr)) * my)
+            if best is None or off < best[0]:
+                best = (off, code, refs, max(0, min(2047, round(fx))), max(0, min(2047, round(fy))), (dr, dc) != (0, 0))
+        if best is not None:
+            return best
+    return None
+
+
+def refs_on_roads(d, road_tiles):
+    """(refs that are a point of a link in the record of their parcel, refs in all, names with a
+    ref that is not) over a POINT file's name records and our own built tiles."""
+    tile_recs = road_tile_records(road_tiles)
+    p = point_io.Point(d)
+    good = total = 0
+    bad = []
+    for nr in p.names:
+        f = point_io.parse_name_record(nr)
+        rec = tile_recs.get((f['glat'], f['glon']))
+        points = set()
+        if rec is not None:
+            _code, g, shapes = shape_index.shapes_of(rec[0], rec[1])
+            points = {q - g for sh in shapes for q, (_role, lid) in sh['points'].items()}
+        ok = [v in points for _tag, _f, v in f['refs']]
+        good += sum(ok)
+        total += len(ok)
+        if not all(ok):
+            bad.append(f['name'])
+    return good, total, bad
+
+
+def rebuild(d, pois, road_tiles, fold=None, lang=point_io.LANG_LOCAL, calling_code=None, genres=None, stats=None):
+    """A stock POINT file with its facilities replaced by pois, on the roads of our own tiles.
+
+    The file's settlements (CITY CENTER, category 31) stay, each on the nearest link of the new
+    roads; every other name goes, with the telephone number index. The area names (ADM) are the
+    file's own. What the header says of the layout is kept (point_io.Layout): a file whose data
+    records carry their text gets that text, the key-count flags and the file's own key width.
+    A facility's ladder is the nearest kept settlement's. One with no road in its parcel or the
+    eight around it is left out. genres {category: {sub-category: name}} is the card's own genre
+    list: a category it lacks is left out, a sub-category it lacks goes under OTHERS.
+    stats, a Counter, takes the counts."""
+    import collections
+    p = point_io.Point(d)
+    lay = p.lay
+    st = stats if stats is not None else collections.Counter()
+    adm_names, adm_keys, adm_crkw = point_io.read_adm(d)
+    tile_recs = road_tile_records(road_tiles)
+    # the file's own numbers bracket the area code: +(1)-(808)-6746200 (POINT025, 27,144 of them)
+    bracketed = any(b')-(' in t for t in p.tels[:50])
+
+    def phone(text):
+        t = phone_text(text or '', calling_code)
+        if t and bracketed and t.startswith(b'+(1)-') and len(t) == 15:
+            t = b'+(1)-(%s)-%s' % (t[5:8], t[8:])
+        return t
+    first = {}      # name index -> its first data record in the stock file
+    for r in p.recs:
+        first.setdefault(struct.unpack_from('>I', r, 28)[0], r)
+    names, tels, hits, towns = [], [], {}, []
+
+    def add(name, lv, cat, sub, lat, lon, tel, data_id, rlang, what):
+        got = near_refs(tile_recs, lat, lon)
+        if got is None:
+            st[what + ' left out: no road in its parcel or the eight around it'] += 1
+            return None
+        off, (la, lo), refs, x, y, moved = got
+        st[what + (' on a road of a parcel beside its own' if moved else ' on a road of its own parcel')] += 1
+        st[what + ' more than 500 m from the road'] += off > 500
+        idx, tel_idx = len(names), None
+        if tel:
+            tel_idx = len(tels)
+            tels.append(point_io.tel_record(tel))
+        names.append(point_io.name_record(name, lv, p.nlevel, cat, sub, lat=la, lon=lo, x=x, y=y, refs=refs, tel_idx=tel_idx))
+        wk = word_keys(name, p.kw, fold)
+        if lay.inline:
+            wk = [(k[:STOCK_NAME], later) for k, later in wk]
+        for u, later in wk:
+            fl = point_io.word_flags(len(wk), later) if lay.inline else (0x4000 if later else 0)
+            hits.setdefault(u, []).append((fl, idx, point_io.data_record(
+                lv, p.nlevel, idx, cat, sub, lat=la, lon=lo, x=x, y=y, lang=rlang, flags=fl, data_id=data_id,
+                text=wk[0][0] if lay.inline else None)))
+        return parcel_latlon(la, lo, x, y)
+
+    top = 0
+    for i, nr in enumerate(p.names):
+        r = first.get(i)
+        if r is not None and struct.unpack_from('>I', r, 32)[0] != 0xffffffff:
+            top = max(top, struct.unpack_from('>I', r, 32)[0])
+        if r is None or struct.unpack_from('>H', r, 14)[0] != point_io.SETTLEMENT:
+            continue
+        f = point_io.parse_name_record(nr)
+        lat, lon = parcel_latlon(f['lat'], f['lon'], f['x'], f['y'])
+        at = add(f['name'], f['levels'], point_io.SETTLEMENT, f['subcategory'], lat, lon, None,
+                 struct.unpack_from('>I', r, 32)[0], r[26], 'settlements')
+        if at is not None:
+            towns.append((f['levels'], at))
+    st['settlements in the stock file'] = sum(1 for i in first if struct.unpack_from('>H', first[i], 14)[0] == point_io.SETTLEMENT)
+    for poi in pois:
+        cat, sub = poi['cat'], poi['sub']
+        if genres is not None:
+            if cat not in genres:
+                st['facilities left out: category %d is not in the card\'s list' % cat] += 1
+                continue
+            if sub != 0xffff and sub not in genres[cat]:
+                other = next((c for c, nm in genres[cat].items() if nm in ('OTHERS', 'OTHER')), 0xffff)
+                st['facilities put under OTHERS: the card lacks their sub-category'] += 1
+                sub = other
+            elif sub == 0xffff and genres[cat]:
+                sub = next((c for c, nm in genres[cat].items() if nm in ('OTHERS', 'OTHER')), 0xffff)
+        name = plain_name(poi['name']) if lay.inline else poi['name']
+        if not name or not towns:
+            st['facilities left out: no name in the card\'s letters'] += 1
+            continue
+        lv = min(towns, key=lambda t: math.hypot(t[1][0] - poi['lat'], (t[1][1] - poi['lon']) * math.cos(math.radians(poi['lat']))))[0]
+        top += 1
+        add(name, lv, cat, sub, poi['lat'], poi['lon'], phone(poi.get('phone')), top, lang, 'facilities')
+    keys, recs = [], []
+    for u in sorted(hits):
+        hs = sorted(hits[u], key=lambda h: h[:2])
+        keys.append((u, len(recs), len(hs)))
+        recs += [h[2] for h in hs]
+    out, _nb, _tb = point_io.assemble(p.prefix, p.df, keys, recs, names, tels, p.cr, p.kw, p.area, p.nlevel,
+                                      maxkey_hint=frames.point_d(names))
+    out = bytearray(out)
+    cs_of = {i: (f['category'], f['subcategory']) for i, f in
+             ((i, point_io.parse_name_record(nr)) for i, nr in enumerate(names))}
+
+    def by(pred):
+        return point_io.select_records(keys, recs, names, lambda r: pred(cs_of[struct.unpack_from('>I', r, 28)[0]]), fold)
+    # a stock file with text in its records lists CITY CENTER among the categories (POINT025: 83 of 83)
+    listed = {c for c, _s in cs_of.values() if lay.inline or c != point_io.SETTLEMENT}
+    cats = [(code,) + by(lambda cs: cs[0] == code) for code in sorted(listed)]
+    subs = [pair + by(lambda cs: cs == pair)
+            for pair in sorted({cs for cs in cs_of.values() if cs[0] != point_io.SETTLEMENT and cs[1] != 0xffff})]
+    if cats:
+        at = frames.up(len(out))
+        blob, s15, s278 = point_io.category_frames(at, p.area, cats, names, fold, lay, (p.cr, p.kw) if lay.inline else None)
+        out += b'\0' * (at - len(out)) + blob
+        struct.pack_into('>IH', out, 0x800 + 6 * 15, *s15)
+        struct.pack_into('>IH', out, 0x800 + 6 * 278, *s278)
+    if subs:
+        at = frames.up(len(out))
+        blob, s279 = point_io.subcategory_frames(at, p.area, subs, p.kw, lay)
+        out += b'\0' * (at - len(out)) + blob
+        struct.pack_into('>IH', out, 0x800 + 6 * 279, *s279)
+    at = frames.up(len(out))
+    if adm_names:
+        frame, h, dfo = frames.adm(at, p.area, p.nlevel, adm_names, adm_keys, adm_crkw,
+                                   lay.region if lay.region != 0xffff else None, ordered=True)
+        out += b'\0' * (at - len(out)) + frame
+        struct.pack_into('>IH', out, 0x800 + 6 * 280, addre_io.addr(h), 1)
+        struct.pack_into('>IH', out, 0x800 + 6 * 287, addre_io.addr(dfo), 1)
+    st['names'] = len(names)
+    st['data records'] = len(recs)
+    st['categories'] = len(cats)
+    st['sub-categories'] = len(subs)
+    return bytes(out)
+
+
+def card_genres(icode):
+    """{category: {sub-category: name}} of a card's own genre list, from its ICODE001.DAT."""
+    import icode_io
+    _vol, base = icode_io.genre_frames(icode)[0]
+
+    def chain(at):
+        while True:
+            r = icode_io.read_row(icode, at)
+            if r.nlen == 0:
+                return
+            at += r.rlen * 2
+            yield r
+    return {r.idx: {s.idx: s.name.decode('latin-1') for s in chain(base + r.roff * 2)} if not r.nosub and r.cnt else {}
+            for r in chain(base)}
+
+
+def rebuild_main(argv):
+    """rebuild STOCK.DAT pois.json OUT.DAT --road-tile T ... [--icode ICODE001.DAT] [--calling-code N]
+    rebuild --card BASE.img --file N pois.json OUTDIR --road-tile T ...: POINT<N> and the genre list
+    read off the card, the file written as the card stores it, with card.json for the card step."""
+    import collections
+    road_tiles, icode, calling, card, number = [], None, None, None, None
+    rest = []
+    it = iter(argv)
+    for a in it:
+        if a == '--road-tile':
+            road_tiles.append(next(it))
+        elif a == '--icode':
+            icode = next(it)
+        elif a == '--calling-code':
+            calling = next(it)
+        elif a == '--card':
+            card = next(it)
+        elif a == '--file':
+            number = int(next(it))
+        else:
+            rest.append(a)
+    import card_pack, fatread
+    st = collections.Counter()
+    name, outdir = 'POINT%03d.DAT' % (number or 0), ''
+    if card:
+        pois_path, outdir = rest
+        with fatread.Fat32(card) as fs:
+            genres = card_genres(fs.read('/REFER001/ICODE001.DAT'))
+            try:
+                d, packed = fs.read('/REFER001/' + name), False
+            except FileNotFoundError:
+                d, packed = card_pack.unwrap(fs.read('/REFER001/%s.cmp' % name), fs.read('/REFER001/%s.ind' % name)), True
+        dest = os.path.join(outdir, name)
+    else:
+        src, pois_path, dest = rest
+        d, packed = open(src, 'rb').read(), False
+        genres = card_genres(open(icode, 'rb').read()) if icode else None
+    out = rebuild(d, json.load(open(pois_path)), road_tiles, calling_code=calling, genres=genres, stats=st)
+    open(dest, 'wb').write(out)
+    if card:
+        files = {'REFER001/' + name: name}
+        if packed:
+            c, i = card_pack.wrap(out)
+            open(dest + '.cmp', 'wb').write(c)
+            open(dest + '.ind', 'wb').write(i)
+            files = {'REFER001/%s.%s' % (name, x): '%s.%s' % (name, x) for x in ('cmp', 'ind')}
+        with open(os.path.join(outdir, 'card.json'), 'w') as f:
+            json.dump(dict(files=files, index={'REFER001:' + name: len(out)}), f, indent=1)
+    good, total, bad = refs_on_roads(out, road_tiles)
+    for k in sorted(st):
+        print('%7d  %s' % (st[k], k))
+    print('%7d of %d road references are a link point of the built tiles; %d names with one that is not'
+          % (good, total, len(bad)))
+    print('%s: %d -> %d bytes' % (dest, len(d), len(out)))
+    if unfolded:
+        print('%d characters no folding reached, dropped from the keys: %s' % (len(unfolded), ''.join(sorted(set(unfolded)))))
+    if bad:
+        raise SystemExit('road references off the roads: %s' % ', '.join(bad[:10]))
+
+
 def main(argv):
+    if argv and argv[0] == 'rebuild':
+        return rebuild_main(argv[1:])
     def opt(name, default):
         if name in argv:
             i = argv.index(name)

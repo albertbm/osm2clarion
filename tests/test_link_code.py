@@ -257,6 +257,12 @@ class LinkCode(unittest.TestCase):
         self.assertEqual((ways[3]['hw'], ways[3]['ref']), ('motorway', 'S5'))
         self.assertEqual(ways[4]['hw'], 'motorway_link')
 
+    def test_a_motorway_that_runs_both_ways_is_a_trunk_road(self):
+        def way(i, hw, d, **k): return dict(id=i, hw=hw, dir=d, nodes=[[25.0, 62.0], [25.0, 62.01]], **k)
+        ways = [way(1, 'motorway', 1), way(2, 'motorway', 0), way(3, 'motorway', 0, junction='roundabout'), way(4, 'trunk', 0)]
+        self.assertEqual(rd_build.two_way_motorways(ways), 1)
+        self.assertEqual([w['hw'] for w in ways], ['motorway', 'trunk', 'motorway', 'trunk'])
+
     def test_near_cell_keeps_the_ways_in_reach_of_the_cell(self):
         x0, y0, x1, y1 = clarion_profile.cell_box('B50R050R')
         def way(i, pts): return dict(id=i, nodes=[list(p) for p in pts])

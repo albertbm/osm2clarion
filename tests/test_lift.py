@@ -30,8 +30,22 @@ class LiftWays(unittest.TestCase):
         ways = self.MAIN + [way(3, 'ferry', (50, -300), (50, -3)), way(4, 'service', (50, -3), (50, 0), (50, 2)),
                             way(5, 'residential', (50, -3), (70, -3))]
         ways[0]['nodes'].insert(1, [-20 + 50 / 500, 64.0])    # the harbour road meets the main road at (50, 0)
-        self.assertEqual(rd_build.lift_ways(ways, L2)[:2], (1, 1))
+        landed = []
+        self.assertEqual(rd_build.lift_ways(ways, L2, landed)[:2], (1, 0))
         self.assertEqual(lifted(ways), [4])
+        self.assertEqual(len(landed), 2)       # the far end touches nothing in this set
+        self.assertAlmostEqual(landed[1], 334, delta=5)
+
+    def test_a_ferry_between_two_harbour_roads_lands_at_both_ends(self):
+        # level 2 is one net round the fjord, so no part is cut off and one chain would not do
+        ways = self.MAIN + [way(3, 'ferry', (50, 3), (90, 30)), way(4, 'residential', (50, 3), (50, 0)),
+                            way(5, 'service', (90, 30), (100, 30)), way(6, 'residential', (90, 30), (90, 90))]
+        ways[0]['nodes'].insert(1, [-20 + 50 / 500, 64.0])
+        ways[1]['nodes'].insert(1, [-20 + 100 / 500, 64.03])
+        landed = []
+        rd_build.lift_ways(ways, L2, landed)
+        self.assertEqual(lifted(ways), [4, 5])
+        self.assertEqual(len(landed), 2)
 
     def test_the_shortest_street_between_two_pieces_is_lifted(self):
         ways = self.MAIN + [way(6, 'secondary', (0, 20), (0, 60), ref='60'),

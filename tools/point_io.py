@@ -8,8 +8,9 @@ import zlib
 
 from addre_io import ALIGN, KEY_FOLD, addr, build_trie, deflate_block, unaddr
 
-REC = 40               # the data record, fixed
+REC = 40               # the data record without a name of its own
 REC_W = 20
+INLINE = 0x4c20        # header word 0x10 of a file whose data records carry their name; 0x4c02 without
 DF_LEN = 0x200         # POINT's definition region is two blocks, where ADDRE's is one
 NAMES_PER_BLOCK = 1000
 INFO_PER_BLOCK = 400
@@ -19,6 +20,68 @@ LANG_LOCAL = 63        # the country's own language, which is where settlements 
 
 def u16(d, o): return struct.unpack_from('>H', d, o)[0]
 def u32(d, o): return struct.unpack_from('>I', d, o)[0]
+
+
+def record_len(d, o):
+    """Bytes of the data record at o: 36 fixed, a text length, the text, and never under 40.
+    A European record has no text (191,145 of 191,145 on the 2014 card); a North American one
+    carries its name, NUL-padded to a halfword (92,447 of 92,447 in POINT025)."""
+    return max(REC, 38 + u16(d, o + 36))
+
+
+def split_data(d, o, end):
+    """The data records between two file offsets."""
+    out = []
+    while o < end:
+        n = record_len(d, o)
+        out.append(d[o:o + n])
+        o += n
+    assert o == end, 'the data records do not end where the header says'
+    return out
+
+
+def offsets_of(recs):
+    """Each record's start in halfwords from the first, then the total."""
+    out, at = [], 0
+    for r in recs:
+        out.append(at)
+        at += len(r) // 2
+    return out + [at]
+
+
+def inline_text(text):
+    """A record's own text, padded to a halfword: the name as its first key spells it (POINT025:
+    32,927 of 32,967 names, hyphens and commas as spaces), the same on every record of the name."""
+    t = text.encode('ascii') if isinstance(text, str) else text
+    return t + b'\0' * (len(t) % 2)
+
+
+def word_flags(nwords, later):
+    """The flag word of a record that carries its text: the name's key count, 3 for more, in
+    bits 12-13, and 0x4000 on a later word's record (POINT025: 32,955 of 32,967 names)."""
+    return min(3, nwords) << 12 | (0x4000 if later else 0)
+
+
+class Layout:
+    """What a POINT file's header says of its records: `magic`, word 0x10 (0x4c02, or 0x4c20 where
+    a data record carries its name), and `region`, the second REGION word (0xffff for a whole
+    country, the state's number where a country has a file for each). The CATEGORY and
+    SUB-CATEGORY entries repeat both."""
+
+    def __init__(self, magic=0x4c02, region=0xffff):
+        self.magic, self.region = magic, region
+        self.inline = magic == INLINE
+
+    @classmethod
+    def of(cls, d):
+        return cls(u16(d, 0x1010), u16(d, 0x1042))
+
+    def recw(self, recs):
+        """The record width an entry states: 20 halfwords, or the longest record's where they differ."""
+        return max((len(r) for r in recs), default=REC) // 2 if self.inline else REC_W
+
+
+EUR = Layout()
 
 
 def _split_records(raw):
@@ -70,6 +133,28 @@ def adm_scopes(d) -> set[tuple[int, ...]]:
     return {struct.unpack_from('>%dH' % r[2], r, 6) for r in names}
 
 
+def read_adm(d):
+    """(names, keys, (trie record, key width)) of a file's ADM frame, slots 280 and 287: the area
+    names as [(name, ladder, language)] and {key: [(name index, later word)]}, hits in the file's
+    order. frames.adm(..., ordered=True) writes them back."""
+    a = u32(d, 0x800 + 6 * 280)
+    if a in (0, 0xffffffff):
+        return [], {}, None
+    h, df = unaddr(a), unaddr(u32(d, 0x800 + 6 * 287))
+    cr, kw = d[h + 0x32] * 2, d[h + 0x33]
+    rec_at, nrec = unaddr(u32(d, h + 0x12)), u32(d, h + 0x16) // 9
+    recs = [struct.unpack_from('>9H', d, rec_at + 18 * i) for i in range(nrec)]
+    keys = {k: [(recs[i][8], bool(recs[i][6] & 0x4000)) for i in range(first, first + n)]
+            for k, first, n in trie_keys(d, unaddr(u32(d, h + 2)), cr, kw, recw=9)}
+    raw, _, _ = _read_frame(d, unaddr(u32(d, df + 0x24)), unaddr(u32(d, df + 0x94)))
+    names = []
+    for r in raw:
+        nlev, nm = r[2], r[4]
+        names.append((r[8 + 2 * nlev:8 + 2 * nlev + 2 * nm].rstrip(b'\0').decode('utf-8'),
+                      struct.unpack_from('>%dH' % nlev, r, 6), u16(r, 6 + 2 * nlev)))
+    return names, keys, (cr, kw)
+
+
 class Point:
     """Parsed file. `keys`, `recs`, `names` and `tels` are the content."""
 
@@ -84,14 +169,21 @@ class Point:
                              'An X08-02 (QY7) file is read with point_v5.Point')
         self.area = u16(d, 0x1040)   # REGION sits where ADDRE has nothing; 6 bytes past ADDRE's 0x103a
         self.rec_off = unaddr(u32(d, 0x1012))
-        self.nrec = u32(d, 0x1016) // self.recw
-        self.rec_end = self.rec_off + self.nrec * REC
+        self.lay = Layout.of(d)
+        self.inline = self.lay.inline
+        self.rec_end = self.rec_off + u32(d, 0x1016) * 2
+        self.recs = split_data(d, self.rec_off, self.rec_end)
+        self.nrec = len(self.recs)
         self.nb = (self.rec_end + DF_LEN + ALIGN - 1) // ALIGN * ALIGN
         self.df = d[self.nb - DF_LEN:self.nb]
         self.nlevel = self.df[0x55]          # the country's ISO tier-label count
         self.prefix = d[:0x1100]
+        # a stock file has a telephone number index (TEL-NUMBER, the first definition) between the
+        # definition region and the name frame, 12 bytes a number; our files have none
+        self.name_off = unaddr(u32(self.df, 0x2e))
+        self.telnum = d[self.nb:self.name_off] if u32(self.df, 4) != 0xffffffff else b''
         self.names, self.nblocks, self.per = _read_frame(
-            d, self.nb, unaddr(u32(self.df, 0x14c)))
+            d, self.name_off, unaddr(u32(self.df, 0x14c)))
         self.tel_off = unaddr(u32(self.df, 0x106))
         self.tels, self.tblocks, self.tper = _read_frame(
             d, self.tel_off, unaddr(u32(self.df, 0x168)))
@@ -108,21 +200,22 @@ class Point:
             n += 1
             o += self.cr
         self.nroot = n
-        self.keys = trie_keys(self.d, 0x1100, self.cr, self.kw, self.recw)
+        self.keys = trie_keys(self.d, 0x1100, self.cr, self.kw, offsets=offsets_of(self.recs))
 
     def rec(self, i):
-        return self.d[self.rec_off + i * REC:self.rec_off + (i + 1) * REC]
+        return self.recs[i]
 
     def records(self):
-        return [self.rec(i) for i in range(self.nrec)]
+        return list(self.recs)
 
 
 def data_record(levels, nlevel, name_idx, category, subcategory=0xffff,
                 lat=0, lon=0, x=0, y=0, lang=LANG_LOCAL,
-                flags=0x0000, data_id=0xffffffff):
+                flags=0x0000, data_id=0xffffffff, text=None):
     """One 40-byte POINT data record; levels is the area ladder, country first, padded to
     nlevel with 0xffff; lat, lon the level-1 parcel code and x, y the position in it, in
-    2048ths of the parcel, written x first as 0x800 | x (POINT018: CARLTON 09c9 06ed)."""
+    2048ths of the parcel, written x first as 0x800 | x (POINT018: CARLTON 09c9 06ed). text,
+    for a file whose records carry it (Layout.inline), follows as a length and the bytes."""
     assert len(levels) == nlevel, (levels, nlevel)
     assert 0 <= x < 0x800 and 0 <= y < 0x800, (x, y)
     lv = tuple(levels) + (0xffff,) * (6 - nlevel)
@@ -131,12 +224,12 @@ def data_record(levels, nlevel, name_idx, category, subcategory=0xffff,
             + struct.pack('>HHHH', lat, lon, 0x800 | x, y)
             + struct.pack('>H', lang << 8)
             + struct.pack('>II', name_idx, data_id)
-            + b'\0\0\0\0')
+            + (b'\0\0\0\0' if not text else struct.pack('>H', len(inline_text(text))) + inline_text(text)))
 
 
 def parse_data_record(r):
     """The fields of one data record, named as data_record takes them."""
-    w = struct.unpack('>20H', r)
+    w = struct.unpack_from('>20H', r)
     return dict(levels=w[:6], flags=w[6], category=w[7], subcategory=w[8], lat=w[9], lon=w[10],
                 x=w[11] & 0x7ff, y=w[12], lang=w[13] >> 8, name_idx=w[14] << 16 | w[15], data_id=w[16] << 16 | w[17])
 
@@ -230,23 +323,27 @@ def _pack_frame(records, per):
 
 
 def assemble(prefix, df, keys, recs, names, tels, cr, kw, area, nlevel,
-             extra=b'', maxkey_hint=None):
-    """Bytes of a full POINT file built from prefix, df, keys, recs, names and tels."""
-    node, first, _nroot = build_trie(keys, cr, kw, REC_W)
+             extra=b'', maxkey_hint=None, telnum=b''):
+    """Bytes of a full POINT file built from prefix, df, keys, recs, names and tels. telnum is a
+    stock file's telephone number index, carried as it is; without one the definition says none."""
+    at = offsets_of(recs)
+    node, first, _nroot = build_trie(keys, cr, kw, at=at)
     out = bytearray(prefix)
     out[0x1032] = cr // 2
     out[0x1033] = kw
     struct.pack_into('>I', out, 0x1006, len(node) // 2)
     struct.pack_into('>H', out, 0x100e, first)
-    struct.pack_into('>I', out, 0x1016, len(recs) * REC_W)
-    struct.pack_into('>H', out, 0x101a, REC_W)
+    lay = Layout.of(out)
+    inline = lay.inline
+    struct.pack_into('>I', out, 0x1016, at[-1])
+    struct.pack_into('>H', out, 0x101a, lay.recw(recs))
     struct.pack_into('>H', out, 0x1040, area)
     out += node
     rb = len(out) + (-len(out)) % ALIGN
     struct.pack_into('>I', out, 0x1012, addr(rb))
     out += b'\x00' * (rb - len(out))
     for r in recs:
-        assert len(r) == REC, len(r)
+        assert len(r) == (record_len(r, 0) if inline else REC), len(r)
         out += r
     nb = (len(out) + DF_LEN + ALIGN - 1) // ALIGN * ALIGN
     out += b'\x00' * (nb - DF_LEN - len(out))
@@ -258,12 +355,17 @@ def assemble(prefix, df, keys, recs, names, tels, cr, kw, area, nlevel,
     def up(x):
         return x + (-x) % ALIGN
     # every frame starts on, and is padded out to, a 256-byte block
-    tel_off = up(nb + len(ncmp))
+    name_off = up(nb + len(telnum))
+    tel_off = up(name_off + len(ncmp))
     P = up(tel_off + max(len(tcmp), 1))
     P2 = up(P + len(ntail))
     end = up(P2 + len(ttail))
 
-    struct.pack_into('>I', d, 0x02e, addr(nb))                       # name frame
+    if telnum:
+        struct.pack_into('>II', d, 0x004, addr(nb), len(telnum) // 2)
+    else:
+        struct.pack_into('>IIi', d, 0x004, 0xffffffff, 0, -1)
+    struct.pack_into('>I', d, 0x02e, addr(name_off))                 # name frame
     struct.pack_into('>I', d, 0x032, sum(b[1] for b in nblocks))
     struct.pack_into('>H', d, 0x03a, max(len(n) for n in names) // 2)
     if maxkey_hint is not None:
@@ -292,6 +394,8 @@ def assemble(prefix, df, keys, recs, names, tels, cr, kw, area, nlevel,
         for i in range(8, 300):
             struct.pack_into('>IH', out, 0x800 + i * 6, 0xffffffff, 0)
 
+    out += telnum
+    out += b'\x00' * (name_off - len(out))
     out += ncmp
     out += b'\x00' * (tel_off - len(out))
     out += tcmp
@@ -320,22 +424,24 @@ CAT_ENTRY = 72
 CAT_CR, CAT_KW = 14, 2
 
 
-def category_entry(ordinal, area, code, trie_at, nodew, first, rec_at, nrec, last=False):
+def category_entry(ordinal, area, code, trie_at, nodew, first, rec_at, nrec, last=False, lay=EUR, recw=REC_W, crkw=None, words=None):
+    """words is the run's length in halfwords where its records differ in length, recw then the longest."""
+    cr, kw = crkw or (CAT_CR, CAT_KW)
     e = bytearray(CAT_ENTRY)
     # +0 is the next entry's offset in halfwords; the last entry writes 0xffff there and at +0x30
     struct.pack_into('>H', e, 0, 0xffff if last else CAT_ENTRY // 2 * (ordinal + 1))
     struct.pack_into('>I', e, 2, addr(trie_at))
     struct.pack_into('>I', e, 6, nodew)
     struct.pack_into('>H', e, 0xe, first)
-    struct.pack_into('>H', e, 0x10, 0x4c02)
+    struct.pack_into('>H', e, 0x10, lay.magic)
     struct.pack_into('>I', e, 0x12, addr(rec_at))
-    struct.pack_into('>I', e, 0x16, nrec * REC_W)
-    struct.pack_into('>H', e, 0x1a, REC_W)
+    struct.pack_into('>I', e, 0x16, nrec * REC_W if words is None else words)
+    struct.pack_into('>H', e, 0x1a, recw)
     struct.pack_into('>H', e, 0x30, 0xffff if last else CAT_ENTRY // 2)
-    e[0x32], e[0x33] = CAT_CR // 2, CAT_KW
+    e[0x32], e[0x33] = cr // 2, kw
     struct.pack_into('>HHH', e, 0x34, ordinal, 0x0800, 3)
     e[0x3a:0x42] = b'CATEGORY'
-    struct.pack_into('>HHH', e, 0x42, area, 0xffff, code)
+    struct.pack_into('>HHH', e, 0x42, area, lay.region, code)
     return bytes(e)
 
 
@@ -482,30 +588,31 @@ def parse_nearby(d, base, nl1, names=()):
     return items, sub[0]
 
 
-def _tries_and_runs(at, table, groups, cr, kw, entry):
+def _tries_and_runs(at, table, groups, cr, kw, entry, lay=EUR):
     """Table plus body for the CATEGORY and SUB-CATEGORY frames: every group's trie, then
-    every group's record run, each 256-aligned; entry(i, trie_at, nodew, first, rec_at, nrec, last)
-    fills one table slot."""
+    every group's record run, each 256-aligned; entry(i, trie_at, nodew, first, rec_at, nrec,
+    run halfwords, record width, last) fills one table slot."""
     body = bytearray()
     p = at + len(table)
     tries = []
     for keys, recs in groups:
-        node, first, _n = build_trie(keys, cr, kw, REC_W)
+        node, first, _n = build_trie(keys, cr, kw, at=offsets_of(recs))
         tries.append((p + len(body), len(node) // 2, first))
         body += node + b'\0' * (-len(node) % ALIGN)
     for i, (keys, recs) in enumerate(groups):
         rec_at = p + len(body)
         for r in recs:
-            assert len(r) == REC
+            assert len(r) == (record_len(r, 0) if lay.inline else REC)
             body += r
         body += b'\0' * (-len(body) % ALIGN)
-        entry(i, *tries[i], rec_at, len(recs), i + 1 == len(groups))
+        entry(i, *tries[i], rec_at, len(recs), offsets_of(recs)[-1], lay.recw(recs), i + 1 == len(groups))
     return bytes(table) + bytes(body)
 
 
-def category_frames(at, area, cats, names, fold=None):
+def category_frames(at, area, cats, names, fold=None, lay=EUR, crkw=None):
     """Bytes and slot 15 / slot 278 table values for a set of categories [(code, keys, recs)];
-    names are the file's name records, which the nearby leaves are sorted by."""
+    names are the file's name records, which the nearby leaves are sorted by. crkw is the
+    trie's record and key width where it is not 14 and 2: a North American file's own, 12 and 1."""
     assert at % ALIGN == 0
     n = len(cats)
     t15 = bytearray(ALIGN * ((28 * n + ALIGN - 1) // ALIGN))
@@ -516,7 +623,7 @@ def category_frames(at, area, cats, names, fold=None):
     for i, (code, keys, recs) in enumerate(cats):
         items, seen = [], set()
         for r in recs:
-            w, ni = struct.unpack('>20H', r), u32(r, 28)
+            w, ni = struct.unpack_from('>20H', r), u32(r, 28)
             if ni not in seen:
                 seen.add(ni)
                 items.append((ni, code, w[8], w[9], w[10], w[11], w[12], w[13] >> 8,
@@ -529,10 +636,11 @@ def category_frames(at, area, cats, names, fold=None):
         near += nb
     at278 = p + len(near)
 
-    def entry(i, trie_at, nodew, first, rec_at, nrec, last):
+    def entry(i, trie_at, nodew, first, rec_at, nrec, words, recw, last):
         t278[CAT_ENTRY * i:CAT_ENTRY * (i + 1)] = category_entry(
-            i, area, cats[i][0], trie_at, nodew, first, rec_at, nrec, last)
-    body = _tries_and_runs(at278, t278, [(k, r) for _c, k, r in cats], CAT_CR, CAT_KW, entry)
+            i, area, cats[i][0], trie_at, nodew, first, rec_at, nrec, last, lay, recw, crkw, words)
+    cr, kw = crkw or (CAT_CR, CAT_KW)
+    body = _tries_and_runs(at278, t278, [(k, r) for _c, k, r in cats], cr, kw, entry, lay)
     return (bytes(t15) + bytes(near) + body,
             (addr(at), len(t15) // ALIGN), (addr(at278), len(t278) // ALIGN))
 
@@ -550,36 +658,36 @@ def narrow_key(u, kw):
     return bytes(u[i] for i in range(0, len(u), kw))
 
 
-def subcategory_entry(ordinal, area, cat, sub, trie_at, nodew, first, rec_at, nrec, last=False):
+def subcategory_entry(ordinal, area, cat, sub, trie_at, nodew, first, rec_at, nrec, last=False, lay=EUR, recw=REC_W, words=None):
     e = bytearray(SUB_ENTRY)
     struct.pack_into('>H', e, 0, 0xffff if last else SUB_ENTRY // 2 * (ordinal + 1))
     struct.pack_into('>I', e, 2, addr(trie_at))
     struct.pack_into('>I', e, 6, nodew)
     struct.pack_into('>H', e, 0xe, first)
-    struct.pack_into('>H', e, 0x10, 0x4c02)
+    struct.pack_into('>H', e, 0x10, lay.magic)
     struct.pack_into('>I', e, 0x12, addr(rec_at))
-    struct.pack_into('>I', e, 0x16, nrec * REC_W)
-    struct.pack_into('>H', e, 0x1a, REC_W)
+    struct.pack_into('>I', e, 0x16, nrec * REC_W if words is None else words)
+    struct.pack_into('>H', e, 0x1a, recw)
     struct.pack_into('>H', e, 0x30, 0xffff if last else SUB_ENTRY // 2)
     e[0x32], e[0x33] = SUB_CR // 2, SUB_KW
     struct.pack_into('>HHH', e, 0x34, ordinal, 0x0c00, 4)
     e[0x3a:0x46] = b'SUB-CATEGORY'
-    struct.pack_into('>HHHH', e, 0x46, area, 0xffff, cat, sub)
+    struct.pack_into('>HHHH', e, 0x46, area, lay.region, cat, sub)
     return bytes(e)
 
 
-def subcategory_frames(at, area, subs, kw):
+def subcategory_frames(at, area, subs, kw, lay=EUR):
     """Bytes and the slot-279 table value for [(cat, sub, keys, recs)] sorted by (cat, sub);
     keys are the file's kw-unit keys, narrowed to the 1-byte units this trie uses."""
     assert at % ALIGN == 0
     n = len(subs)
     t279 = bytearray(ALIGN * ((SUB_ENTRY * n + ALIGN - 1) // ALIGN))
 
-    def entry(i, trie_at, nodew, first, rec_at, nrec, last):
+    def entry(i, trie_at, nodew, first, rec_at, nrec, words, recw, last):
         t279[SUB_ENTRY * i:SUB_ENTRY * (i + 1)] = subcategory_entry(
-            i, area, subs[i][0], subs[i][1], trie_at, nodew, first, rec_at, nrec, last)
+            i, area, subs[i][0], subs[i][1], trie_at, nodew, first, rec_at, nrec, last, lay, recw, words)
     groups = [([(narrow_key(u, kw), s, c) for u, s, c in keys], recs) for _cat, _sub, keys, recs in subs]
-    body = _tries_and_runs(at, t279, groups, SUB_CR, SUB_KW, entry)
+    body = _tries_and_runs(at, t279, groups, SUB_CR, SUB_KW, entry, lay)
     return body, (addr(at), len(t279) // ALIGN)
 
 
@@ -597,14 +705,20 @@ def category_table(d, slot):
         e = d[o:o + size]
         out.append(dict(tail=struct.unpack_from('>%dH' % ntail, e, size - 2 * ntail),
                         trie_at=unaddr(u32(e, 2)), nodew=u32(e, 6), first=u16(e, 0xe),
-                        rec_at=unaddr(u32(e, 0x12)), nrec=u32(e, 0x16) // REC_W, cr=e[0x32] * 2, kw=e[0x33]))
+                        rec_at=unaddr(u32(e, 0x12)), nrec=u32(e, 0x16) // REC_W, cr=e[0x32] * 2, kw=e[0x33],
+                        rec_words=u32(e, 0x16)))
         if u16(e, 0) == 0xffff:
             return out
         o += size
 
 
-def trie_keys(d, base, cr, kw, recw=REC_W):
-    """[(key, first record index, count)] of a trie whose root starts at file offset base."""
+def trie_keys(d, base, cr, kw, recw=REC_W, offsets=None):
+    """[(key, first record index, count)] of a trie whose root starts at file offset base. A
+    leaf names its first record by its start in halfwords: offsets (offsets_of) turns that into
+    an index where records differ in length, recw where they do not."""
+    index = {at: i for i, at in enumerate(offsets)} if offsets is not None else None
+    def rec_at(p):
+        return index[p] if index is not None else p // recw
     def crec(o):
         return (u32(d, o), u16(d, o + 4), d[o + 8:o + 8 + kw], int.from_bytes(d[o + 8 + kw:o + cr], 'big'))
     o, root = base, []
@@ -617,13 +731,13 @@ def trie_keys(d, base, cr, kw, recw=REC_W):
         c, pfx = stack.pop()
         k = pfx + c[2]
         if c[1] == 0:
-            keys.append((k, c[0] // recw, c[3]))
+            keys.append((k, rec_at(c[0]), c[3]))
             continue
         fo = base + c[0] * 2
         n = c[1] * 2 // cr - 1
         own = int.from_bytes(d[fo + n * cr + 8 + kw:fo + (n + 1) * cr], 'big')
         if own:
-            keys.append((k, u32(d, fo + n * cr) // recw, own))
+            keys.append((k, rec_at(u32(d, fo + n * cr)), own))
         for i in range(n):
             stack.append((crec(fo + i * cr), k))
     keys.sort()

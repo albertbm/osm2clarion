@@ -30,10 +30,20 @@ class JoinerTags(unittest.TestCase):
             self.assertFalse(osm_roads.joiner({'highway': hw}, hw), hw)
 
     def test_a_way_closed_to_cars_never_joins(self):
-        for tags in ({'access': 'private'}, {'motor_vehicle': 'no'}, {'access': 'no'}, {'vehicle': 'no'},
+        for tags in ({'motor_vehicle': 'no'}, {'access': 'no'}, {'vehicle': 'no'},
                      {'motor_vehicle': 'agricultural'}, {'access': 'forestry'}, {'access': 'permit'},
                      {'access': 'yes', 'motor_vehicle': 'no'}):
             self.assertFalse(osm_roads.joiner(dict(tags, highway='track'), 'track'), tags)
+
+    def test_a_private_road_joins_whatever_its_class(self):
+        # the 2014 card has 180 of the 226 private ways that lead to a cut-off part in Finland as plain roads
+        for hw in ('unclassified', 'residential', 'service', 'track'):
+            self.assertTrue(osm_roads.joiner({'highway': hw, 'access': 'private'}, hw), hw)
+            self.assertTrue(osm_roads.joiner({'highway': hw, 'motor_vehicle': 'private'}, hw), hw)
+        self.assertFalse(osm_roads.joiner({'highway': 'footway', 'access': 'private'}, 'footway'))
+        self.assertFalse(osm_roads.joiner({'highway': 'residential', 'access': 'private', 'area': 'yes'}, 'residential'))
+        self.assertFalse(osm_roads.joiner({'highway': 'residential', 'access': 'private', 'motor_vehicle': 'no'}, 'residential'))
+        self.assertFalse(osm_roads.joiner({'highway': 'residential', 'motor_vehicle': 'no'}, 'residential'))
 
     def test_a_way_open_to_who_goes_there_joins(self):
         for tags in ({'access': 'destination'}, {'access': 'customers'}, {'motor_vehicle': 'yes'},
@@ -165,6 +175,84 @@ class Joiners(unittest.TestCase):
 
     def test_nothing_kept_gives_nothing(self):
         self.assertEqual(osm_roads.joiners([], [track(1, 2)]), ([], 0, []))
+
+
+
+class OwnParts(unittest.TestCase):
+    def test_a_part_past_the_border_is_not_the_countrys_to_list(self):
+        inside = lambda p: p[0] < 10
+        self.assertTrue(osm_roads.own_part([[(12, 0), (11, 0)], [(11, 0), (9, 0)]], inside))
+        self.assertFalse(osm_roads.own_part([[(12, 0), (11, 0)], []], inside))
+
+
+class QuietFerries(unittest.TestCase):
+    """A ferry whose tags say nothing about cars is a car ferry when it runs from road to road."""
+
+    def test_what_says_nothing_about_cars(self):
+        self.assertTrue(osm_roads.quiet_ferry({'route': 'ferry', 'fee': 'no'}))
+        self.assertTrue(osm_roads.quiet_ferry({'route': 'ferry', 'bicycle': 'yes'}))
+        self.assertFalse(osm_roads.quiet_ferry({'route': 'ferry', 'motor_vehicle': 'yes'}))    # kept already
+        self.assertFalse(osm_roads.quiet_ferry({'route': 'ferry', 'motor_vehicle': 'no'}))
+        self.assertFalse(osm_roads.quiet_ferry({'route': 'ferry', 'access': 'private'}))
+        self.assertFalse(osm_roads.quiet_ferry({'highway': 'residential'}))
+
+    def test_it_needs_a_kept_road_at_both_ends(self):
+        net = [road(1, 2), road(3, 4), ferry(5, 6)]
+        # road to road; road to a pier no road has; pier to pier; onto another ferry; a loop
+        quiet = [(2, 3), (2, 9), (8, 9), (2, 5), (2, 2)]
+        self.assertEqual(osm_roads.road_ferries(quiet, net), [0])
+        self.assertEqual(osm_roads.road_ferries([], net), [])
+
+
+@unittest.skipUnless(numpy, 'needs numpy')
+class FerryEnds(unittest.TestCase):
+    """A ferry that ends on a way the filter leaves out is landed on the nearest road."""
+    NET = [road(1, 2, m=9000), road(2, 3, m=9000)]
+
+    def test_a_ferry_across_a_fjord_lands_at_both_ends(self):
+        # the road goes round, so no part is cut off; without the quays the ferry joins nothing
+        kept = self.NET + [ferry(60, 61)]
+        spare = [track(1, 60, m=30), track(61, 70, 3, m=40), track(70, 71, m=10)]
+        self.assertEqual(osm_roads.joiners(kept, spare), ([], 0, []))
+        landed = []
+        picked, joined, left = osm_roads.joiners(kept, spare, landed=landed)
+        self.assertEqual((picked, joined, left), ([(0, 0, 1), (1, 0, 2)], 0, []))
+        self.assertEqual(sorted(landed), [30, 40])
+
+    def test_only_as_far_as_the_first_road(self):
+        kept = self.NET + [ferry(3, 60)]
+        landed = []
+        picked, _, _ = osm_roads.joiners(kept, [track(60, 1, 80, 2, m=300)], landed=landed)
+        self.assertEqual(picked, [(0, 0, 1)])
+        self.assertEqual(landed, [100])
+
+    def test_an_end_on_a_road_or_on_another_ferry_at_sea_needs_nothing(self):
+        kept = self.NET + [ferry(3, 60), ferry(60, 1)]
+        landed = []
+        self.assertEqual(osm_roads.joiners(kept, [track(70, 2, m=10)], landed=landed)[0], [])
+        self.assertEqual(landed, [])
+
+    def test_a_quay_where_ferries_meet_is_landed(self):
+        # Eckerö: three ferry ways end on one node of the quay's service way, 200 m from the road
+        kept = self.NET + [ferry(80, 60), ferry(60, 81), ferry(60, 82)]
+        landed = []
+        picked, _, _ = osm_roads.joiners(kept, [track(60, 70, m=120), track(70, 2, m=80)], landed=landed)
+        self.assertEqual(picked, [(0, 0, 1), (1, 0, 1)])
+        self.assertEqual(sorted(landed, key=str), [200, None, None, None])
+
+    def test_no_road_within_the_cap(self):
+        kept = self.NET + [ferry(3, 60), ferry(1, 80)]
+        landed = []
+        picked, _, _ = osm_roads.joiners(kept, [track(60, 2, m=6000)], landed=landed)
+        self.assertEqual(picked, [])
+        self.assertEqual(landed, [None, None])      # one too far, one that touches no way at all
+
+    def test_an_island_behind_a_ferry_and_a_quay_is_joined_once(self):
+        kept = self.NET + [ferry(3, 60), road(61, 62)]
+        landed = []
+        picked, joined, left = osm_roads.joiners(kept, [track(60, 61, m=40)], landed=landed)
+        self.assertEqual((picked, joined, left), ([(0, 0, 1)], 1, []))
+        self.assertEqual(landed, [40])
 
 
 if __name__ == '__main__':

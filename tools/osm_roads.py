@@ -9,11 +9,13 @@
 --public keeps drivable public roads, named service roads included, nothing closed to cars or
 tagged as an area. A route=ferry way that takes cars (motor_vehicle, motorcar or vehicle = yes,
 or ferry=<road class>, and no access tag against cars) is kept too, as the synthetic highway
-class 'ferry'. Where that leaves a road with no way to the rest,
+class 'ferry', and with --public so is one whose tags say nothing about cars and which ends
+on a kept road at both ends. Where that leaves a road with no way to the rest,
 the shortest chain of unnamed service ways and tracks that joins it is kept as well, up to
 5 km of them for one cut-off part, or as many km as the part has road when that is more.
 Of each such way only the stretch between the part and the net is kept, so the part hangs
-on the net at one point.
+on the net at one point. A ferry that ends on such a left-out way is landed the same way:
+the shortest of them from its end to a road is kept, up to 5 km.
 --cut-off writes every part the filter found off the net, joined or not, with its ways
 and the length of that chain in the extract; drive_check.py holds the card against it.
 --relations/--box clip ways to a region, grown by
@@ -45,6 +47,23 @@ def ferry_hw(tags):
     if tags.get('route') != 'ferry' or closed_to_cars(tags): return None
     if any(tags.get(k) == 'yes' for k in CAR_FERRY) or tags.get('ferry') in DRIVE: return 'ferry'
     return None
+
+
+def quiet_ferry(tags):
+    """A route=ferry way whose tags say nothing about cars either way."""
+    return tags.get('route') == 'ferry' and not tags.get('highway') and not ferry_hw(tags) and not closed_to_cars(tags)
+
+
+def road_ferries(quiet, net):
+    """The indexes of the quiet ferries that end on a kept road at both ends.
+
+    quiet is [(first node, last node)], net the kept ways as joiners() takes them. Of the
+    quiet ferries of Norway, Sweden, Finland and Denmark that do, the 2014 QY7 card has 30 of
+    39, and 427 of 478 of those tagged for cars; of the ones that end on no road it has 101 of
+    941. Mappers draw a car ferry from road to road and a passenger boat from pier to pier."""
+    ends = {r for pair in quiet for r in pair}
+    hit = {r for refs, _, road in net if road for r in refs if r in ends}
+    return [k for k, (a, b) in enumerate(quiet) if a != b and a in hit and b in hit]
 
 
 def all_ways(pbf):
@@ -106,7 +125,7 @@ JOIN_CAP_M = 5000    # left-out way a part may always take to reach the net
 JOIN_OPEN = OPEN | {'destination', 'customers'}
 
 
-def within_reach(road, chain, cap=JOIN_CAP_M):
+def within_reach(road, chain, cap: float = JOIN_CAP_M):
     """Whether a cut-off part with `road` metres of road is joined over `chain` metres of left-out way.
 
     Up to the cap always, and past it while the chain is no longer than the road it joins, so
@@ -117,13 +136,17 @@ def within_reach(road, chain, cap=JOIN_CAP_M):
 def joiner(tags, hw):
     """Whether a way the filter leaves out may join a cut-off road to the net.
 
-    A service way or a track, with no access tag that shuts out a car going there."""
-    if hw not in ('service', 'track') or tags.get('area') == 'yes': return False
+    A service way or a track, with no access tag that shuts out a car going there, and a
+    private road of any class: of the 226 private ways that alone lead to a cut-off part of
+    Finland's roads, the 2014 QY7 card has 180 as plain roads on its net and 37 not at all.
+    A way tagged no stays out."""
+    if tags.get('area') == 'yes': return False
     said = next((tags[k] for k in ACCESS if k in tags), None)
-    return said is None or said in JOIN_OPEN
+    if said == 'private': return hw in DRIVE or hw in ('service', 'track')
+    return hw in ('service', 'track') and (said is None or said in JOIN_OPEN)
 
 
-def joiners(kept, spare, cap=JOIN_CAP_M, every=None):
+def joiners(kept, spare, cap: float = JOIN_CAP_M, every=None, landed=None, land_cap=None):
     """(stretches of spare ways, parts joined, parts still cut off) for the kept net.
 
     kept is a list of (node ids, metres, is a road), spare one of (node ids, metres along the
@@ -138,7 +161,13 @@ def joiners(kept, spare, cap=JOIN_CAP_M, every=None):
 
     A part is (metres of road, metres of its chain, indices into kept); those still cut off
     come longest first. The chain is None where no spare way leads to the net at all. every,
-    a list, takes each part but the net, joined or not: what the extract says, whatever was picked."""
+    a list, takes each part but the net, joined or not: what the extract says, whatever was picked.
+
+    landed, a list, turns on the ferry ends: a kept way that is no road is a ferry, and where
+    one ends on no road, the shortest spare way from there to a road is kept too, up to the
+    cap. Where it ends on another ferry and no spare way, the line goes on over open water. The stock card lands every ferry on a road (4 loose ends on its Nordic
+    tiles, all at the edge of the tiles read). landed takes (metres, or None with no way within
+    the cap) per such end. land_cap is the cap for those ways where it is not the parts' cap."""
     import heapq
     import numpy as np
     ways = kept + spare
@@ -153,6 +182,7 @@ def joiners(kept, spare, cap=JOIN_CAP_M, every=None):
     if not len(met): met = np.array([-1], np.int64)
     at = np.minimum(np.searchsorted(met, ref), len(met) - 1)
     at[met[at] != ref] = -1                                          # every node of every way: the meeting node it is, or -1
+    spare_at = at[first[nk]:] if landed is not None else None
     at = at.tolist(); first = first.tolist()
 
     part = list(range(nk))
@@ -170,6 +200,7 @@ def joiners(kept, spare, cap=JOIN_CAP_M, every=None):
     for w in range(nk):
         if kept[w][2]: road[find(w)] += kept[w][1]
     if not road: return [], 0, []
+    quays = ferry_ends(kept, spare, at, first, spare_at, len(met), land_cap or cap, landed) if spare_at is not None else {}
     net = max(road, key=lambda r: road[r])
 
     # the search runs over meeting nodes; all those of one part are one place, since a kept way costs nothing
@@ -197,6 +228,7 @@ def joiners(kept, spare, cap=JOIN_CAP_M, every=None):
     parts = {r: (m, far.get(len(met) + r), members[r]) for r, m in road.items() if r != net}
     if every is not None: every += parts.values()
     kept_runs, joined = collections.defaultdict(set), set()
+    for v, runs in quays.items(): kept_runs[v] |= runs
     for r, (m, chain, _) in parts.items():
         if not within_reach(m, chain, cap): continue
         a = len(met) + r
@@ -214,6 +246,56 @@ def joiners(kept, spare, cap=JOIN_CAP_M, every=None):
         stretches.append((v, i, j))
     left = sorted((p for r, p in parts.items() if r not in joined), key=lambda p: -p[0])
     return sorted(stretches), len(parts) - len(left), left
+
+
+def ferry_ends(kept, spare, at, first, spare_at, n_met, cap, landed):
+    """{spare way: {(node, node) by place in the way}} on the shortest way from each loose ferry end to a road.
+
+    at holds, for every node of every way, the meeting node it is or -1; spare_at is its part
+    for the spare ways, as an array. One (metres or None) goes to landed for each loose end."""
+    import heapq
+    import numpy as np
+    nk = len(kept)
+    has_road, ferries = bytearray(n_met), collections.Counter()
+    for w in range(nk):
+        ks = at[first[w]:first[w + 1]]
+        if kept[w][2]:
+            for k in ks:
+                if k >= 0: has_road[k] = 1
+        else:
+            ferries.update(k for k in {ks[0], ks[-1]} if k >= 0)
+    # where lines meet on no road it is open water, unless a left-out way is there: then it is a quay
+    quay = set(np.unique(spare_at[spare_at >= 0]).tolist())
+    loose = [k for k, c in ferries.items() if not has_road[k] and (c == 1 or k in quay)]
+    # an end that is no meeting node touches nothing at all
+    landed += [None] * sum(1 for w in range(nk) if not kept[w][2] for i in {first[w], first[w + 1] - 1} if at[i] < 0)
+    if not loose: return {}
+    order = np.argsort(spare_at, kind='stable')
+    by_node = spare_at[order]
+    base = first[nk]
+    way_of = np.searchsorted(np.asarray(first[nk:], np.int64), order + base, side='right') - 1     # index into spare
+    runs = collections.defaultdict(set)
+    for end in loose:
+        best, before, heap, hit = {end: 0.0}, {}, [(0.0, end)], None
+        while heap:
+            d, k = heapq.heappop(heap)
+            if d > best[k]: continue
+            if has_road[k]: hit = k; break
+            lo, hi = np.searchsorted(by_node, [k, k + 1])
+            for pos, v in zip((order[lo:hi] + base).tolist(), way_of[lo:hi].tolist()):
+                seg, along, i = at[first[nk + v]:first[nk + v + 1]], spare[v][1], pos - first[nk + v]
+                for step in (-1, 1):
+                    j = i + step
+                    while 0 <= j < len(seg) and seg[j] < 0: j += step
+                    if not 0 <= j < len(seg): continue
+                    m = d + abs(along[j] - along[i])
+                    if m <= cap and m < best.get(seg[j], math.inf):
+                        best[seg[j]] = m; before[seg[j]] = (k, v, min(i, j), max(i, j)); heapq.heappush(heap, (m, seg[j]))
+        landed.append(None if hit is None else best[hit])
+        while hit in before:
+            hit, v, i, j = before[hit]
+            runs[v].add((i, j))
+    return runs
 
 
 DEST = ('destination', 'destination:ref', 'destination:int_ref', 'destination:ref:to', 'destination:street',
@@ -565,16 +647,25 @@ def cut_off_part(metres, chain, ways):
                 names=sorted({w[1]['name'] for w in ways if w[1].get('name')}), lines=[[list(p) for p in w[3]] for w in ways])
 
 
+def own_part(lines, inside):
+    """Whether a part of the extract has a way that starts or ends in the country."""
+    return any(inside(p) for pts in lines if pts for p in (pts[0], pts[-1]))
+
+
 def select(pbf, inside, cross, public=True, g=None, at_border=False, water=False, cut_off=None):
     import collections, osmium
     from array import array
     out, why, found = [], collections.Counter(), []
     net, spare = [], []      # (node ids, metres, is a road) of each kept way; the ways a joiner may be picked from
+    quiet = []               # the ferries road_ferries() decides on, once the roads are known
     class H(osmium.SimpleHandler):
         def way(self, w):
             t = w.tags
             hw = t.get('highway') or ferry_hw(t)
-            if hw is None: return
+            if hw is None:
+                if public and len(w.nodes) >= 2 and quiet_ferry(t):
+                    quiet.append((w.id, dict(t), [(n.lon, n.lat) for n in w.nodes if n.location.valid()], array('q', [n.ref for n in w.nodes])))
+                return
             r = keep(t, hw) if public else (None if hw in KEEP or hw == 'ferry' else 'not a road class')
             pts = [(n.lon, n.lat) for n in w.nodes if n.location.valid()]
             if r:
@@ -585,9 +676,16 @@ def select(pbf, inside, cross, public=True, g=None, at_border=False, water=False
             found.append((w.id, dict(t), hw, pts))
             if public: net.append((array('q', [n.ref for n in w.nodes]), _length(pts), hw != 'ferry'))
     H().apply_file(pbf, locations=True)
+    for k in road_ferries([(refs[0], refs[-1]) for _, _, _, refs in quiet], net):
+        wid, t, pts, refs = quiet[k]
+        found.append((wid, t, 'ferry', pts)); net.append((refs, _length(pts), False))
+        why['ferries with no word on cars kept, a road at both ends'] += 1
+    del quiet
     if spare:
         every = []
-        picked, joined, left = joiners(net, [(refs, _along(list(zip(xy[::2], xy[1::2])))) for _, _, _, xy, refs in spare], every=every)
+        landed = []
+        picked, joined, left = joiners(net, [(refs, _along(list(zip(xy[::2], xy[1::2])))) for _, _, _, xy, refs in spare],
+                                       every=every, landed=landed)
         for k, i, j in picked:
             wid, t, hw, xy, _ = spare[k]
             found.append((wid, t, hw, list(zip(xy[2 * i:2 * j + 2:2], xy[2 * i + 1:2 * j + 2:2]))))
@@ -597,8 +695,13 @@ def select(pbf, inside, cross, public=True, g=None, at_border=False, water=False
         why['parts still cut off'] = len(left)
         why['km of road still cut off'] = round(sum(p[0] for p in left) / 1000)
         why['of them with no way in at all'] = sum(p[1] is None for p in left)
+        why['ferry ends joined to a road'] = sum(m is not None for m in landed)
+        why['ferry ends left on no road'] = sum(m is None for m in landed)
+        why['longest way kept to land a ferry, m'] = round(max((m for m in landed if m is not None), default=0))
         if cut_off is not None:
-            cut_off += [cut_off_part(m, chain, [found[k] for k in ws]) for m, chain, ws in every]   # found[k] is net[k]
+            # found[k] is net[k]; cut at the border, an extract's roads past it are the next country's to list
+            cut_off += [cut_off_part(m, chain, [found[k] for k in ws]) for m, chain, ws in every
+                        if not at_border or own_part([found[k][3] for k in ws], inside)]
     del net, spare
     # the piers need every way at once, so the cut waits until the file is read
     landing = landings([(pts, hw) for _, _, hw, pts in found if pts], inside) if g is not None and not at_border else set()

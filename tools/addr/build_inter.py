@@ -9,9 +9,12 @@ position is a point of both shapes and lands on the junction.
 
 The card keeps its ICODE area tree. A street's ladder at a junction is the ladder of the
 nearest record of the same name in the card's own INTER file within NEAR_KM, else the
-ladder of the nearest record of any name: the tree has no geometry of its own.
+ladder of the nearest record of any name: the tree has no geometry of its own. With
+--addr-dir the ladder the addr step's street file has for the street in that parcel comes
+first, so the crossing list and the street list agree on a street's town.
 
     build_inter.py OUTDIR --profile NAME --card CARD.img --tiles TILE.DAT ... [--roads roads.json]
+                   [--addr-dir ADDR_OUTDIR]
 
 Writes INTER<ordinal + 1>.DAT, as a .cmp/.ind pair when the card stores it packed, and
 card.json naming what goes on the card.
@@ -30,6 +33,7 @@ TOOLS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS / 'addr'))
 import addr_links  # noqa: E402
+import addre_io  # noqa: E402
 import card_pack  # noqa: E402
 import clarion_format  # noqa: E402
 import clarion_profile  # noqa: E402
@@ -115,7 +119,7 @@ class Ladders:
         self.plane = addr_links.Plane([lon for _, lon in pts], [lat for lat, _ in pts])
         self.tree = STRtree(self.plane.points([lon for _, lon in pts], [lat for lat, _ in pts]))
 
-    def __call__(self, name, p):
+    def __call__(self, name, p, code=None):
         if name in self.byname:
             arr, lvs = self.byname[name]
             d = self.np.hypot((arr[:, 0] - p[0]) * 111.2, (arr[:, 1] - p[1]) * 111.2 * math.cos(math.radians(p[0])))
@@ -133,9 +137,38 @@ class StreetLadders:
         from build_point import StreetLadders as S
         self.s = S(path)
 
-    def __call__(self, name, p):
+    def __call__(self, name, p, code=None):
         lv = self.s.on_street(name, p[0], p[1], NEAR_KM)
         return (lv, 'name') if lv is not None else (self.s(p[0], p[1]), 'near')
+
+
+class AddressLadders:
+    """Ladders for a card that keeps its tree and has a street file of ours: a street has the
+    ladder the street file gives it in the crossing's parcel, so a crossing is found under
+    the town its street is found under. A street the file lacks there takes the ladder of
+    its nearest addresses, then the card's ladder for its name, then that of the nearest
+    addresses of any street."""
+
+    def __init__(self, folder, name, card, fmt):
+        self.streets, self.card = StreetLadders(Path(folder) / 'street_ladders.json'), card
+        self.filed = collections.defaultdict(set)       # (street, parcel code): its ladders
+        street = lv = None
+        for r in addre_io.Addre((Path(folder) / name).read_bytes()).names:
+            f = addre_io.parse_name_record(r, fmt)
+            if f['name'] is not None:
+                street, lv = f['name'], tuple(f['levels'])
+            self.filed[(street, f['lat'], f['lon'])].add(lv)
+
+    def __call__(self, name, p, code=None):
+        near = self.streets.s.on_street(name, p[0], p[1], NEAR_KM)
+        filed = self.filed.get((name,) + tuple(code or ()))
+        if filed:
+            # several settlements list the street here: the one its nearest addresses went to
+            return (near if near in filed else min(filed)), 'street file'
+        if near is not None:
+            return near, 'address'
+        lv, how = self.card(name, p)
+        return (lv, 'card') if how == 'name' else (self.streets.s(p[0], p[1]), 'near')
 
 
 class Stats(TypedDict):
@@ -153,7 +186,7 @@ def build(nodes, ladders, codec):
 
     def ladder(name, key):
         if (name, key) not in cache:
-            lv, h = ladders(name, point_ll(*key))
+            lv, h = ladders(name, point_ll(*key), key[:2])
             cache[(name, key)] = lv
             how[h] += 1
         return cache[(name, key)]
@@ -205,6 +238,8 @@ def main():
     ap.add_argument('--card', required=True, help='the base card image; read for ICODE001.DAT and its INTER file')
     ap.add_argument('--tiles', nargs='+', required=True)
     ap.add_argument('--streets', help="the addr step's street_ladders.json (a tree written anew): ladders from the addresses")
+    ap.add_argument('--addr-dir', help="the addr step's folder on a card that keeps its tree: a street's ladder "
+                    "is the one its street file has")
     ap.add_argument('--roads', help='roads.json of the rebuilt roads: its names with a colon keep it')
     a = ap.parse_args()
     P = clarion_profile.load(a.profile)
@@ -222,7 +257,8 @@ def main():
     for t in a.tiles:
         for k, v in tile_nodes(t, colon, P.country).items():
             nodes[k] |= v
-    ladders = StreetLadders(a.streets) if a.streets else Ladders(old)
+    ladders = (StreetLadders(a.streets) if a.streets else
+               AddressLadders(a.addr_dir, 'ADDRE%03d.DAT' % (ordinal + 1), Ladders(old), fmt) if a.addr_dir else Ladders(old))
     keys, rows, firsts, seconds, st = build(nodes, ladders, fmt.codec)
     if not firsts:
         raise SystemExit('no two named roads meet in the tiles')

@@ -21,6 +21,10 @@ sec4 = true                # section 4 on the rebuilt tile: signposts, and the r
 signposts = true           # direction signs at exits and lanes at junctions, from the OSM destination and turn:lanes tags
 inter = true               # intersection search written from the rebuilt roads
 point = true               # POI search: OSM facilities and the card's settlements, on the rebuilt roads
+poi_genres = "eu2011"   # petrol stations, shops, banks and the like, under the codes the card files them by
+frway = true               # Destination > M-way Entrance/Exit lists today's ramps; the card's own point at its 2014 roads
+frway_refs = "^(E[0-9]+|[0-9]+)$"   # the card lists numbered roads and E roads: 4 and E75 for one ramp
+frway_names = "road"       # 7(KOIVUKYLÄNTIE): the exit number and the road the ramp leads to, as the card names them
 
 [source]
 osm = "build/finland-latest.osm.pbf"
@@ -67,6 +71,18 @@ lift_routes = []           # route numbers that go on level 4 whatever their cla
 # on the 2014 card (65 km, with Norway's 92 beyond); it is no E-road and its number comes late.
 level5_routes = ["92"]
 speed_unit = "km/h"
+
+# Parts over 5 km with no way in by car, by one of their ways (see iceland.toml).
+[roads.cut_off_named]
+299628519 = "19.9 km at 61.75N 28.62E: OSM has no road or ferry to it"
+435024338 = "18.5 km at 62.86N 26.21E: OSM has no road or ferry to it"
+170980750 = "15.1 km at 60.18N 22.10E: OSM has no road or ferry to it"
+266133200 = "12.3 km at 60.34N 26.19E: OSM has no road or ferry to it"
+515921241 = "10.5 km at 63.00N 25.84E: the way in is a foot or cycle way"
+121380759 = "7.4 km at 61.76N 26.71E: OSM has no road or ferry to it"
+379339218 = "7.3 km at 61.84N 30.06E: OSM has no road or ferry to it"
+524006235 = "5.2 km at 59.98N 23.91E: OSM has no road or ferry to it"
+302627228 = "5.0 km at 61.95N 29.51E: OSM has no road or ferry to it"
 
 [addr]
 # source = "register": the address CSV at [data] addresses, in the layout `register` names.

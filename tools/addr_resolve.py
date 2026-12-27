@@ -23,14 +23,19 @@ own tile, finds that record, and checks every group:
     joined     a street's ranges of one parity run on, each starting two above the one
                before: 98.1% of the factory's, pass at 90% of a file's (--joined SHARE
                for a source that does not know every house, such as OSM)
+    apart      a house number lies on one link of its street: all but 6.2% of a file's,
+               the share on the factory card's worst file (Sweden; Finland's is 0.2%)
 
 Reads tiles with clarion_tile.read_tile, so it is for our own cards: whole parcels only.
 --only checks the named files, for a card that keeps factory address files beside ours.
 --place-streets names a JSON list of the place names build_addr_country.py filed village
 addresses under ([addr] place_streets): a record of one of those names may lie on a road
 that has no label at all, and nowhere else but on a road of its own name.
+--other-names names the JSON object build_addr_country.py wrote of the streets it listed on
+the road of their name in the other language: such a record may lie on those labels only.
 
-    addr_resolve.py CARD.img [--verbose] [--place-streets FILE] [--joined 0.9] [--country N] [--only ADDRE007.DAT ...]
+    addr_resolve.py CARD.img [--verbose] [--place-streets FILE] [--other-names FILE] [--joined 0.9] [--country N]
+                    [--only ADDRE007.DAT ...]
 
 CARD.img may be a folder laid out as the card. --country N adds: every group is on a road of
 that country (the shape's names item), for a cell two countries share.
@@ -128,9 +133,10 @@ def parcel_shapes(card, tile, code, rec):
     return got
 
 
-def resolve(card, rec, street, place_streets=frozenset()):
+def resolve(card, rec, street, place_streets=frozenset(), other_names=None):
     """[(group, outcome dict)] and a list of failures for one name record. place_streets: the
-    names a road without a label may carry."""
+    names a road without a label may carry. other_names: {street: the labels it may lie on},
+    for a street listed on the road of its name in the other language."""
     rc = code_rc(rec['lat'], rec['lon'])
     if rc is None: return [], ['sub-parcel code %04x %04x not handled' % (rec['lat'], rec['lon'])]
     row, col = rc; out = []; bad = []; seg = []; segs = [seg]
@@ -163,7 +169,7 @@ def resolve(card, rec, street, place_streets=frozenset()):
         label = s['label']
         parts = {p.strip().upper() for p in shape_index.label_name(label).split(':')}
         name = shape_index.label_text(street.upper())
-        if name not in parts and not (not label and name in place_streets):
+        if name not in parts and not (not label and name in place_streets) and not parts & set((other_names or {}).get(name, ())):
             bad.append('group %s: shape label %r' % (g, label))
         if (flag == 0x40) != (role[0] in ('start', 'end')): bad.append('group %s: flag 0x%02x on a %s' % (g, flag, role[0]))
     if out and len(out) == len(rec['refs']):
@@ -210,12 +216,19 @@ def layout(rec, rows):
 JOINED = 0.9      # the share of same-parity neighbours that must join; the factory's is 0.981
 
 
+# The share of a street's numbers that two links may hold. The 2014 QY7 card: Finland 0.21%,
+# Denmark 1.33%, Norway 3.01%, Sweden 6.15%.
+TWICE = 0.062
+TWO_PARITY = (0x64, 0x68)     # a side numbered 1, 2, 3
+
+
 class Streets:
     """What a file's records must agree on beyond their own bytes."""
 
     def __init__(self):
         self.bare = None
         self.links, self.runs, self.pairs, self.joined = {}, {}, 0, 0
+        self.spans, self.numbers, self.twice = {}, 0, 0
 
     def add(self, rec, street):
         """Failures of one name record, taken in file order."""
@@ -232,9 +245,15 @@ class Streets:
         link = (street, rec['lat'], rec['lon'], tuple(rec['refs']))
         if self.links.setdefault(link, rec['items']) != rec['items']:
             bad.append('other numbers than the same link holds under another settlement')
-        for _, first, last in items:
+        for side, first, last in items:
             if first % 2 == last % 2:
                 self.runs.setdefault(first % 2, []).append((min(first, last), max(first, last)))
+            lo, hi = min(first, last), max(first, last)
+            for parity in (0, 1):
+                if side in TWO_PARITY or lo % 2 == parity:
+                    a, b = lo + (lo - parity) % 2, hi - (hi - parity) % 2
+                    if a <= b:
+                        self.spans.setdefault(parity, []).append((a, b, link))
         return bad
 
     def close(self):
@@ -242,11 +261,36 @@ class Streets:
             run.sort()
             self.pairs += len(run) - 1
             self.joined += sum(b[0] - a[1] == 2 for a, b in zip(run, run[1:]))
-        self.runs = {}
+        for spans in self.spans.values():
+            one, two = held(spans)
+            self.numbers += one
+            self.twice += two
+        self.runs, self.spans = {}, {}
 
     def ok(self, share=JOINED):
         self.close()
         return self.joined >= share * self.pairs
+
+    def apart(self, share=TWICE):
+        self.close()
+        return self.twice <= share * self.numbers
+
+
+def held(spans):
+    """(numbers in a span, numbers in the spans of two links or more) of [(low, high, link)]
+    of one parity."""
+    ends = sorted([(lo, 1, link) for lo, _, link in spans] + [(hi + 2, 0, link) for _, hi, link in spans],
+                  key=lambda e: e[:2])
+    live, one, two, was = {}, 0, 0, 0
+    for at, start, link in ends:
+        if live:
+            one += (at - was) // 2
+            two += (at - was) // 2 * (len(live) > 1)
+        live[link] = live.get(link, 0) + (1 if start else -1)
+        if not live[link]:
+            del live[link]
+        was = at
+    return one, two
 
 
 def take_country(argv):
@@ -262,6 +306,12 @@ def main(argv):
         i = argv.index('--place-streets')
         with open(argv[i + 1]) as f:
             place_streets = frozenset(json.load(f))
+        del argv[i:i + 2]
+    other_names = None
+    if '--other-names' in argv:
+        i = argv.index('--other-names')
+        with open(argv[i + 1]) as f:
+            other_names = json.load(f)
         del argv[i:i + 2]
     share = JOINED
     if '--joined' in argv:
@@ -281,7 +331,7 @@ def main(argv):
             rec = addre_io.parse_name_record(r, a.fmt)
             street = rec['name'] if rec['name'] is not None else last
             last = street
-            out, bad = resolve(card, rec, street, place_streets)
+            out, bad = resolve(card, rec, street, place_streets, other_names)
             bad += layout(rec, rows.get(i, ()))
             bad += streets.add(rec, street)
             n += 1; good += not bad
@@ -294,7 +344,10 @@ def main(argv):
         print('%s: %d of %d street records resolve' % (fn, good, n))
         joined = streets.ok(share)
         print('%s: %d of %d same-parity neighbours join (%s at %d%%)' % (fn, streets.joined, streets.pairs, 'PASS' if joined else 'FAIL', 100 * share))
-        total += n; ok += good; whole &= joined
+        apart = streets.apart()
+        print('%s: %d of %d house numbers lie on two links or more, %.2f%% (%s at %.1f%%)'
+              % (fn, streets.twice, streets.numbers, 100 * streets.twice / max(streets.numbers, 1), 'PASS' if apart else 'FAIL', 100 * TWICE))
+        total += n; ok += good; whole &= joined and apart
     good = total and ok == total and whole
     print('all: %d of %d (%s)' % (ok, total, 'PASS' if good else 'FAIL'))
     return 0 if good else 1

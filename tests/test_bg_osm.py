@@ -366,6 +366,20 @@ class TestLabelOrder(unittest.TestCase):
         museums = [('p_museum', self.at(5, 1000, 1000), 'Muzeum Morza'), ('p_museum', self.at(5, 1000, 500), 'Muzeum Wsi')]
         self.assertEqual(self.added(museums, d)[5], [b'BALTYK', b'WIELKIE', b'MUZEUM MORZA'])
 
+    def test_a_town_and_an_airport_name_cross_as_on_the_stock_qy7_card(self):
+        airport = ('p_airport', self.at(5, 700, 1000), 'Lotnisko Bardzo Dlugie')
+        town = ('town', self.at(5, 1000, 1000), 'Malmo', {})
+        self.assertEqual(self.added([airport, town])[5], [b'LOTNISKO BARDZO DLUGIE', b'MALMO'])
+        village = ('village', self.at(5, 1000, 1000), 'Wioska', {})
+        self.assertEqual(self.added([airport, village])[5], [b'LOTNISKO BARDZO DLUGIE'])
+
+    def test_a_town_is_not_left_out_for_a_village_the_card_names(self):
+        d = tile({(3, 5): record({}, [(0x5068, 0x4800, 1000, 1000, b'BREIDMOEN')], col=5)})
+        town = ('town', self.at(5, 1000, 1000), 'Rognan', {})
+        village = ('village', self.at(5, 1000, 1000), 'Kalmo', {})
+        self.assertEqual(self.added([town], d)[5], [b'BREIDMOEN', b'ROGNAN'])
+        self.assertEqual(self.added([village], d)[5], [b'BREIDMOEN'])
+
     def test_a_place_of_another_file_counts(self):
         # only parcel (3, 4) is in the file; the town across the line is planned all the same
         d = tile({(3, 4): record({})})

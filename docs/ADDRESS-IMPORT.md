@@ -159,12 +159,20 @@ rebuilt roads. The `ADDRE` file is built like this:
 - a Ryhti row with a Swedish name as well is found under both names, as the factory file
   lists MANNERHEIMINTIE and MANNERHEIMVÄGEN. The factory labels such a road
   `MANNERHEIMINTIE:MANNERHEIMVÄGEN`; ours carry OSM's `name` alone, so the name not on the
-  label is left out and listed in `addr_other_language.json`;
+  label gets the same rows on the same links as the one that is. `addr_other_language.json`
+  lists those names, and `other_names.json` tells `addr_resolve.py` which label each may
+  lie on;
 - a street gets one row per road link with the house numbers along it, as
   `--house-ranges ALL` writes for Iceland, or a plain row when it has no numbers. A row
   holds both sides of its link, the right side first, each as the number at the link's
   first end and the number at its last. That is the factory's layout, read off the Finnish
   files of the 2014 QY7 and QY8 cards;
+- a side of a row takes every number from its lowest to its highest, so a row must not
+  reach over the numbers of the next link. A filled number stops at another link's houses;
+  one that lands beside houses of the other parity crosses the road or is left out; and a
+  link whose two ends of the numbering share a side (a ring road, a cul-de-sac's end)
+  gets them one to a side. The factory writes that last form on 14.7% of Denmark's rows.
+  `addr_resolve.py` fails a file with over 6.2% of its numbers on two links;
 - a row runs from one junction to the next. Where a parcel line cuts the link, the row
   goes on in the next parcel behind a hop group (0x40 north, 0x50 east, 0x60 south, 0x70
   west). The factory does not end a row on the line (8 of 10,903 two-group rows under
