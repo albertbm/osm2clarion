@@ -3,6 +3,7 @@
 """Take the search files of countries whose roads a build removed off the card.
 
     stale_search.py CARD.img --listed ISO,ISO --tiles FACTORY_TILE.DAT ... [--dry-run]
+    stale_search.py CARD.img --files N,N [--kinds ADDRE,POINT,FRWAY] [--dry-run]
 
 A build that joins countries rebuilds whole cells. A country that shares one of them and is
 not built loses its roads there, and its street, crossing, POI and motorway exit files still
@@ -10,6 +11,10 @@ point at them. The countries are read from the cells' factory tiles: words 20 to
 level-1 road record that draws a road and not only a ferry line. For each one not in --listed
 its ADDRE, INTER, POINT and FRWAY files in REFER001 are deleted, with their index rows. The area tree and the
 postcode files point at no road and stay.
+
+--files is for a North American card, which has one file for each state (ADDRE025 is Hawaii's).
+--kinds narrows what goes: an INTER file has no road references and can stay. The CMP.LST
+entries go with the files.
 """
 import os
 import struct
@@ -55,20 +60,36 @@ def tile_countries(path):
     return out
 
 
-def stale_files(names, ordinals):
+def stale_files(names, ordinals, kinds=KINDS):
     """The REFER001 file names of the search kinds that belong to the ordinals."""
-    want = {'%s%03d.DAT' % (k, o + 1) for k in KINDS for o in ordinals}
+    want = {'%s%03d.DAT' % (k, o + 1) for k in kinds for o in ordinals}
     return sorted(n for n in names if (n[:-4] if n.endswith(('.cmp', '.ind')) else n) in want)
+
+
+def unlisted(lst, gone):
+    """CMP.LST without the entries of deleted .cmp files, the rest as it was; None when none is listed."""
+    drop = {b'\\SystemSD\\REFER001\\' + n[:-4].encode('ascii') for n in gone if n.endswith('.cmp')}
+    rows = lst.split(b'\0')
+    kept = [r for r in rows if r not in drop]
+    return b'\0'.join(kept) if len(kept) != len(rows) else None
 
 
 def main(argv):
     dry = '--dry-run' in argv
     if dry: argv.remove('--dry-run')
-    if '--listed' not in argv or '--tiles' not in argv: raise SystemExit(__doc__)
-    i = argv.index('--listed'); listed = {int(v) for v in argv[i + 1].split(',')}; del argv[i:i + 2]
-    i = argv.index('--tiles'); tiles = argv[i + 1:]; del argv[i:]
+    kinds = KINDS
+    if '--kinds' in argv:
+        i = argv.index('--kinds'); kinds = tuple(argv[i + 1].split(',')); del argv[i:i + 2]
+        if set(kinds) - set(KINDS): raise SystemExit('--kinds takes %s' % ', '.join(KINDS))
+    numbers, found = None, set()
+    if '--files' in argv:
+        i = argv.index('--files'); numbers = sorted({int(v) for v in argv[i + 1].split(',')}); del argv[i:i + 2]
+    elif '--listed' not in argv or '--tiles' not in argv: raise SystemExit(__doc__)
+    else:
+        i = argv.index('--listed'); listed = {int(v) for v in argv[i + 1].split(',')}; del argv[i:i + 2]
+        i = argv.index('--tiles'); tiles = argv[i + 1:]; del argv[i:]
+        found = set().union(*(tile_countries(t) for t in tiles)) - listed
     img, = argv
-    found = set().union(*(tile_countries(t) for t in tiles)) - listed
     with fatread.Fat32(img) as fs:
         try:
             ic = fs.read('/REFER001/ICODE001.DAT')
@@ -77,13 +98,17 @@ def main(argv):
         names = [p.strip('/').split('/')[1] for p, sz, _, _ in fs.walk()
                  if sz is not None and p.strip('/').startswith('REFER001/')]
     ordinals = {}
-    for iso in sorted(found):
-        try:
-            ordinals[icode_io.iso_ordinal(ic, iso)] = iso
-        except KeyError:
-            print('country %d is in the cells and has no search files on the card' % iso)
-    gone = stale_files(names, ordinals)
-    print('countries sharing the rebuilt cells and not built: %s' % (', '.join(map(str, sorted(ordinals.values()))) or 'none'))
+    if numbers is not None:
+        ordinals = {n - 1: n for n in numbers}
+        print('search files of the rebuilt area: %s of %s' % (', '.join(kinds), ', '.join('%03d' % n for n in numbers)))
+    else:
+        for iso in sorted(found):
+            try:
+                ordinals[icode_io.iso_ordinal(ic, iso)] = iso
+            except KeyError:
+                print('country %d is in the cells and has no search files on the card' % iso)
+        print('countries sharing the rebuilt cells and not built: %s' % (', '.join(map(str, sorted(ordinals.values()))) or 'none'))
+    gone = stale_files(names, ordinals, kinds)
     for n in gone:
         if dry: print('would delete REFER001/%s' % n)
     if gone and not dry:
@@ -97,8 +122,11 @@ def main(argv):
         have = {n for n, _, _ in drstr_add.children(drs, rec)}
         rows = {n[:-4] if n.endswith('.cmp') else n for n in gone if not n.endswith('.ind')} & have
         if rows: ed.write('', 'DRSTR001.DAT', drstr_add.remove(drs, 'REFER001', sorted(rows)))
+        if numbers is not None:
+            lst = unlisted(ed_read(ed, '', 'CMP.LST'), gone)
+            if lst is not None: ed.write('', 'CMP.LST', lst)
         ed.close()
-    print('%d files of %d countries %s' % (len(gone), len(ordinals), 'would go' if dry else 'deleted'))
+    print('%d files of %d %s %s' % (len(gone), len(ordinals), 'countries' if numbers is None else 'areas', 'would go' if dry else 'deleted'))
 
 
 if __name__ == '__main__':
