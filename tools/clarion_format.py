@@ -337,6 +337,73 @@ FORMATS = {f.name: f for f in (X08_03, X08_02)}
 DEFAULT = X08_03
 
 
+# The North American QY8 database is X08-03 with two other header values, the same on all 117 tiles
+# and the coarse file of the 2014 card. O2C_MARKET passes the market to tools that take no profile.
+MARKET_ENV = 'O2C_MARKET'
+MARKET_CONSTS = {'usa': {0x182: '26ff', 0x5d4: '0f0f'}}
+_EUR_CONSTS = dict(X08_03.consts)
+MARKET = ''
+
+
+def market(name):
+    """Turn a market's header values on, or back to the European ones for '' / None."""
+    global MARKET
+    name = name or ''
+    if name and name not in MARKET_CONSTS:
+        raise ValueError('unknown market %r (known: %s)' % (name, ', '.join(MARKET_CONSTS)))
+    MARKET = name
+    X08_03.consts.clear()
+    X08_03.consts.update(_EUR_CONSTS)
+    X08_03.consts.update(MARKET_CONSTS.get(name, {}))
+    if name:
+        os.environ[MARKET_ENV] = name
+    else:
+        os.environ.pop(MARKET_ENV, None)
+
+
+# The time zone of a level-1 road record. The low byte of words 5 and 19 is the offset from UTC in
+# quarter hours, with 0x80 set west of Greenwich: 04 in Spain, 00 in Portugal, a8 in Hawaii.
+# Daylight saving is 0x0004 in word 3 and 0x80 in a link's class word; Arizona's parcels have neither.
+ZONE_ENV = 'O2C_ZONE'
+_EUR_ZONE = (X08_03.shape_w3, X08_03.shape_w5, X08_03.shape_w19, X08_03.class_flag)
+
+
+def zone_words(hours, daylight_saving):
+    """(word 3 bits, word 5, word 19, class word bit) for an offset from UTC in hours."""
+    q = round(abs(hours) * 4)
+    if not 0 <= q < 0x80:
+        raise ValueError('utc_offset %r is out of range' % hours)
+    z = q | (0x80 if hours < 0 else 0)
+    return (4 if daylight_saving else 0), 0x8000 | z, 0x8100 | z, (0x80 if daylight_saving else 0)
+
+
+def zone(hours=None, daylight_saving=True):
+    """Set the time zone words of X08-03 road records, or put the European ones back for None."""
+    if hours is None:
+        words = _EUR_ZONE
+        os.environ.pop(ZONE_ENV, None)
+    else:
+        words = zone_words(hours, daylight_saving)
+        os.environ[ZONE_ENV] = '%s,%d' % (hours, bool(daylight_saving))
+    X08_03.shape_w3, X08_03.shape_w5, X08_03.shape_w19, X08_03.class_flag = words
+
+
+# what a parent build put in the environment: a profile that names neither goes back to these
+ENV_MARKET, ENV_ZONE = os.environ.get(MARKET_ENV, ''), os.environ.get(ZONE_ENV, '')
+
+
+def inherited_zone():
+    if ENV_ZONE:
+        hours, dst = ENV_ZONE.split(',')
+        zone(float(hours), dst == '1')
+    else:
+        zone(None)
+
+
+market(ENV_MARKET)
+inherited_zone()
+
+
 def get(name):
     if name not in FORMATS:
         raise SystemExit('unknown map format %r (known: %s)' % (name, ', '.join(FORMATS)))
