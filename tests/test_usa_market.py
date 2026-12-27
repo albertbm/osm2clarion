@@ -68,6 +68,11 @@ class TestMarket(unittest.TestCase):
         P = clarion_profile.Profile({'roads': {'utc_offset': -10, 'daylight_saving': False}})
         self.assertEqual((P.fmt.shape_w3, P.fmt.shape_w5, P.fmt.shape_w19, P.fmt.class_flag), (0, 0x80a8, 0x81a8, 0))
 
+    def test_iceland_keeps_greenwich_time_all_year(self):
+        self.addCleanup(reset)
+        P = clarion_profile.load('iceland')
+        self.assertEqual((P.fmt.shape_w3, P.fmt.shape_w5, P.fmt.shape_w19, P.fmt.class_flag), (0, 0x8000, 0x8100, 0))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -481,6 +481,8 @@ class TestAreaStrip(unittest.TestCase):
 
 
 class TestQY7Roads(unittest.TestCase):
+    def setUp(self):
+        clarion_format.zone(None)     # another test may have loaded iceland's clock
 
     NODES = [(100, 200), (300, 400), (500, 600), (700, 800)]
     # three links meet at node 1

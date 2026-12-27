@@ -1014,6 +1014,9 @@ class TestLabelBands(unittest.TestCase):
 class TestRoadGraph(unittest.TestCase):
     """rd_encode writes a section-2 record, clarion_rd reads it back."""
 
+    def setUp(self):
+        clarion_format.zone(None)     # another test may have loaded iceland's clock
+
     NODES = [(100, 200), (900, 240), (1500, 1800), (300, 1000)]
     LINKS = [(0, 1, 850), (1, 2, 1600), (0, 3, 700)]
 
@@ -1345,6 +1348,9 @@ class TestRoadHeader(unittest.TestCase):
 
 class TestRoadShapes(unittest.TestCase):
     """fa_encode writes the record the renderer draws, checked here against GEOMETRY.md's layout."""
+
+    def setUp(self):
+        clarion_format.zone(None)     # another test may have loaded iceland's clock
 
     NODES = [(100, 200), (900, 240), (1500, 1800)]
     CHAIN = [(1, 0, 1, [(300, 210), (600, 225)]), (2, 1, 2, [(1100, 900)])]

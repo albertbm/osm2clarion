@@ -10,6 +10,9 @@ def link(hw, d, junction=None):
 
 
 class LinkCode(unittest.TestCase):
+    def setUp(self):
+        clarion_format.zone(None)     # another test may have loaded iceland's clock
+
     def tearDown(self):
         fa_encode.FMT = clarion_format.DEFAULT
 
