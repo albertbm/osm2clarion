@@ -520,11 +520,12 @@ def build_level(child: Layer, level: Literal[4, 5], origin: Parcel, country: int
 
 
 def directory(level: int, records: dict[Parcel, LevelRec], origin: Parcel, box: tuple[int, int, int, int], fmt=clarion_format.DEFAULT) -> lev_file.LevDir:
-    n = {4: 44, 5: 11}[level]
+    side = {4: 2, 5: 8}[level]      # meshes a parcel; the box is 88 meshes a side in Europe, 120 in North America
+    nrows, n = (box[0] - box[1]) // side, ((box[3] - box[2]) & 0xffff) // side
     two = two_records(fmt, level)
     rows = []
     npairs = 2 * n if two else n
-    for row in range(n):
+    for row in range(nrows):
         recs: list[lev_file.LevRec | None] = [None] * npairs
         for col in range(n):
             if (row, col) in records:
@@ -687,7 +688,8 @@ def build(ways, profile, l2_tiles: Sequence[str], bbox=None,
         words = fill_coarse_words(l2_tiles, upper)
         patch_l2_flags(l2_tiles, flags)
     fmt = profile.fmt
-    box = (origin[0] + 88, origin[0], (origin[1] - fmt.x_base) & 0xffff, (origin[1] + 88 - fmt.x_base) & 0xffff)
+    my, mx = profile.coarse_meshes
+    box = (origin[0] + my, origin[0], (origin[1] - fmt.x_base) & 0xffff, (origin[1] + mx - fmt.x_base) & 0xffff)
     dirs = {4: directory(4, r4, origin, box, fmt), 5: directory(5, r5, origin, box, fmt)}
     stats = GraphStats(
         counts={4: (len(r4), sum(len(r['nodes']) for r in r4.values()), sum(len(r['links']) for r in r4.values())),

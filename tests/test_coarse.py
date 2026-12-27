@@ -535,7 +535,7 @@ class TestSealOverTheCutCells(unittest.TestCase):
     def lev(self):
         import clarion_format
         rec = TestSealSeams.record(self, 5)     # in column 1, with an edge entry west into column 0
-        D = dict(box=(0, 88, 936, 0), cols=11, rows=[[None, rec] + [None] * 9])
+        D = dict(box=(176, 88, 936, 1024), cols=11, rows=[[None, rec] + [None] * 9])   # one row of 88 meshes, 11 columns of 8
         return dict(fmt=clarion_format.DEFAULT, sections=[dict(id=1, levels=[]), dict(id=2, levels=[dict(level=4, typ=0, dirs=[D])])])
 
     def sealed(self, cells):

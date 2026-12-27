@@ -194,8 +194,9 @@ def parcel_in_cells(level, D, row, col, squares, x_base):
     stored less 1024 at levels 4 and 5 only); level 6 is never cut."""
     if level not in (3, 4, 5):
         return False
-    meshes = clarion_bg.LEVELS[level]['dir_meshes']
-    h, w = meshes / len(D['rows']), meshes / D['cols']
+    # the box is the directory's own extent: 88 meshes a side in Europe, 120 in North America
+    y1, _, x0, x1 = D['box']
+    h, w = (y1 - D['box'][1]) / len(D['rows']), ((x1 - x0) & 0xffff) / D['cols']
     y0, x0 = D['box'][1] + row * h, ((D['box'][2] + x_base) & 0xffff) + col * w
     return any(y0 < cy + 8 and cy < y0 + h and x0 < cx + 8 and cx < x0 + w for cy, cx in squares)
 
