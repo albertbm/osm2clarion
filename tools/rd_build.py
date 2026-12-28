@@ -2138,6 +2138,7 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
             tops = [0 if n == most else 1 if n == most - 1 else None for n in above]
         out[pc] = rd_encode.build_record_edges(level, pc[0], pc[1], pc[2], pc[3], nodes, links, edges,
                                                integrated=integrated, tops=tops,
+                                               link_countries=[link_country(l) for l in P['links']],
                                                classes=[l[5] for l in P['links']],
                                                speeds=[rd_encode.travel_kmh(l[5], l[7], SPEED_UNIT) for l in P['links']],
                                                regs=(regs or {}).get(pc), country=here,

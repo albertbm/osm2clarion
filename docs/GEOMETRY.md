@@ -293,8 +293,8 @@ parcels that have a road graph (37 of 37 on Pantelleria, 42,077 of 45,154 in the
 `(w7, w8)` = geometry unit at dword 11 (length in dwords), `(w17, w18)` = the tail table:
 `0004 N ffff 0000 x3` then N run items, each `(count << 8) | 1` with count at most 127
 (shapes + links chunked at 127, factory's own rule), padded to a dword - a 5-dword tail
-while shapes + links stays at or under 254, longer above that. w19 `0x8104`, w20 `0x017c`. The
-geometry unit: u16 (unknown count), twelve `(offset in dwords from the unit start, shape
+while shapes + links stays at or under 254, longer above that. w19 is the time zone (below), w20 the
+country. The geometry unit: u16 (unknown count), twelve `(offset in dwords from the unit start, shape
 count)` layer pairs, a pad word, the shapes. Layer 5 holds roads, layer 0 ferries. A shape
 is a chain of consecutive link ids along one way: `u16 length in words (itself included)`,
 `0x8000 | points` (sometimes with 0x4000), `0x8000`, `0004 000c 8004` (or `0144 ffff 8004`),
@@ -308,6 +308,18 @@ are absolute parcel coordinates. Curves are the shape points; the graph only has
 On a unit (24 Sep 2026): one street drew from 200 m to 50 m with one shape per link in the
 single-link form (start node, `1031 0100 id`, end point flagged 0x7000, trailer 0). A chained
 form that put first-point and link-end flags on the same point drew lines off the parcel.
+
+The time zone (QY8, measured 28 Dec 2026 on the 52 tiles of a stock European card, level 1). The low
+byte of w19, and of the `80xx` word in each shape's header, is the offset from UTC in quarter
+hours: `8100` in the UK, `8104` in Norway, `8108` in Finland, `810c` in Belarus. A country with
+daylight saving has 0x0004 in the word before the name offset and 0x80 in the class word of its
+graph links; Belarus has neither. Each of the 41 countries has one value on all 1,153,141 records of
+its own, apart from the Canary Islands (Spain, 0) and six records of the UK code at +1. Turkey
+is +2 on the card and today's +3 in the table. In a
+border record w19 is the westernmost zone, whichever country comes first, and each shape has
+its own country's. `clarion_format.ZONES` is the table; `[roads] utc_offset` and
+`daylight_saving` in a profile override it. A QY7 card has 0 in these words everywhere. What the
+unit does with the zone has not been tested.
 
 The style word is the posted speed limit (18 Oct 2026, factory B58R060R Norway and B50R068R
 northern England, 0x2046 directories only). Bit 5 set means a limit, `((w & 0x1f) + 1) * 5` in

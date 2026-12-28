@@ -127,7 +127,7 @@ def restyled(styles):
 
 INSIDE = 0x0200     # word 3 bits 11-9 = 1: a link inside a junction, between the carriageways of a divided road
 
-def shape_words(chain, nodes, name_off=0xffff, level=1, cls=None, styles=None, dirs=None, gs=None, ring=False, upper=(), slip=False, inside=False):
+def shape_words(chain, nodes, name_off=0xffff, level=1, cls=None, styles=None, dirs=None, gs=None, ring=False, upper=(), slip=False, inside=False, country=None):
     """Section-1 shape words for one link chain: start point, then each link's header and
     points, with 0x1000/0x0800 on x marking ends (docs/GEOMETRY.md) and bits 15-13 of a link's
     first x counting the words of the link header before it, [style] key [G] lid. The unit
@@ -156,7 +156,9 @@ def shape_words(chain, nodes, name_off=0xffff, level=1, cls=None, styles=None, d
     # 3 on a one-way slip road: factory forks are carriageway 1 in, 1 on, slip 3 (UK 897, Norway 347)
     code = 0x7000 if ring else FMT.slip_code if slip is True else slip or 0   # slip may be the code itself: 0x2000 connector, 0x6000 loop
     if inside: code |= INSIDE       # the graph's w4 carries the same bits
-    if level == 1: out = [cls << 12, code | FMT.shape_w3, name_off, FMT.shape_w5, *upper, 0x0000]
+    if level == 1:
+        w3, w5, _ = clarion_format.road_zone(FMT, country)
+        out = [cls << 12, code | w3, name_off, w5, *upper, 0x0000]
     else: out = [cls << 12, code, name_off, 0x0000, *upper, 0x0000]
     sx, sy = nodes[chain[0][1]]
     out += [0x0800 | sx, 0x2800 | sy | dirbits(0) | (0x1000 if 0 in gs else 0)]
@@ -599,7 +601,7 @@ def build_record(level, y0, x0, row, col, nodes, chains, layer=None, name_off=0x
     heads = [len(u) for u in uppers]
     shapes = [shape_words(c, nodes, name_offs[i] if name_offs else name_off, level, lc[i][1], styles[i], dirs[i], gs.get(i),
                           ring=bool(rings and rings[i]), upper=uppers[i], slip=slips[i] if slips else False,
-                          inside=bool(insides and insides[i]))
+                          inside=bool(insides and insides[i]), country=countries[i] if countries else codes[0])
               for i, c in enumerate(chains)]
     if level == 1: unit = [junctions(chains)] + [0xffff, 0x0000] * 12 + [0x0000]; first = 1
     else: unit = [0xffff, 0x0000] * 11; first = 0   # no count word
@@ -624,7 +626,7 @@ def build_record(level, y0, x0, row, col, nodes, chains, layer=None, name_off=0x
     if not FMT.tail_runs: tail = []   # nothing here is restricted, and QY7 then has no tail
     if level == 1:
         w = [code[0], code[1], 0x00fa, 0x347a, 0x2aef, 0, 0, head, len(unit) // 2, 0xffff, 0, 0xffff, 0, 0xffff, 0, 0xffff, 0,
-             head + len(unit) // 2 if tail else 0xffff, len(tail) // 2, FMT.shape_w19, codes[0], codes[1] if len(codes) > 1 else 0]
+             head + len(unit) // 2 if tail else 0xffff, len(tail) // 2, clarion_format.record_zone(FMT, codes), codes[0], codes[1] if len(codes) > 1 else 0]
         plain = struct.pack('>%dH' % (22 + len(more)), *w, *more) + struct.pack('>%dH' % len(unit), *unit) + struct.pack('>%dH' % len(tail), *tail)
     else:
         w = [code[0], code[1], 0x00fa, 0xffff, 0xffff, 0, 0, head, len(unit) // 2, 0xffff, 0, 0xffff, 0, 0xffff, 0, 0xffff, 0,

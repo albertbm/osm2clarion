@@ -29,7 +29,7 @@ OSM ways too, so a road OSM has whole and the card draws in pieces fails at any 
 
 --profile names the profile the card was built from. The parts rule then holds the km outside
 each level's largest connected part to the profile's [roads] cut_off_km; without them, or
-without a profile, to the stock card's share.
+without a profile, to the stock card's share. The time zone rule needs the profile's country.
 
 --cells names the road cells the card must carry; a missing one, one with no L1 or L2
 records, or any record that does not parse is a FAIL.
@@ -956,7 +956,8 @@ def check_roundabouts(L1, L2, SH1, fmt=None):
             if not sh['ok']:
                 continue
             hdr3 = w[sh['at'] + 3] if sh['at'] + 3 < len(w) else None
-            flagged = hdr3 == 0x7000 | (fmt or clarion_format.DEFAULT).shape_w3   # 0x7004 on QY8, 0x7000 on QY7
+            # 0x7004 on QY8, 0x7000 on QY7 and in a country without daylight saving
+            flagged = hdr3 is not None and hdr3 & ~0x0004 == 0x7000
             st['1:section-1 shapes'] += 1
             st['1:section-1 ring strings (code 7 in word 3)'] += flagged
             if flagged:
@@ -1087,8 +1088,8 @@ def check_junction_marks(L1, L2, SH1):
 
 def check_graph_words(L1, L2, lev4, lev5, fmt=None):
     """A link entry's class word and regulation words have the format's form at every level.
-    X08-03: bit 7 set in the class word, 0x10 under class 10, exit nibble 0, the arriving end of
-    a one-way link barred from every entry (f0ff). X08-02: bit 7 clear, 0x10 under class 11,
+    X08-03: bit 7 set in the class word where the country has daylight saving, 0x10 under
+    class 10, exit nibble 0, the arriving end of a one-way link barred from every entry (f0ff). X08-02: bit 7 clear, 0x10 under class 11,
     exit nibble 3, no word on an arriving end and none from a leaving end to itself (stock
     LEV3456R and B58R050R: 402,607 of 402,608 arriving ends, 293,371 of 293,374 words)."""
     fmt = fmt or clarion_format.DEFAULT
@@ -1097,6 +1098,7 @@ def check_graph_words(L1, L2, lev4, lev5, fmt=None):
     levels = ((1, L1), (2, L2nodes(L2)), (4, {pc: a for pc, (a, b) in lev4.items()}), (5, {pc: a for pc, (a, b) in lev5.items()}))
     for level, recs in levels:
         for pc, a in recs.items():
+            flags = {clarion_format.road_zone(fmt, c)[2] for c in a.get('countries') or [None]}
             for k, nd in enumerate(a['nodes']):
                 for j, e in enumerate(nd['entries']):
                     if e['cls'] & 0x8000:
@@ -1104,7 +1106,7 @@ def check_graph_words(L1, L2, lev4, lev5, fmt=None):
                     st['L%d entries' % level] += 1
                     cls = e['cls'] & 0xf
                     wrong = []
-                    if e['cls'] & 0xf0 != fmt.class_flag | (0x10 if cls < fmt.class_plain else 0):
+                    if e['cls'] & 0xf0 not in {f | (0x10 if cls < fmt.class_plain else 0) for f in flags}:
                         wrong.append('class word')
                     words = e['extra'][:clarion_rd.reg_count(e['w5'])]
                     if any(w >> 8 & 0xf != fmt.reg_exit for w in words):
@@ -1250,6 +1252,28 @@ def upper_link_walks(L1, L2, SH1, loaded=None):
             if node:
                 key = pc2 + (cls, lid)
                 yield pc2, cls, lid, walk_shapes(named[key], node, loaded) if key in named else 'not named'
+
+
+def check_time_zones(SH1, country=None, fmt=None):
+    """A level-1 road record of the built country carries its time zone, in word 19 and in word
+    5 of each shape. Stock QY8 card: one zone per country, 1,153,141 records of 41 countries.
+    Without a profile there is no country to hold the records to."""
+    fmt = fmt or clarion_format.DEFAULT
+    st = collections.Counter()
+    bad = []
+    want19 = clarion_format.record_zone(fmt, [country])
+    want5 = clarion_format.road_zone(fmt, country)[1]
+    for pc, plain in SH1.items() if country else ():
+        w = struct.unpack('>%dH' % (len(plain) // 2), plain)
+        if len(w) < 22 or w[2] != 0x00fa or w[20] != country or w[21]:
+            continue
+        st['records'] += 1
+        words = [w[sh['at'] + 5] for sh in fa_encode.parse_record(plain, 1)[2] if sh['ok']]
+        wrong = sum(x != want5 for x in words)
+        st['shapes'] += len(words)
+        if w[19] != want19 or wrong:
+            bad.append('%s: word 19 %04x, want %04x; %d of %d shapes in another zone' % (pc, w[19], want19, wrong, len(words)))
+    return result('time_zones', not bad, st, bad[:10])
 
 
 def check_upper_link_shapes(L1, L2, SH1):
@@ -2227,7 +2251,7 @@ def check_border_level5(card5, base5, outlines):
     return result('border_level5', not st['not reached'], st, sorted(notes[:-1]) + notes[-1:])
 
 
-def run_all(L1, L2, SH1, lev4, lev5, origin=None, coarse=None, fmt=None, drawn=None, SH2=None, cut_off=None):
+def run_all(L1, L2, SH1, lev4, lev5, origin=None, coarse=None, fmt=None, drawn=None, SH2=None, cut_off=None, country=None):
     out = []
     out.append(check_expansion(L1, L2))
     out.append(check_l2_triple_w4(L1, L2, fmt))
@@ -2245,6 +2269,7 @@ def run_all(L1, L2, SH1, lev4, lev5, origin=None, coarse=None, fmt=None, drawn=N
     out.append(check_shape_link_codes(L1, L2, SH1, SH2))
     out.append(check_junction_marks(L1, L2, SH1))
     out.append(check_graph_words(L1, L2, lev4, lev5, fmt))
+    out.append(check_time_zones(SH1, country, fmt))
     out.append(check_upper_link_shapes(L1, L2, SH1))
     out.append(check_l2_nodes_on_l1(L1, L2))
     out.append(check_traffic_shapes(SH1))
@@ -2413,7 +2438,7 @@ def main(argv):
     ap.add_argument('--json', action='store_true')
     ap.add_argument('--base', help='the card an area-mode build started from: run the rules against it, and no others')
     ap.add_argument('--cells', default='', help='road cells the card must carry, comma-separated')
-    ap.add_argument('--profile', help='the profile the card was built from: its [roads] cut_off_km are the limits of the parts rule')
+    ap.add_argument('--profile', help='the profile the card was built from: its [roads] cut_off_km are the limits of the parts rule, its country the one of the time zone rule')
     ap.add_argument('--redrawn', default='', help='with --base: LEV3456R levels the build drew whole from OSM (6 with [build] background_level6), comma-separated')
     ap.add_argument('--borders', nargs='*', default=[], metavar='NAME=OUTLINE.wkb',
                     help='with --base: the outline of each built country; where the base card\'s level 5 crosses one, ours must too')
@@ -2421,10 +2446,11 @@ def main(argv):
 
     report = {}
     tiles = {}
-    cut_off = None
+    cut_off = country = None
     if args.profile:
         import clarion_profile
-        cut_off = clarion_profile.load(args.profile).cut_off_km
+        prof = clarion_profile.load(args.profile)
+        cut_off, country = prof.cut_off_km, prof.country
 
     if args.base:
         if not args.card:
@@ -2470,14 +2496,14 @@ def main(argv):
         levd = load_lev(lev)
         checks = run_all(L1, L2, SH1, levd.get(4, {}), levd.get(5, {}), levd.get('origin'), load_lev_shapes(lev, errors),
                          tiles_format(tiles[k] for k in sorted(tiles)), load_drawn_roads([tiles[k] for k in sorted(tiles)], lev, args.roads),
-                         load_l2_shapes(tiles[k] for k in sorted(tiles)), cut_off)
+                         load_l2_shapes(tiles[k] for k in sorted(tiles)), cut_off, country)
         checks.append(check_tiles([c for c in args.cells.split(',') if c], per_tile, errors))
     else:
         errors = collections.Counter()
         L1, L2, SH1 = load_road_tiles(args.tiles, errors)
         levd = load_lev(args.lev)
         checks = run_all(L1, L2, SH1, levd.get(4, {}), levd.get(5, {}), levd.get('origin'), load_lev_shapes(args.lev, errors),
-                         tiles_format(args.tiles), load_drawn_roads(args.tiles, args.lev, args.roads), load_l2_shapes(args.tiles), cut_off)
+                         tiles_format(args.tiles), load_drawn_roads(args.tiles, args.lev, args.roads), load_l2_shapes(args.tiles), cut_off, country)
         checks.append(check_tiles([], {'tiles': (len(L1), len(L2))}, errors))
 
     print_report(os.path.basename(args.card or 'tiles'), checks)

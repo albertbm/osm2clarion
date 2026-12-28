@@ -126,7 +126,7 @@ class Profile:
         self.cut_off_km = {int(k.removeprefix('level_')): float(v) for k, v in cut.items()} if cut else None
         # {way id: reason} for the parts over 5 km that OSM gives no way in to: drive_check leaves their ends to the parts rule
         self.cut_off_named = {int(k): str(v) for k, v in rd.get('cut_off_named', {}).items()}
-        # hours from UTC; unset writes the European words
+        # hours from UTC for every road of the build; unset gives each road its country's (clarion_format.ZONES)
         self.utc_offset = rd.get('utc_offset')
         self.daylight_saving = bool(rd.get('daylight_saving', True))
         if self.utc_offset is not None and self.fmt is not clarion_format.X08_03:
@@ -138,6 +138,10 @@ class Profile:
                 clarion_format.inherited_zone()
         except ValueError as e:
             raise SystemExit('[roads] %s' % e)
+        if (self.fmt is clarion_format.X08_03 and self.utc_offset is None and not clarion_format.ENV_ZONE
+                and self.country and self.country not in clarion_format.ZONES):
+            raise SystemExit('no time zone is known for country %s: set utc_offset (hours from UTC) and '
+                             'daylight_saving under [roads] in the profile' % self.country)
         self.speed_unit = rd.get('speed_unit', 'km/h')      # what the posted-limit signs read in
         if self.speed_unit not in ('km/h', 'mph'):
             raise SystemExit('speed_unit must be km/h or mph, not %r' % self.speed_unit)

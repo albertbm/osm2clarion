@@ -366,6 +366,19 @@ def market(name):
 # Daylight saving is 0x0004 in word 3 and 0x80 in a link's class word; Arizona's parcels have neither.
 ZONE_ENV = 'O2C_ZONE'
 _EUR_ZONE = (X08_03.shape_w3, X08_03.shape_w5, X08_03.shape_w19, X08_03.class_flag)
+# {ISO 3166 numeric: (hours from UTC, daylight saving)}, as the stock European card has them.
+# It has no roads under the codes after Turkey's. Turkey is +2 there and moved to +3 in 2016.
+# The Canary Islands are Spain at 0 on the card: a profile for them sets [roads] utc_offset.
+ZONES = {
+    **dict.fromkeys((372, 620, 826), (0, True)),
+    **dict.fromkeys((8, 20, 40, 56, 70, 191, 203, 208, 250, 276, 348, 380, 438, 442, 492, 499, 528, 578, 616,
+                     674, 688, 703, 705, 724, 752, 756, 807), (1, True)),
+    **dict.fromkeys((100, 233, 246, 300, 428, 440, 498, 642, 804), (2, True)),
+    112: (3, False), 792: (3, False),
+    352: (0, False), 234: (0, True), 831: (0, True), 832: (0, True), 833: (0, True), 292: (1, True), 336: (1, True),
+    470: (1, True), 196: (2, True), 248: (2, True),
+}
+_zone_set = False      # a profile's own utc_offset holds for every road it writes
 
 
 def zone_words(hours, daylight_saving):
@@ -379,6 +392,8 @@ def zone_words(hours, daylight_saving):
 
 def zone(hours=None, daylight_saving=True):
     """Set the time zone words of X08-03 road records, or put the European ones back for None."""
+    global _zone_set
+    _zone_set = hours is not None
     if hours is None:
         words = _EUR_ZONE
         os.environ.pop(ZONE_ENV, None)
@@ -386,6 +401,21 @@ def zone(hours=None, daylight_saving=True):
         words = zone_words(hours, daylight_saving)
         os.environ[ZONE_ENV] = '%s,%d' % (hours, bool(daylight_saving))
     X08_03.shape_w3, X08_03.shape_w5, X08_03.shape_w19, X08_03.class_flag = words
+
+
+def road_zone(fmt, country):
+    """(word 3 bits, word 5, class word bit) of a road in this country."""
+    if fmt is not X08_03 or _zone_set or country not in ZONES:
+        return fmt.shape_w3, fmt.shape_w5, fmt.class_flag
+    w3, w5, _, flag = zone_words(*ZONES[country])
+    return w3, w5, flag
+
+
+def record_zone(fmt, countries):
+    """Word 19 of a record: the westernmost zone of its countries, in whichever order it lists them."""
+    if fmt is not X08_03 or _zone_set or not any(c in ZONES for c in countries):
+        return fmt.shape_w19
+    return zone_words(min(ZONES[c][0] for c in countries if c in ZONES), True)[2]
 
 
 # what a parent build put in the environment: a profile that names neither goes back to these

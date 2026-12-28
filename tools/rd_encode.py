@@ -85,10 +85,10 @@ def cost_words(length_m, kmh, reserved=True, length_top=0):
     assert mb < 4 or not length_top, 'length multiplier collides with the top bits'
     return (0x8000 if reserved else 0) | (mt << 12) | t, (length_top << 14) | (mb << 12) | b
 
-def class_word(cls):
+def class_word(cls, country=None):
     """The link class word: class in the high byte, then 0x10 | class, class alone from
-    FMT.class_plain up (a ferry in X08-03). X08-03 sets bit 7 too."""
-    return cls << 8 | (0x10 if cls < FMT.class_plain else 0) | FMT.class_flag | cls
+    FMT.class_plain up (a ferry in X08-03). X08-03 sets bit 7 too where the country has daylight saving."""
+    return cls << 8 | (0x10 if cls < FMT.class_plain else 0) | clarion_format.road_zone(FMT, country)[2] | cls
 
 def pair_slot(cls):
     """Pair index at u4..u25 for a node class: 0-2 at u6, 3-7 at u8, 8 at u10, 9 at u12, 10 and up at u24."""
@@ -224,7 +224,7 @@ edge_regs = EdgeRegs()
 def build_record_edges(level, y0, x0, row, col, nodes, links, edges, compress=True, classes=None,
                        speeds=None, regs=None, country=None, dirs=None, ids=None, oneway_regs=True,
                        l2_twin=None, class_codes=None, node_flags=None, link_w4=None, l1_pair=None, l1_next=None,
-                       integrated=None, tops=None):
+                       integrated=None, tops=None, link_countries=None):
     """build_record with parcel-edge connections: edges = {node index: (side bits, twin index,
     twin's L1 child index or None)}. Level 1 ships zlib; level 2 raw, as two parts, the second a
     per-node connection table.
@@ -234,11 +234,13 @@ def build_record_edges(level, y0, x0, row, col, nodes, links, edges, compress=Tr
     l1_next: [(from a, from b)] aligned with links, level 2 only: the L1 node next along the
     link from each end's L1 twin; the descent (0x33aabc) looks that index up among the twin's
     L1 entries and dereferences NULL when it is not one of them.
-    tops: per link, the length word's bits 14-15 where the caller knows them, else None."""
-    default = class_word(8 if level == 1 else 7)
-    cls_of = ([class_word(c) for c in class_codes] if class_codes is not None else
-              [class_word(fa_encode.layer_class(hw, level)[1]) for hw in classes] if classes else
-              [default] * len(links))
+    tops: per link, the length word's bits 14-15 where the caller knows them, else None.
+    link_countries: per link, where its road lies; the record's first country when not given."""
+    lands = link_countries or [fa_encode.country_codes(country)[0]] * len(links)
+    codes = (class_codes if class_codes is not None else
+             [fa_encode.layer_class(hw, level)[1] for hw in classes] if classes else
+             [8 if level == 1 else 7] * len(links))
+    cls_of = [class_word(c, land) for c, land in zip(codes, lands)]
     ncls = node_classes(nodes, links, [c & 0xf for c in cls_of])
     # every level orders nodes by class then x, y, as the factory does; rd_build and lev_graph
     # index their nodes the same way
