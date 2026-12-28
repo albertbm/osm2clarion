@@ -27,7 +27,6 @@ import zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_tile
 import clarion_bg as cb
-import fa_encode
 import rd_encode
 
 ZWBITS = 13  # 8 KiB window, matching bg_encode.py
@@ -135,7 +134,7 @@ def nearest_road(roads, lon, lat):
 def load_cameras(path, roads, unit='km/h'):
     """cameras.json with every speed filled in. OSM rarely tags a speed on the camera, so a
     camera without one takes the speed of the built road it sits on, the same speed the road
-    links carry: the road's maxspeed, else its class default. Returns (cameras, {camera id:
+    links carry: the road's maxspeed, else its assumed speed or class default. Returns (cameras, {camera id:
     how its speed was found}) for those filled in."""
     with open(path) as f:
         listed = json.load(f)
@@ -157,10 +156,10 @@ def load_cameras(path, roads, unit='km/h'):
         w, d = nearest_road(near, c['lon'], c['lat'])
         if w is None or d is None:
             raise SystemExit('camera %s has no speed and the build has no roads' % c['id'])
-        c['speed_limit_kmh'] = rd_encode.speed_of(w['hw'], w.get('maxspeed'), unit)
-        posted = fa_encode.parse_speed(w.get('maxspeed'), unit) is not None
+        c['speed_limit_kmh'] = rd_encode.speed_of(w['hw'], w.get('maxspeed'), unit, w.get('assumed'))
+        posted = rd_encode.posted_kmh(w.get('maxspeed'), unit) is not None
         filled[c['id']] = dict(way=w['id'], name=w.get('name'), hw=w['hw'], metres=round(d, 1),
-                               kmh=c['speed_limit_kmh'], source='posted' if posted else 'class default')
+                               kmh=c['speed_limit_kmh'], source='posted' if posted else 'assumed' if w.get('assumed') else 'class default')
     return listed, filled
 
 

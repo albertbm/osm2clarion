@@ -147,6 +147,9 @@ class Profile:
         if self.speed_unit not in ('km/h', 'mph'):
             raise SystemExit('speed_unit must be km/h or mph, not %r' % self.speed_unit)
 
+        import assumed_speeds    # here: it needs fa_encode, which needs this module's imports first
+        self.assumed_speeds = assumed_speeds.check(rd.get('assumed_speeds'))
+
         land = data.get('land', {})
         self.land = {}
         for level in (6, 5, 4, 3):

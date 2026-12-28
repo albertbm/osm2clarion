@@ -3,7 +3,7 @@
 """Road set for clean-room step 2: the drivable path between two named streets.
 
     gen_roads_path.py iceland-latest.osm.pbf turns_iceland.json ROADS_OUT TURNS_OUT [--reach METRES]
-                      [--also NAME,NAME] [--to NAME,NAME [--by distance|time]]
+                      [--also NAME,NAME] [--to NAME,NAME [--by distance|time]] [--profile P]
 
 Start and goal street names, and the search box, come from the build config's
 `roads_poc` (start, goal, box), the [roads_poc] table of the profile. Needs $O2C_CONFIG set.
@@ -18,6 +18,7 @@ whole.
 --to adds a further route from the start street to each named street: every way along
 it, whole (the goal street too), and every way of that street. --by time weighs those
 routes by travel time at SPEED's class speeds instead of by length.
+--profile P sets P's assumed speeds on the ways written.
 """
 import heapq, json, math, os, sys
 import osmium
@@ -117,6 +118,8 @@ def main():
     if '--to' in argv: i = argv.index('--to'); to = argv[i + 1].split(','); del argv[i:i + 2]
     if '--by' in argv: i = argv.index('--by'); by = argv[i + 1]; del argv[i:i + 2]
     assert by in ('distance', 'time'), by
+    profile = None
+    if '--profile' in argv: i = argv.index('--profile'); profile = argv[i + 1]; del argv[i:i + 2]
     pbf, turns_in, roads_out, turns_out = argv[:4]
     h = Ways(); h.apply_file(pbf, locations=True)
     length, path, loc = route(h.ways)
@@ -146,6 +149,9 @@ def main():
             continue
         out.append(dict(id=w['id'], hw=w['hw'], name=w['name'], ref=w['ref'], oneway=w['oneway'],
                         dir=w['dir'], maxspeed=w['maxspeed'], nodes=pts))
+    if profile:
+        import assumed_speeds
+        assumed_speeds.apply(profile, pbf, out)
     ids = {w['id'] for w in out}
     turns = [r for r in json.load(open(turns_in)) if r['from'] in ids and r['to'] in ids]
     json.dump(out, open(roads_out, 'w'), ensure_ascii=False)
