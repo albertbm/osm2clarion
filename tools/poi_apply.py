@@ -84,8 +84,8 @@ def run(argv):
         for cid, how in filled.items():
             print('camera %s: %d km/h, %s speed of %s %s (way %d, %.1f m)' % (
                 cid, how['kmh'], how['source'], how['hw'], how['name'] or '(no name)', how['way'], how['metres']))
-        print('cameras: %d, %d with a speed from their road, %d of those the class default' % (
-            len(cameras), len(filled), sum(1 for h in filled.values() if h['source'] == 'class default')))
+        print('cameras: %d, %d with a speed from their road, %d of those with no posted limit' % (
+            len(cameras), len(filled), sum(1 for h in filled.values() if h['source'] != 'posted')))
     else:
         print('[build] cameras = false: no camera icons')
     report, missing = camera_write.write_cameras(cameras, cam_in, cam_out)

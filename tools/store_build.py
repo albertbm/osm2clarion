@@ -95,7 +95,10 @@ class Country:
             raise SystemExit('recipe: no extract for %s (%s)' % (self.name, self.pbf))
         pbf, rel, B = pbf_key(self.pbf), self.relations, self.B
         box = self.A.get('bbox')
-        k = {'roads': store.key(['roads', pbf, rel, self.iso, code('osm_roads.py', 'osm_turns.py')])}
+        roads = ['roads', pbf, rel, self.iso, code('osm_roads.py', 'osm_turns.py')]
+        if self.Q.assumed_speeds:
+            roads += [self.Q.assumed_speeds, self.Q.speed_unit, code('assumed_speeds.py', 'rd_encode.py')]
+        k = {'roads': store.key(roads)}
         k['level5'] = store.key(['level5', k['roads'], self.raw.get('roads'), self.Q.level5_share,
                                  self.Q.fmt.name, code('rd_build.py')])
         k['bg'] = store.key(['bg', pbf, rel, B.get('background_admin'), bool(B.get('background_border')),
@@ -135,7 +138,8 @@ class Country:
             run(tool('osm_turns.py'), pbf, ta)
             run(tool('osm_roads.py'), pbf, os.path.join(part, 'roads.json'), '--public', '--relations', rel,
                 '--turns', ta, os.path.join(part, 'turns.json'), '--ramp-names', '--country', str(self.iso),
-                '--cut-at-border', '--ferry-water', '--cut-off', os.path.join(part, 'cut_off.json'))
+                '--cut-at-border', '--ferry-water', '--cut-off', os.path.join(part, 'cut_off.json'),
+                '--profile', self.prof)
 
         def level5(part):
             run(tool('rd_build.py'), '--profile', self.prof, '--level5-out', os.path.join(part, 'level5.json'),

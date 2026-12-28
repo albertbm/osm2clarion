@@ -140,6 +140,7 @@ def road_steps(B, also, to=None, by=None, area=None, coarse_graph=False, signpos
         road_sec4 = SEC4_CELLS
         sel = [sys.executable, HERE + '/gen_roads_path.py', PBF, turns_all, roads, turns]
         seltool = HERE + '/gen_roads_path.py'
+    sel += ['--profile', PROFILE]
     # section 4 carries only signposts, so a tile gets one only when they are on
     sec4 = road_sec4 if signposts else ()
     cmds = []
@@ -158,7 +159,7 @@ def road_steps(B, also, to=None, by=None, area=None, coarse_graph=False, signpos
     return [
         dict(name='roads', cwd=OSM_ROOT, cmds=[sel + (['--also', also] if also else []) + (['--to', to] if to else [])
                                            + (['--by', by] if by else [])],
-             inputs=[PBF, turns_all], tools=[seltool],
+             inputs=[PBF, turns_all, PROFILE], tools=[seltool],
              products=[roads, turns], outputs={}),
         dict(name='rd', cwd=OSM_ROOT, cmds=cmds,
              inputs=[roads, turns, PROFILE] + [B + '/tiles/%s.DAT' % c for c in CELLS],

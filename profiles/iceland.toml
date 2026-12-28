@@ -57,6 +57,15 @@ daylight_saving = false    # as the stock card has Belarus
 # farm roads. A level left out here is held to the stock share.
 cut_off_km = { level_1 = 22 }
 
+# km/h on a road with no maxspeed (tools/assumed_speeds.py): 50 in town, else by surface. Posted
+# limits agree: secondary is 90 on 836 km of paved road and 80 on 1,358 km of gravel. Most tagged
+# secondary, tertiary and unclassified road out of town is gravel, so an untagged one counts as that.
+[roads.assumed_speeds]
+town = 50
+paved = 90
+unpaved = 80
+untagged_unpaved = ["secondary", "tertiary", "unclassified"]
+
 # A part over 5 km with no way in, by one of its ways: drive_check leaves the ends on such a part
 # to the parts rule only when it is named here with the reason.
 [roads.cut_off_named]
