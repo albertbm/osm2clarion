@@ -259,7 +259,10 @@ def collapse(per: dict[Parcel, list[Link]], level: int = 5) -> None:
     parcel line and keeps the node where a shape ends inside a parcel, as the factory does: no
     level-4 node sits inside a level-2 shape (0 of 20,873 on QY7, 0 of 27,272 on QY8), and a
     shape end with nothing else differing keeps its node on 49% and 64%. Level 5 joins all it
-    can; the factory keeps 8% and 36% there."""
+    can; the factory keeps 8% and 36% there. No join leaves two links between one pair of
+    nodes: the unit finds a link by its far node and takes the first entry that leads there
+    (Navi.exe 0x339af4), so the second link of a pair is never read. The stock QY8 card has no
+    such pair in 1,398,594 level-4 and 194,588 level-5 link ends."""
     owners = collections.defaultdict(set)
     for parent, links in per.items():
         for link in links:
@@ -269,6 +272,7 @@ def collapse(per: dict[Parcel, list[Link]], level: int = 5) -> None:
         changed = True
         while changed:
             changed = False; inc = collections.defaultdict(list)
+            joined = {frozenset((link['a'], link['b'])) for link in links}
             for k, link in enumerate(links):
                 inc[link['a']].append(k); inc[link['b']].append(k)
             for node, at in inc.items():
@@ -286,7 +290,7 @@ def collapse(per: dict[Parcel, list[Link]], level: int = 5) -> None:
                 if (a['b'] == node) != (b['a'] == node): continue
                 if a['b'] != node: a, b = b, a
                 x, y = a['a'], b['b']
-                if x == y: continue
+                if x == y or frozenset((x, y)) in joined: continue
                 def allows(link, u, v):
                     return (link['direction'] == 0 or
                             link['direction'] > 0 and (link['a'], link['b']) == (u, v) or

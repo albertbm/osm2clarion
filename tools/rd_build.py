@@ -1531,7 +1531,10 @@ def coarse_runs(parcels):
     """Per level-2 parcel, a number per link that changes where the level-4 graph can keep a
     node: a junction, a chain's end, a change of one-way sense or of link code, a loop closing
     on itself. A level-2 shape names one level-4 link, so link_groups ends it there
-    (lev_graph.collapse joins no further)."""
+    (lev_graph.collapse joins no further). Two runs between one pair of nodes, the sides of a
+    split road, would be two level-4 links between them, and the unit reads only the first
+    (Navi.exe 0x339af4). One stays whole, the fewest links or else the shortest, and each
+    other is cut at a middle node."""
     out = {}
     for pc, P in parcels.items():
         if P.get('ring'): continue
@@ -1542,6 +1545,18 @@ def coarse_runs(parcels):
             if not joined: seen = {l[0]}
             seen.add(l[1])
             runs.append(runs[-1] if joined else k)
+        spans = collections.defaultdict(list); k = 0
+        while k < len(L):
+            j = k
+            while j + 1 < len(L) and runs[j + 1] == runs[k]: j += 1
+            if L[k][0] != L[j][1] and fa_encode.coarse_levels(L[k][5], L[k][6], L[k][11], L[k][3]):
+                spans[frozenset((L[k][0], L[j][1]))].append((j - k, sum(l[2] for l in L[k:j + 1]), k, j))
+            k = j + 1
+        for same in spans.values():
+            for _, _, k, j in sorted(same)[1:]:
+                if j > k:
+                    mid = (k + j + 1) // 2
+                    runs[mid:j + 1] = [mid] * (j + 1 - mid)
         out[pc] = runs
     return out
 
