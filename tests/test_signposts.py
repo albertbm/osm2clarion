@@ -408,7 +408,19 @@ class TestGuidanceWords(unittest.TestCase):
         self.assertEqual(rd_build.coarse_runs({'p': dict(links=[link(0, 1, 0), ring, link(2, 3, 0)])})['p'], [0, 1, 2],
                          'and where the link code changes')
         loop = [link(7, 1, 0), link(1, 2, 0), link(2, 3, 0), link(3, 1, 0)]
-        self.assertEqual(rd_build.coarse_runs({'p': dict(links=loop)})['p'], [0, 1, 1, 3], 'a loop is not closed inside one run')
+        self.assertEqual(rd_build.coarse_runs({'p': dict(links=loop)})['p'], [0, 1, 2, 3],
+                         'a loop is not closed inside one run, nor left as two runs between one pair of nodes')
+
+    def test_coarse_runs_leave_one_run_between_a_pair_of_nodes(self):
+        # the two sides of a split road between junctions 1 and 3: whole, they would be two
+        # level-4 links between one pair of nodes, which the stock card never has
+        link = lambda a, b, chain, hw='primary': (a, b, 10.0, 1, None, hw, '1', None, [], chain, 1, None)
+        sides = lambda hw: [link(0, 1, 0, hw), link(1, 2, 0, hw), link(2, 3, 0, hw), link(3, 4, 0, hw),
+                            link(3, 7, 1, hw), link(7, 8, 1, hw), link(8, 1, 1, hw)]
+        self.assertEqual(rd_build.coarse_runs({'p': dict(links=sides('primary'))})['p'], [0, 1, 1, 3, 4, 5, 5],
+                         'the side of fewer links stays whole, the other is cut in the middle')
+        self.assertEqual(rd_build.coarse_runs({'p': dict(links=sides('residential'))})['p'], [0, 1, 1, 3, 4, 4, 4],
+                         'a road off the coarse levels is left alone')
 
     def test_link_groups_break_where_the_upper_link_changes(self):
         link = lambda a, b: (a, b, 10.0, 1, None, 'primary', None, None, [], 0, 0, None)

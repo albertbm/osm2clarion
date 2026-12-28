@@ -622,6 +622,21 @@ class TestCollapse(unittest.TestCase):
         per = make(); lev_graph.collapse(per, 5)
         self.assertEqual([(l['a'], l['b']) for l in per[(0, 0)]], [(A, F)])
 
+    def test_no_join_leaves_two_links_between_one_pair_of_nodes(self):
+        # the two sides of a split road between junctions 1 and 3; stock QY8 levels 4 and 5 have
+        # no two links between one pair of nodes (0 in 1,398,594 and 194,588 link ends)
+        import lev_graph
+        def link(a, b, d, shape):
+            return dict(a=((0, 0), a), b=((0, 0), b), length=100.0, cls=3, speed=80.0, direction=d, parcel=(0, 0),
+                        shape=shape, child=(0, 0), next_a=b, next_b=a, pa=(0, 0), pb=(0, 0))
+        for level in (4, 5):
+            per = {(0, 0): [link(0, 1, 0, 'in'), link(1, 2, 1, 'east'), link(2, 3, 1, 'east'), link(3, 4, 1, 'west'),
+                            link(4, 1, 1, 'west'), link(3, 9, 0, 'out')]}
+            lev_graph.collapse(per, level)
+            pairs = [frozenset((l['a'], l['b'])) for l in per[(0, 0)]]
+            self.assertEqual(len(pairs), len(set(pairs)), 'level %d' % level)
+            self.assertEqual(sorted(l['length'] for l in per[(0, 0)]), [100.0, 100.0, 100.0, 100.0, 200.0])
+
     def test_a_ring_link_does_not_join_the_road_through_it(self):
         import lev_graph
         def link(a, b, w4):
