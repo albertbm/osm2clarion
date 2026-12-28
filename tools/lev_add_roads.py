@@ -105,6 +105,7 @@ def add(src, out, P, ways, l2_tiles=(), cells=None):
     if lev['fmt'] is not P.fmt:
         raise SystemExit('%s is %s, the profile says %s' % (src, lev['fmt'].name, P.fmt.name))
     rd_build.use_profile(P)
+    lev_roads.STRAIGHT_LINES = P.coarse_straight_lines
     levels = {L['level']: L['dirs'] for L in lev_file.section(lev, 0)['levels']}
     origin, meshes = lev_roads.file_grid(levels)
     if origin != tuple(P.mesh_origin) or meshes != P.coarse_meshes:

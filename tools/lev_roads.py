@@ -409,6 +409,7 @@ LINK_MAXPTS = 32          # points of one graph link's shape: the factory's long
 LAYER = 6                 # classes 3 to 7 at every coarse level; 0 to 2 would go in 7
 UPPER5 = 0x8000           # a level-4 shape's header word for its level-5 link, as fa_encode.UPPER_LEVEL[5]
 ONEWAY_ALONG, ONEWAY_AGAINST = 0x4000, 0x8000     # y bits of a one-way link's points, the graph entry's w5 bits
+STRAIGHT_LINES = False    # [roads] coarse_straight_lines: a parcel too full for its record is drawn as straight lines
 RINGS = ('roundabout', 'circular')   # junction values of a ring, as fa_encode.JUNCTIONS
 RING = 0x7000             # word 3 of a roundabout ring's shape, the code its graph link has in w4
 ONEWAY_NAMED = 0x1000     # word 3 of a named one-way shape; an unnamed one keeps FMT.coarse_unnamed
@@ -705,59 +706,38 @@ def put(D, level, row, col, items, country, keep):
     base, area = kept_names(bg['plain'], country, gone) if keep else ((b'', 0), None)
     NAMED.add((id(D), row, col))
     _, offs = fa_encode.names_section(labels, [], base)
-    shapes = []
-    for run in link_runs(items) if level != 3 else [[it] for it in items]:
+    grouped = link_runs(items) if level != 3 else [[it] for it in items]
+
+    def road(run, straight=False):
         cls, ref, _, lid, up, way, ring = run[0]
-        pieces = [run[0][2]] + [it[2][1:] for it in run[1:]]
-        shapes.append(shape(level, cls, pieces, offs['2=%s' % number[ref]] if number[ref] else 0xffff,
-                            [it[3] for it in run] if lid else None, up, way, bool(ring)))
-    shapes = by_layer(shapes, level != 3)
+        # a link that ends where it starts has no straight line
+        points = [[it[2][0], it[2][-1]] if straight and it[2][0] != it[2][-1] else it[2] for it in run]
+        pieces = points[:1] + [p[1:] for p in points[1:]]
+        return shape(level, cls, pieces, offs['2=%s' % number[ref]] if number[ref] else 0xffff,
+                     [it[3] for it in run] if lid else None, up, way, bool(ring))
+    shapes = by_layer([road(run) for run in grouped], level != 3)
     subs = [fa_encode.item_words(sh, 2, sh[4], country, area) for sh in shapes]
     section, _ = fa_encode.names_section(labels, None if keep and level == 5 else subs, base)
     plain = rd_build.replace_names(bg['plain'], section) if keep else rd_build.merge_names(bg['plain'], section)
-    if level == 5:
+    def write(shapes):
+        if level == 5: return road_block(plain, shapes, None if keep else country, 'row %d, column %d' % (row, col))
+        return record(struct.unpack_from('>2H', plain, 0), shapes, listed)
+    try:
+        rec = write(shapes)
+    except struct.error:
+        # the header's offsets are 16-bit words of four bytes, and nothing is dropped to make it fit
+        what = 'level %d parcel (%d, %d): its %d road shapes do not fit the record\'s 16-bit offsets' % (level, row, col, len(shapes))
+        if not STRAIGHT_LINES:
+            raise SystemExit('%s; %sset [roads] coarse_straight_lines = true to draw its roads as straight lines'
+                             % (what, 'put fewer routes on level 5 ([roads] level5_share) or ' if level == 5 else ''))
+        shapes = by_layer([road(run, True) for run in grouped], level != 3)
         try:
-            D['rows'][row][col] = dict(plain=road_block(plain, shapes, None if keep else country,
-                                                        'row %d, column %d' % (row, col)))
+            rec = write(shapes)
         except struct.error:
-            u_orig = len(road_unit(shapes)) // 2
-            print('WARN: level 5 parcel (%d, %d) overflowed (%d shapes, w8=%d > 65535); '
-                  'collapsing shape intermediates to [pts[0], pts[-1]]' % (row, col, len(shapes), u_orig),
-                  flush=True)
-            slim = []
-            for run in link_runs(items):
-                cls, ref, _, lid, up, way, ring = run[0]
-                pieces = [[run[0][2][0], run[-1][2][-1]]]
-                slim.append(shape(level, cls, pieces, offs['2=%s' % number[ref]] if number[ref] else 0xffff,
-                                  [it[3] for it in run] if lid else None, up, way, bool(ring)))
-            slim = by_layer(slim, True)
-            u_slim = len(road_unit(slim)) // 2
-            print('  -> after straight-line fallback: %d shapes, w8=%d (max 65535)' % (len(slim), u_slim), flush=True)
-            D['rows'][row][col] = dict(plain=road_block(plain, slim, None if keep else country,
-                                                        'row %d, column %d' % (row, col)))
-            shapes = slim
-    else:
-        code = struct.unpack_from('>2H', plain, 0)
-        D['rows'][row][col * ppc + ppc - 1] = dict(plain=plain)
-        try:
-            rec_bytes = record(code, shapes, listed)
-        except struct.error:
-            u_orig = len(road_unit(shapes)) // 2
-            print('WARN: level %d parcel (%d, %d) overflowed (%d shapes, w8=%d > 65535); '
-                  'collapsing shape intermediates to [pts[0], pts[-1]]' % (level, row, col, len(shapes), u_orig),
-                  flush=True)
-            slim = []
-            for run in link_runs(items) if level != 3 else [[it] for it in items]:
-                cls, ref, _, lid, up, way, ring = run[0]
-                pieces = [[run[0][2][0], run[-1][2][-1]]]
-                slim.append(shape(level, cls, pieces, offs['2=%s' % number[ref]] if number[ref] else 0xffff,
-                                  [it[3] for it in run] if lid else None, up, way, bool(ring)))
-            slim = by_layer(slim, level != 3)
-            u_slim = len(road_unit(slim)) // 2
-            print('  -> after straight-line fallback: %d shapes, w8=%d (max 65535)' % (len(slim), u_slim), flush=True)
-            rec_bytes = record(code, slim, listed)
-            shapes = slim
-        D['rows'][row][col * ppc] = dict(plain=rec_bytes)
+            raise SystemExit(what + ', not even as straight lines')
+        print('WARN: %s; its roads are drawn as straight lines' % what, flush=True)
+    if level != 5: D['rows'][row][col * ppc + ppc - 1] = dict(plain=plain)
+    D['rows'][row][col if level == 5 else col * ppc] = dict(plain=rec)
     return len(shapes), sum(len(it[2]) for it in items), len(labels)
 
 

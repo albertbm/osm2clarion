@@ -118,6 +118,7 @@ def directory(level, y0, x0, recs, box=(0, 0, 0, 0)) -> lev_file.LevDir:
 
 def build(P, coast_path, data_version, ways=None, l2_tiles=None, graph_bbox=None):
     bg_tiles.use_profile(P)
+    lev_roads.STRAIGHT_LINES = P.coarse_straight_lines
     land, _, _ = bg_tiles.load_land(coast_path)
     dby0, dbx0 = P.mesh_origin
     dbm = (dby0, dby0 + 88, dbx0, dbx0 + 88)
