@@ -11,9 +11,9 @@ The file is taken apart with point_io.Point and put back with every search frame
 the letter trie and data records (one per word of every name, flag 0x4000 on the later
 words), the name frame, the ADM frame (slots 280 and 287, the settlements' municipality and
 settlement rows) and the per-category frames (slot 15 nearby trees, slot 278 CATEGORY
-tries) for every facility category present, the ones already in the file included. With
-an empty pois.json the output is the input, byte for byte, which is the check this runs
-on the ADM frame before touching anything.
+tries) for every category present, the ones already in the file included. The settlements are
+category 31, which the unit searches for a town's CITY CENTER; they get no sub-category frame.
+Before touching anything the ADM frame is rebuilt and compared with the file's.
 
 Each facility's ladder comes from --municipalities, an OSM extract of admin_level=6
 boundaries (load_municipalities): the municipality polygon containing the facility, mapped
@@ -28,17 +28,19 @@ Refs are the start/end nodes of the street link nearest the facility in its own 
 road record (--road-tile, read with shape_index/fa_encode; never a factory tile), by
 point-to-segment distance over each link's own polyline rather than nearest vertex
 (nearest_link_refs), and the search position is snapped to that link's foot point - the
-map icon, written elsewhere, keeps the OSM position. A parcel with no road record at all,
-or no --road-tile given at all, keeps the old placeholder ref and is listed on stderr.
+map icon, written elsewhere, keeps the OSM position. A settlement whose refs are not on a
+road gets the same, from the eight parcels around it where its own has none. A facility's
+parcel with no road record at all, or no --road-tile given at all, keeps the old placeholder
+ref and is listed on stderr.
 Either kind of placeholder, or a facility whose municipality has no POINT node, makes this
 exit non-zero unless --allow-placeholder-refs / --allow-missing-ladder says to proceed
 anyway - stderr, not silence either way, because no card we have shows what the factory
 does there (facility_refs' docstring) and a silently wrong ladder is the bug this replaced.
 A facility's phone, if it has one, goes in the telephone frame as the factory writes it
 (phone_number.phone_text); --calling-code is for the numbers without a country code. No
-address, a data id past the highest one in the file. --fold adds keyboard
-foldings to addre_io.fold_key for the trie keys; --adm-lang is the language the ADM rows
-carry (20 where the country's language is none of the 18 menu languages).
+address, a data id past the highest one in the file; a name that has none gets one too.
+--fold adds keyboard foldings to addre_io.fold_key for the trie keys; --adm-lang is the
+language the ADM rows carry (20 where the country's language is none of the 18 menu languages).
 """
 import json
 import math
@@ -46,6 +48,7 @@ import os
 import struct
 import sys
 import unicodedata
+from typing import Any
 
 import numpy as np
 
@@ -315,15 +318,14 @@ def add_frames(out, names, keys, recs, fold, adm_lang):
     out = bytearray(out) + b'\0' * (at - len(out)) + frame
     struct.pack_into('>IH', out, 0x800 + 6 * 280, addre_io.addr(h), 1)
     struct.pack_into('>IH', out, 0x800 + 6 * 287, addre_io.addr(dfo), 1)
-    # the category frames: every facility category and (category, sub-category) pair present,
+    # the category frames: every category and facility (category, sub-category) pair present,
     # trie keys in key order, records in the factory's within-key order
     cs_of = {i: (f['category'], f['subcategory']) for i, f in
              ((i, point_io.parse_name_record(nr)) for i, nr in enumerate(names))}
 
     def by(pred):
         return point_io.select_records(keys, recs, names, lambda r: pred(cs_of[struct.unpack_from('>I', r, 28)[0]]), fold)
-    cats = [(code,) + by(lambda cs: cs[0] == code)
-            for code in sorted({c for c, s in cs_of.values() if c != point_io.SETTLEMENT})]
+    cats = [(code,) + by(lambda cs: cs[0] == code) for code in sorted({c for c, _s in cs_of.values()})]
     subs = [pair + by(lambda cs: cs == pair)
             for pair in sorted({cs for cs in cs_of.values() if cs[0] != point_io.SETTLEMENT and cs[1] != 0xffff})]
     if cats:
@@ -395,15 +397,42 @@ def merge(d, pois, fold=None, adm_lang=20, ref_base=0x8000, lang=point_io.LANG_L
             return root
         return min(towns, key=lambda t: math.hypot(t[2][0] - lat, (t[2][1] - lon) * math.cos(math.radians(lat))))[1]
 
+    names, tels = list(p.names), list(p.tels)
     tile_recs = road_tile_records(road_tiles) if road_tiles else None
+    # CITY CENTER is a destination, so a settlement's refs must name road points, as the stock
+    # card's do. The ladders keep the positions the file came with: a move onto a road can cross
+    # a municipality line
+    moved = {}       # name index -> the parcel and position words of its data records
+    if tile_recs is not None:
+        places = iter(towns)
+        for i, f in enumerate(fields):
+            if f['category'] != point_io.SETTLEMENT:
+                continue
+            _name, _lv, (lat, lon) = next(places)
+            if all(on_road(tile_recs, f)):
+                continue
+            got = near_refs(tile_recs, lat, lon)
+            if got is None:
+                road_problems.append(f['name'])
+                if problems is not None:
+                    problems.append('%s: no street in its parcel or the eight around it' % f['name'])
+                continue
+            _off, (la, lo), refs, x, y, _beside = got
+            nf: dict[str, Any] = dict(f)
+            nf.update(lat=la, lon=lo, x=x, y=y, glat=la, glon=lo, refs=refs)
+            names[i] = point_io.name_record(**nf)
+            moved[i] = struct.pack('>4H', la, lo, 0x800 | x, y)
     hits = {}        # key -> [(flags, name index, record bytes)]
     for k, start, n in p.keys:
         for i in range(start, start + n):
-            w = struct.unpack('>20H', p.rec(i))
-            hits.setdefault(k, []).append((w[6], w[14] << 16 | w[15], p.rec(i)))
+            r = p.rec(i)
+            w = struct.unpack('>20H', r)
+            ni = w[14] << 16 | w[15]
+            if ni in moved:
+                r = r[:18] + moved[ni] + r[26:]
+            hits.setdefault(k, []).append((w[6], ni, r))
     next_id = 1 + max([struct.unpack_from('>I', p.rec(i), 32)[0] for i in range(p.nrec)
                        if struct.unpack_from('>I', p.rec(i), 32)[0] != 0xffffffff] + [0])
-    names, tels = list(p.names), list(p.tels)
     for poi in pois:
         idx = len(names)
         la, lo, y, x = addre_io.parcel_point(poi['lat'], poi['lon'])
@@ -430,8 +459,12 @@ def merge(d, pois, fold=None, adm_lang=20, ref_base=0x8000, lang=point_io.LANG_L
                 lv, p.nlevel, idx, poi['cat'], poi['sub'], lat=la, lon=lo, x=x, y=y, lang=lang, flags=fl,
                 data_id=next_id)))
         next_id += 1
+    # the stock card numbers every name; the settlements of an address build come without one
+    unnumbered = sorted({i for hs in hits.values() for _fl, i, r in hs if r[32:36] == b'\xff' * 4})
+    ids = {i: struct.pack('>I', next_id + n) for n, i in enumerate(unnumbered)}
+    hits = {u: [(fl, i, r[:32] + ids[i] + r[36:] if i in ids else r) for fl, i, r in hs] for u, hs in hits.items()}
     if road_problems and not allow_placeholder_refs:
-        raise SystemExit('%d facilit%s with a placeholder ref (no road tile, or none in its own parcel); '
+        raise SystemExit('%d facilit%s with a placeholder ref (no road tile, or no road near enough); '
                          'pass --allow-placeholder-refs to proceed:\n  %s'
                          % (len(road_problems), 'y' if len(road_problems) == 1 else 'ies',
                             '\n  '.join(road_problems[:20] + (['...'] if len(road_problems) > 20 else []))))
@@ -490,6 +523,16 @@ def near_refs(tile_recs, lat, lon):
     return None
 
 
+def on_road(tile_recs, f):
+    """Per ref of a parsed name record, whether it is a point of a link in its parcel's record."""
+    rec = tile_recs.get((f['glat'], f['glon']))
+    points = set()
+    if rec is not None:
+        _code, g, shapes = shape_index.shapes_of(rec[0], rec[1])
+        points = {q - g for sh in shapes for q, (_role, lid) in sh['points'].items()}
+    return [v in points for _tag, _f, v in f['refs']]
+
+
 def refs_on_roads(d, road_tiles):
     """(refs that are a point of a link in the record of their parcel, refs in all, names with a
     ref that is not) over a POINT file's name records and our own built tiles."""
@@ -499,12 +542,7 @@ def refs_on_roads(d, road_tiles):
     bad = []
     for nr in p.names:
         f = point_io.parse_name_record(nr)
-        rec = tile_recs.get((f['glat'], f['glon']))
-        points = set()
-        if rec is not None:
-            _code, g, shapes = shape_index.shapes_of(rec[0], rec[1])
-            points = {q - g for sh in shapes for q, (_role, lid) in sh['points'].items()}
-        ok = [v in points for _tag, _f, v in f['refs']]
+        ok = on_road(tile_recs, f)
         good += sum(ok)
         total += len(ok)
         if not all(ok):
@@ -611,9 +649,7 @@ def rebuild(d, pois, road_tiles, fold=None, lang=point_io.LANG_LOCAL, calling_co
 
     def by(pred):
         return point_io.select_records(keys, recs, names, lambda r: pred(cs_of[struct.unpack_from('>I', r, 28)[0]]), fold)
-    # a stock file with text in its records lists CITY CENTER among the categories (POINT025: 83 of 83)
-    listed = {c for c, _s in cs_of.values() if lay.inline or c != point_io.SETTLEMENT}
-    cats = [(code,) + by(lambda cs: cs[0] == code) for code in sorted(listed)]
+    cats = [(code,) + by(lambda cs: cs[0] == code) for code in sorted({c for c, _s in cs_of.values()})]
     subs = [pair + by(lambda cs: cs == pair)
             for pair in sorted({cs for cs in cs_of.values() if cs[0] != point_io.SETTLEMENT and cs[1] != 0xffff})]
     if cats:

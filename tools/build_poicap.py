@@ -233,12 +233,14 @@ def real_latlon(f):
     return (row + f['y'] / 2048) / 48, (col + f['x'] / 2048) / 32 - 924
 
 
-def fix_orphan_ladders(plain, municipalities, pois, fold=None, adm_lang=20):
+def fix_orphan_ladders(plain, municipalities, pois, fold=None, adm_lang=20, before=None):
     """Reassign root-ladder facilities in municipalities with no settlement point to
-    their nearest settlement by straight-line distance, and say how far that is."""
+    their nearest settlement by straight-line distance, and say how far that is. before is the
+    file the merge started from: the merge ranked municipalities by its settlement positions,
+    and has since moved the settlements onto roads."""
     p = point_io.Point(plain)
-    towns = [(point_io.parse_name_record(nr)) for nr in p.names
-             if point_io.parse_name_record(nr)['category'] == point_io.SETTLEMENT]
+    towns = [f for f in map(point_io.parse_name_record, point_io.Point(before or plain).names)
+             if f['category'] == point_io.SETTLEMENT]
     town_pos = [(t['name'], t['levels']) + real_latlon(t) for t in towns]
     settled = set()
     from shapely.geometry import Point as SPoint
@@ -455,7 +457,8 @@ def main(workdir, args, cfg: Settings):
     print('orphan municipality ladder override:')
     merged = open(merged_path, 'rb').read()
     pois = json.load(open(pois_json))
-    final_plain = fix_orphan_ladders(merged, munis, pois, dict(kv.split('=') for kv in cfg.fold.split(',')) if cfg.fold else None)
+    final_plain = fix_orphan_ladders(merged, munis, pois, dict(kv.split('=') for kv in cfg.fold.split(',')) if cfg.fold else None,
+                                    before=plain)
 
     print('POI slot check:')
     check_poi_slots(final_plain)

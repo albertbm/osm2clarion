@@ -8,11 +8,12 @@
 
 --card reads REFER001's POINT001 and ICODE001, and BICON001, off a card built by the generate chain.
 
-The POINT side, tiles or not: every facility (non-settlement name record) must be reachable
-from the letter trie under each word of its folded name; slot 278 must hold one CATEGORY
-entry per category present and slot 279 one SUB-CATEGORY entry per (category, sub) pair,
-each with a trie over the facilities' keys and a record run of exactly their records; the
-slot-15 nearby tree of each category must list exactly its facilities at their positions.
+The POINT side, tiles or not: every name must have a data id of its own. Every facility and
+settlement must be reachable from the letter trie under each word of its folded name; slot 278
+must hold one CATEGORY entry per category present, settlements (31, CITY CENTER) included, and
+slot 279 one SUB-CATEGORY entry per facility (category, sub) pair, each with a trie over their
+keys and a record run of exactly their records; the slot-15 nearby tree of each category must
+list exactly its places at their positions.
 The tries are walked here, not through point_io's reader, and the parcel arithmetic is
 GEOMETRY.md's formula rather than the writer's, so a shared mistake shows up.
 
@@ -29,7 +30,8 @@ The phone numbers: each must be written as the stock card does, +(354)-4443001, 
 longest-number fields must fit them. With --pois each must be its place's own, and with --osm
 and --calling-code MIN_SHARE of the places with a phone tag must have one.
 
-The tile side: every 00ff point in a level-1 or level-2 background record must index a
+The tile side: the road refs of a settlement in a tile given here must be points of a road in
+its parcel. Every 00ff point in a level-1 or level-2 background record must index a
 12-byte side entry 0000 0000 ffff 0000 2xxx 0000 whose code is the
 sub-category, or the genre's fixed code (hospital 2000, rest area 3272), of a facility of
 that code within TOLERANCE_M - the icon stays at the OSM position, the facility's search
@@ -52,7 +54,7 @@ import sys
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import addre_io, clarion_bg, extract_pois, icode_io, point_io  # noqa: E402
+import addre_io, clarion_bg, extract_pois, fa_encode, icode_io, point_io  # noqa: E402
 from tile_scan import TileScan  # noqa: E402
 
 PNG = b'\x89PNG'
@@ -151,43 +153,57 @@ def check_trie(d, base, cr, kw, rec_at, nrec, want, reach, tag, problems):
                 problems.append('%s: %r is not reachable under %r' % (tag, want[ni]['name'], s[p:]))
 
 
+def check_data_ids(p, problems):
+    """Every name has a data id, the same on each of its records and on no other name's."""
+    ids = collections.defaultdict(set)
+    for r in p.recs:
+        ni, data_id = struct.unpack_from('>II', r, 28)
+        ids[ni].add(data_id)
+    missing = sorted(i for i, s in ids.items() if 0xffffffff in s)
+    if missing:
+        problems.append('%d names have no data id: %s' % (len(missing), missing[:10]))
+    split = sorted(i for i, s in ids.items() if len(s) > 1)
+    if split:
+        problems.append('%d names have more than one data id: %s' % (len(split), split[:10]))
+    count = collections.Counter(x for s in ids.values() for x in s if x != 0xffffffff)
+    shared = sorted(x for x, n in count.items() if n > 1)
+    if shared:
+        problems.append('%d data ids name more than one place: %s' % (len(shared), shared[:10]))
+
+
 def check_point(d, fold, problems, stats):
     """The POINT side; returns the facilities as {name index: fields}."""
     p = point_io.Point(d)
-    fac = {}
+    check_data_ids(p, problems)
+    fac, everything = {}, {}
     for i, nr in enumerate(p.names):
         f = point_io.parse_name_record(nr)
+        f['words'] = folded_words(f['name'], fold)
+        everything[i] = f
         if f['category'] == SETTLEMENT:
             continue
-        f['words'] = folded_words(f['name'], fold)
         if not f['words'][0].isascii():
             problems.append('name %d %r folds to a non-ASCII key' % (i, f['name']))
         fac[i] = f
     stats['facilities'] = len(fac)
-    if not fac:
+    if not everything:
         return fac
     # the main trie, over everything the file names
-    everything = dict(fac)
-    for i, nr in enumerate(p.names):
-        if i not in fac:
-            f = point_io.parse_name_record(nr)
-            f['words'] = folded_words(f['name'], fold)
-            everything[i] = f
-    check_trie(d, 0x1100, p.cr, p.kw, p.rec_off, p.nrec, everything, fac, 'main trie', problems)
+    check_trie(d, 0x1100, p.cr, p.kw, p.rec_off, p.nrec, everything, everything, 'main trie', problems)
     # the CATEGORY and SUB-CATEGORY tables
-    cats = {f['category'] for f in fac.values()}
+    cats = {f['category'] for f in everything.values()}
     pairs = {(f['category'], f['subcategory']) for f in fac.values() if f['subcategory'] != 0xffff}
     for slot, label, keyof, present in ((278, 'CATEGORY', lambda t: t[2], cats),
                                         (279, 'SUB-CATEGORY', lambda t: t[2:], pairs)):
         table = point_io.category_table(d, slot)
         got = [keyof(e['tail']) for e in table]
         if got != sorted(present):
-            problems.append('slot %d: %s entries %s, facilities need %s' % (slot, label, got, sorted(present)))
+            problems.append('slot %d: %s entries %s, the file needs %s' % (slot, label, got, sorted(present)))
         for e in table:
             if e['tail'][:2] != (p.area, 0xffff):
                 problems.append('slot %d: entry %s tail starts %s, not (area %d, ffff)' % (slot, keyof(e['tail']), e['tail'][:2], p.area))
             k = keyof(e['tail'])
-            want = {i: f for i, f in fac.items() if (f['category'] if slot == 278 else (f['category'], f['subcategory'])) == k}
+            want = {i: f for i, f in (everything if slot == 278 else fac).items() if (f['category'] if slot == 278 else (f['category'], f['subcategory'])) == k}
             runs = {struct.unpack_from('>H', d, e['rec_at'] + 40 * i + 30)[0] for i in range(e['nrec'])}
             if runs != set(want):
                 problems.append('slot %d %s: record run names %s, facilities %s' % (slot, k, sorted(runs), sorted(want)))
@@ -203,21 +219,62 @@ def check_point(d, fold, problems, stats):
         w = struct.unpack_from('>HIIHHHHHHHHH', d, t15 + 28 * e)
         items, _sub = point_io.parse_nearby(d, addre_io.unaddr(w[1]), (w[5] - 5) // 8)
         codes.append(w[11])
-        # one leaf item per facility position (the factory lists a facility's language rows once)
-        mine = {i for i, f in fac.items() if f['category'] == w[11]}
-        want = {(f['lat'], f['lon'], f['x'], f['y']) for i, f in fac.items() if i in mine}
+        # one leaf item per position (the factory lists a place's language rows once)
+        mine = {i for i, f in everything.items() if f['category'] == w[11]}
+        want = {(everything[i]['lat'], everything[i]['lon'], everything[i]['x'], everything[i]['y']) for i in mine}
         got = {(it[3], it[4], it[5] & 0x7ff, it[6]) for it in items}
         if got != want:
-            problems.append('slot 15 category %d: nearby positions %s, facilities at %s' % (w[11], sorted(got - want), sorted(want - got)))
+            problems.append('slot 15 category %d: nearby positions %s, places at %s' % (w[11], sorted(got - want), sorted(want - got)))
         strays = sorted({it[0] for it in items} - mine)
         if strays:
-            problems.append('slot 15 category %d: items name %s, not facilities of the category' % (w[11], strays))
+            problems.append('slot 15 category %d: items name %s, not places of the category' % (w[11], strays))
         if w[0] == 0xffff:
             break
     if codes != sorted(cats):
-        problems.append('slot 15: categories %s, facilities need %s' % (codes, sorted(cats)))
+        problems.append('slot 15: categories %s, the file needs %s' % (codes, sorted(cats)))
     stats['slot 15 entries'] = len(codes)
     return fac
+
+
+def tile_road_points(tiles, codes):
+    """{parcel code: offsets of the road points} of the level-1 road records with these codes,
+    walked record by record so that a factory tile is safe to give."""
+    points = {}
+    for path in tiles:
+        with TileScan(path) as t:
+            for r in t.records(section=1, level=1, even_only=True):
+                try:
+                    plain = r.plain()
+                except zlib.error:
+                    continue
+                if len(plain) < 44 or struct.unpack_from('>H', plain, 4)[0] != 0x00fa:
+                    continue
+                code = struct.unpack_from('>HH', plain, 0)
+                if code in codes:
+                    _code, g, shapes = fa_encode.parse_record(plain)
+                    points[code] = {q - g for s in shapes for q in s['points']}
+    return points
+
+
+def check_place_refs(tiles, p, problems, stats):
+    """A settlement is a destination (CITY CENTER): its road refs are points of a road in its
+    parcel, as for all 584 stock Luxembourg places with tags 2 to 5 only. Places with other
+    tags follow a rule not read yet and are left alone."""
+    places = [f for f in map(point_io.parse_name_record, p.names) if f['category'] == SETTLEMENT]
+    points = tile_road_points(tiles, {(f['glat'], f['glon']) for f in places})
+    boxes = [tile_box(os.path.basename(t)) for t in tiles]
+    for f in places:
+        code = f['glat'], f['glon']
+        if code not in points:
+            row, col = rowcol(1, *code)
+            lat, lon = (row + 0.5) / 48, (col + 0.5) / 32 - 924
+            if not any(b[0] <= lat < b[1] and b[2] <= lon < b[3] for b in boxes):
+                continue        # in a tile that was not given
+        if any(int(tag) > 5 for tag, _f, _v in f['refs']):
+            continue
+        stats['place refs checked'] += 1
+        if not all(v in points.get(code, ()) for _tag, _f, v in f['refs']):
+            problems.append('settlement %r: its refs are not road points of parcel %04x %04x' % ((f['name'],) + code))
 
 
 def check_genre_list(icode, p, problems, stats):
@@ -647,6 +704,8 @@ def main(argv):
     if tiles:
         originals = source_positions(fac, pois, problems) if pois is not None else None
         check_tiles(tiles, fac, stats, problems, originals)
+        check_place_refs(tiles, point_io.Point(point), problems, stats)
+        print('settlements: refs of %d checked against the tiles' % stats['place refs checked'])
     print('problems', len(problems))
     for p in problems[:{0: 20, 1: 200}.get(verbose, len(problems))]:
         print('  ' + p)
