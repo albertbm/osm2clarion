@@ -111,7 +111,7 @@ class Country:
             icons = self.raw.get('icons', {})
             k['icons'] = store.key(['icons', pbf, rel, box, icons.get('chains', []), icons.get('plain'),
                                     code('map_icons.py')])
-        if B.get('point') and self.Q.fmt.refer_v5:
+        if B.get('point'):
             k['pois'] = store.key(['pois', pbf, rel, B.get('poi_genres'), code('extract_pois.py')])
         if B.get('ev'):
             k['ev'] = store.key(['ev', pbf, rel, B.get('ev_plugs'), code('extract_ev.py')])

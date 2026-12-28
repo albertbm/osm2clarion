@@ -25,7 +25,7 @@ that country.
 """
 import os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import clarion_bg, point_v5, poi_point, shape_index
+import clarion_bg, addre_io, point_io, point_v5, poi_point, shape_index
 from addr_resolve import Card, code_rc, take_country, unpack_cmp
 
 ON_LINK_M = 3.0
@@ -82,7 +82,7 @@ def resolve(card, f):
         mx, my = poi_point.parcel_metres(lat)
         ws = struct.unpack('>%dH' % (len(plain) // 2), plain)
         run = [q for q in sorted(sa['points']) if min(wa, wb) <= q <= max(wa, wb)]
-        x, y = f['xw'] & 0x7ff, f['y']
+        x, y = (f['xw'] & 0x7ff) if 'xw' in f else f['x'], f['y']
         d = min(poi_point.seg_dist(x * mx, y * my, (ws[a] & 0x7ff) * mx, (ws[a + 1] & 0x7ff) * my,
                                    (ws[b] & 0x7ff) * mx, (ws[b + 1] & 0x7ff) * my)[0] for a, b in zip(run, run[1:]))
         if d > ON_LINK_M: bad.append('%.1f m from its link' % d)
@@ -126,23 +126,103 @@ def search_problems(P, fields):
     return bad
 
 
+def search_problems_v8(P, fields):
+    """Failures of an X08-03 (QY8) POINT file's search frames against its name records."""
+    bad = []
+    n = len(fields)
+    hit = [False] * n
+    rows = [point_io.parse_data_record(r) for r in P.recs]
+    for u, start, cnt in P.keys:
+        if start + cnt > len(rows):
+            bad.append('key %r points past data records (%d+%d of %d)' % (u, start, cnt, len(rows)))
+            continue
+        for r in rows[start:start + cnt]:
+            i = r['name_idx']
+            if i >= n:
+                bad.append('row to record %d of %d' % (i, n))
+                continue
+            hit[i] = True
+            f = fields[i]
+            if (r['levels'][:P.nlevel], r['category'], r['subcategory']) != (f['levels'], f['category'], f['subcategory']):
+                bad.append('row of %r does not carry its record' % f['name'])
+    bad += ['%r: no row in main trie' % fields[i]['name'] for i in range(n) if not hit[i]]
+    cats = sorted({f['category'] for f in fields})
+    subs = sorted({(f['category'], f['subcategory']) for f in fields
+                   if f['category'] != point_io.SETTLEMENT and f['subcategory'] != 0xffff})
+    for slot, label, keyof, want_keys in (
+        (278, 'CATEGORY', lambda t: t[2], cats),
+        (279, 'SUB-CATEGORY', lambda t: t[2:], subs),
+    ):
+        table = point_io.category_table(P.d, slot)
+        got_keys = [keyof(e['tail']) for e in table]
+        if got_keys != want_keys:
+            bad.append('slot %d %s entries %s, expected %s' % (slot, label, got_keys, want_keys))
+        for e in table:
+            k = keyof(e['tail'])
+            want = {i for i, f in enumerate(fields)
+                    if (f['category'] if slot == 278 else (f['category'], f['subcategory'])) == k}
+            if P.inline:
+                er = point_io.split_data(P.d, e['rec_at'], e['rec_at'] + e['rec_words'] * 2)
+            else:
+                er = [P.d[e['rec_at'] + point_io.REC * j:e['rec_at'] + point_io.REC * (j + 1)] for j in range(e['nrec'])]
+            got = {struct.unpack_from('>I', r, 28)[0] for r in er}
+            if got != want:
+                bad.append('slot %d %s %s: run holds %d names, expected %d' % (slot, label, k, len(got), len(want)))
+    if cats:
+        a, _nb = struct.unpack_from('>IH', P.d, 0x800 + 6 * 15)
+        if a == 0xffffffff:
+            bad.append('slot 15: no nearby table')
+        else:
+            t15, codes = addre_io.unaddr(a), []
+            for e in range(1000):
+                w = struct.unpack_from('>HIIHHHHHHHHH', P.d, t15 + 28 * e)
+                code = w[11]
+                codes.append(code)
+                items, _sub = point_io.parse_nearby(P.d, addre_io.unaddr(w[1]), (w[5] - 5) // 8)
+                recs = {i for i, f in enumerate(fields) if f['category'] == code}
+                for it in items:
+                    if it[0] not in recs:
+                        bad.append('nearby %d item %d is not a record of the category' % (code, it[0]))
+                        continue
+                    f = fields[it[0]]
+                    if (it[3], it[4], it[5] & 0x7ff, it[6]) != (f['lat'], f['lon'], f['x'], f['y']):
+                        bad.append('nearby %d item %d position does not match record' % (code, it[0]))
+                names = {(f['name'], f['lat'], f['lon'], f['x'], f['y']) for i, f in enumerate(fields) if i in recs}
+                if len(items) != len(names):
+                    bad.append('nearby %d: %d items for %d places' % (code, len(items), len(names)))
+                if w[0] == 0xffff:
+                    break
+            if codes != cats:
+                bad.append('slot 15: categories %s, expected %s' % (codes, cats))
+    for f in fields:
+        if f['tel_idx'] is not None and f['tel_idx'] >= len(P.tels):
+            bad.append('%r: telephone %d of %d' % (f['name'], f['tel_idx'], len(P.tels)))
+    return bad
+
+
 def main(argv):
     if not argv: sys.exit(__doc__)
     card = Card(argv[0], take_country(argv)); verbose = '--verbose' in argv
     only = argv[argv.index('--only') + 1:] if '--only' in argv else ()
     total = ok = fails = 0
     for fn, d in point_files(card, only).items():
-        P = point_v5.Point(d)
-        fields = [point_v5.parse_name_record(r) for r in P.names]
+        is_v8 = len(d) >= 0x101c and struct.unpack_from('>H', d, 0x101a)[0] != 0
+        if is_v8:
+            p8 = point_io.Point(d)
+            fields = [point_io.parse_name_record(r) for r in p8.names]
+            sp = search_problems_v8(p8, fields)
+        else:
+            p5 = point_v5.Point(d)
+            fields = [point_v5.parse_name_record(r) for r in p5.names]
+            sp = search_problems(p5, fields)
         good = 0
         for f in fields:
             bad = resolve(card, f)
             good += not bad
             if bad or verbose:
-                print('  %-32s cat %3d %04x %04x %s' % (point_v5.text(f['name']).decode('latin-1'), f['category'],
-                                                         f['glat'], f['glon'], f['refs']))
+                nm = f['name'] if isinstance(f['name'], str) else point_v5.text(f['name']).decode('latin-1')
+                print('  %-32s cat %3d %04x %04x %s' % (nm, f['category'], f['glat'], f['glon'], f['refs']))
                 for b in bad: print('      FAIL ' + b)
-        sp = search_problems(P, fields)
         for b in sp[:20]: print('  FAIL ' + b)
         print('%s: %d of %d records land on a link of our roads; %d search-frame problems' % (fn, good, len(fields), len(sp)))
         total += len(fields); ok += good; fails += len(sp)

@@ -185,17 +185,43 @@ class TestCardsLog(unittest.TestCase):
 
 
 class TestPointSkip(unittest.TestCase):
-    def test_a_qy8_profile_keeps_the_cards_poi_files(self):
+    def test_a_qy8_profile_keeps_the_cards_poi_files_when_point_is_off(self):
         import contextlib
         import io
         with tempfile.TemporaryDirectory() as d:
             P = clarion_profile.load('finland')
             P.fmt = clarion_format.get('x08-03')
+            P.build['point'] = False
             plan = dict(build.area_steps(P, P.path, '/b.img', os.path.join(d, 'o.img'), d, 'finland', None))
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 plan['point']()
-            self.assertIn('keeps the card', buf.getvalue())
+            self.assertIn('keeps its POI files', buf.getvalue())
+
+    def test_a_qy8_europe_profile_dispatches_poi_point_rebuild_by_country(self):
+        import unittest.mock
+        with tempfile.TemporaryDirectory() as d:
+            base = os.path.join(d, 'b.img')
+            osm = os.path.join(d, 'x.osm.pbf')
+            Path(base).write_bytes(b'x')
+            Path(osm).write_bytes(b'x')
+            st = os.stat(base)
+            os.makedirs(os.path.join(d, 'factory'))
+            Path(d, 'factory', '.base').write_text('%s %d %d' % (base, st.st_size, st.st_mtime_ns))
+            P = clarion_profile.load('finland')
+            P.fmt = clarion_format.get('x08-03')
+            P.build['point'] = True
+            plan = dict(build.area_steps(P, P.path, base, os.path.join(d, 'o.img'), d, 'finland', osm))
+            seen = []
+            with unittest.mock.patch.object(build, 'run', lambda *a, **kw: seen.append([str(x) for x in a])):
+                plan['point']()
+            self.assertEqual(len(seen), 2)
+            self.assertTrue(seen[0][0].endswith('extract_pois.py'))
+            self.assertTrue(seen[1][0].endswith('poi_point.py'))
+            self.assertEqual(seen[1][1], 'rebuild')
+            self.assertIn('--country', seen[1])
+            self.assertIn(str(P.country), seen[1])
+            self.assertNotIn('--file', seen[1])
 
 
 class TestAreaFinished(unittest.TestCase):
