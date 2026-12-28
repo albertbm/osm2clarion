@@ -177,9 +177,16 @@ class Stats(TypedDict):
     skipped: list[str]
 
 
-def build(nodes, ladders, codec):
+def _parcel_in_cells(la, lo, squares):
+    c = (((la >> 15) & 1) << 8) | (lo >> 8)
+    y = (((la >> 8) & 0x7f) << 1) | ((la >> 7) & 1)
+    x = (c << 1) | ((lo >> 7) & 1)
+    return any(cy <= y < cy + 8 and cx <= x < cx + 8 for cy, cx in squares)
+
+
+def build(nodes, ladders, codec, extra_pairs=None):
     """(keys, rows, first records, second records, stats) of the junctions in nodes."""
-    pairs = {}
+    pairs = dict(extra_pairs or {})
     how = collections.Counter()
     skipped = collections.Counter()
     cache = {}
@@ -257,9 +264,22 @@ def main():
     for t in a.tiles:
         for k, v in tile_nodes(t, colon, P.country).items():
             nodes[k] |= v
+    import clarion_bg as _cbg_inter
+    rebuilt_squares = [_cbg_inter.tile_cell(Path(t).stem) for t in a.tiles]
+    extra_pairs = {}
+    for fr in old.first:
+        f = inter_io.parse_first(fr, fmt.codec)
+        for sr in old.second[f['second_at']:f['second_at'] + f['count']]:
+            s = inter_io.parse_second(sr, fmt.codec)
+            if not _parcel_in_cells(s['la'], s['lo'], rebuilt_squares):
+                k = (f['name'], f['levels'], s['name'], s['levels'])
+                if k not in extra_pairs:
+                    extra_pairs[k] = (s['la'], s['lo'], s['x'], s['y'])
+    if extra_pairs:
+        print('preserved outside rebuilt cells: %d stock crossings' % len(extra_pairs), flush=True)
     ladders = (StreetLadders(a.streets) if a.streets else
                AddressLadders(a.addr_dir, 'ADDRE%03d.DAT' % (ordinal + 1), Ladders(old), fmt) if a.addr_dir else Ladders(old))
-    keys, rows, firsts, seconds, st = build(nodes, ladders, fmt.codec)
+    keys, rows, firsts, seconds, st = build(nodes, ladders, fmt.codec, extra_pairs=extra_pairs)
     if not firsts:
         raise SystemExit('no two named roads meet in the tiles')
     out = inter_io.assemble(old.prefix, old.df, keys, rows, firsts, seconds, ordinal, fmt.deflate, packed=old.packed)

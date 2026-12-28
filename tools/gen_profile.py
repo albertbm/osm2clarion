@@ -68,9 +68,10 @@ def table(b):
     return cellmod.as_box(b)
 
 
-def check_box(name, bbox):
+def check_box(name, bbox, bounds=None):
     """ProfileError when the bbox leaves the database's longitude range, which needs a shift."""
-    lo, hi = clarion_profile.EUROPE_BOUNDS[2] / 60, clarion_profile.EUROPE_BOUNDS[3] / 60
+    b = bounds or clarion_profile.EUROPE_BOUNDS
+    lo, hi = b[2] / 60, b[3] / 60
     if bbox[0] < lo or bbox[2] > hi:
         raise ProfileError('%s reaches past the database box (%g to %g E); a shift is not generated'
                            % (name, lo, hi))
