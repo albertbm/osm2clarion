@@ -497,6 +497,19 @@ def street_refs(k, i, k_node=True, i_node=True):
     return ((a, 0x40 if k_node else 0, k), (b, 0x40 if i_node else 0, i))
 
 
+CLAMPED = set()     # the area ladders last_level() has warned about
+
+
+def last_level(levels):
+    """The last level as the byte it is written in, 0xff when it does not fit. What the unit
+    does with 0xff there is not known, so it is said once per area."""
+    if 0 <= levels[-1] < 256: return levels[-1]
+    if tuple(levels) not in CLAMPED:
+        CLAMPED.add(tuple(levels))
+        print('WARN: area %s: its last number does not fit a byte and is written as 255' % (tuple(levels),), flush=True)
+    return 0xff
+
+
 def name_record(name, lat, lon, levels, items=b'', refs=((2, 0x40, 0), (3, 0x40, 0)),
                 flags=0x18, fmt: clarion_format.Format | None = None):
     """One ADDRE name record. `lat`, `lon` are the parcel code of the level-1 shape
@@ -520,7 +533,7 @@ def name_record(name, lat, lon, levels, items=b'', refs=((2, 0x40, 0), (3, 0x40,
         ladder = bytes([len(levels), len(nm) // 2, 0, 0xff]) + struct.pack('>%dH' % len(levels), *levels) + nm
     elif levels:
         ladder = (bytes([len(levels)]) + struct.pack('<%dH' % len(levels), len(nm) // 2, *levels[:-1])
-                  + bytes([levels[-1]]) + nm)
+                  + bytes([last_level(levels)]) + nm)
     else:
         ladder = b'\0\0'
     body = (bytes([(4 + len(ref)) // 2, len(items) // 2])

@@ -2225,7 +2225,7 @@ class TestRoadClasses(unittest.TestCase):
     }
 
     def test_table(self):
-        self.assertEqual(set(fa_encode.CLASSES), set(self.DOC) | {'tertiary_link', 'ferry'})
+        self.assertEqual(set(fa_encode.CLASSES), set(self.DOC) | {'tertiary_link', 'ferry', 'service_minor', 'road', 'pedestrian'})
         for hw, (layer, c1, c2, c3) in self.DOC.items():
             (l1, cls1), cls2, cls3 = fa_encode.CLASSES[hw]
             self.assertEqual((l1, cls1, cls2, cls3), (layer, c1, c2, c3), hw)
