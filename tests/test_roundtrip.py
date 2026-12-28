@@ -1107,7 +1107,7 @@ class TestRoadGraph(unittest.TestCase):
         plain, _ = rd_encode.build_record_edges(1, 96, 898, 7, 9, self.NODES, self.LINKS, {},
                                                 classes=['motorway', 'primary', 'service'], country=352)
         rec = clarion_rd.parse_record(plain)
-        want = {rd_encode.class_word(fa_encode.layer_class(hw, 1)[1])
+        want = {rd_encode.class_word(fa_encode.layer_class(hw, 1)[1], 352)
                 for hw in ('motorway', 'primary', 'service')}
         got = {e['cls'] & 0xff | (e['cls'] & 0xf) << 8 for n in rec['nodes'] for e in n['entries']}
         self.assertEqual(got, want, 'the low byte is the link class word')
@@ -1197,7 +1197,7 @@ class TestRoadGraph(unittest.TestCase):
         rec = clarion_rd.parse_record(plain)
         edges = [e for n in rec['nodes'] for e in n['entries'] if e['cls'] & 0x8000]
         self.assertEqual(len(edges), 1)
-        self.assertEqual(edges[0]['cls'], 0xc000 | 0x0898, 'side 0xc is the bottom edge')
+        self.assertEqual(edges[0]['cls'], 0xc000 | 0x0818, 'side 0xc is the bottom edge')
         self.assertEqual(edges[0]['other'], 17, 'the index is in the neighbouring parcel')
 
     def test_level2_ships_raw_in_two_parts(self):
@@ -1390,7 +1390,7 @@ class TestRoadShapes(unittest.TestCase):
         self.assertEqual(w[7], 11, 'the geometry unit sits at dword 11')
         self.assertEqual(w[17], 11 + w[8], 'the tail table follows the geometry unit')
         self.assertEqual(w[18], 5, 'a 5-dword tail')
-        self.assertEqual((w[19], w[20]), (0x8104, 352), 'word 20 is the country')
+        self.assertEqual((w[19], w[20]), (0x8100, 352), 'the time zone and the country')
         self.assertEqual(comp[:2], b'\x58\x85')
         self.assertEqual(zlib.decompress(comp), plain)
 
