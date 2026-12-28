@@ -169,6 +169,22 @@ UI_STRINGS: dict[str, str] = {
     "dlg_no_map_body": "Select at least one country first.",
     "dlg_dl_title": "Download required",
     "dlg_dl_body": "Download {cnt} missing OSM extract(s) ({names}) before building?",
+    "dlg_refresh_title": "Refresh saved extracts",
+    "dlg_refresh_all_body": (
+        "{cnt} selected extract(s) ({names}) are already downloaded.\n\n"
+        "Re-download fresh copies from Geofabrik?"
+    ),
+    "dlg_refresh_mix_body": (
+        "{cached} selected extract(s) are already downloaded and {missing} missing.\n\n"
+        "Choose Yes to re-download all selected extracts, or No to download only the missing ones."
+    ),
+    "dlg_neighbour_title": "Neighbouring country overlap",
+    "dlg_neighbour_body": (
+        "The map tile(s) for {country} overlap neighbouring country/countries ({neighbours}).\n\n"
+        "Rebuilding these tiles removes the neighbour's roads and search files inside the shared tiles "
+        "unless you also select that neighbour.\n\n"
+        "Continue with --allow-neighbour {neighbours}?"
+    ),
     "dlg_save_title": "Save built card image",
     "dlg_bad_out_title": "Invalid output path",
     "dlg_space_title": "Low disk space",
@@ -618,8 +634,15 @@ def download_pbfs(
     on_progress: Callable[[str], None],
     cancel_event: threading.Event,
     on_percent: Callable[[float], None] | None = None,
+    *,
+    force: bool = False,
 ) -> list[Path]:
-    """Download missing Geofabrik PBF extracts atomically into ``cache_dir/pbf``."""
+    """Download Geofabrik PBF extracts atomically into ``cache_dir/pbf``.
+
+    Verifies received bytes against ``Content-Length`` before replacing ``dest``.
+    When ``force`` is True, already cached extracts are re-downloaded cleanly
+    (leaving the previous file untouched if the new download fails).
+    """
     if not targets:
         raise ValueError("no countries selected")
     pbf_dir = Path(cache_dir) / "pbf"
@@ -635,7 +658,7 @@ def download_pbfs(
         base_pct = (idx - 1) * 100.0 / len(targets)
         span_pct = 100.0 / len(targets)
         dest = pbf_cache_path(cache_dir, node)
-        if dest.is_file() and dest.stat().st_size > 0:
+        if not force and dest.is_file() and dest.stat().st_size > 0:
             on_progress(f"[{idx}/{len(targets)}] Cached: {node.name} ({_fmt_bytes(dest.stat().st_size)})")
             if on_percent is not None:
                 on_percent(base_pct + span_pct)
@@ -674,6 +697,12 @@ def download_pbfs(
                             on_progress(
                                 f"[{idx}/{len(targets)}] Downloading {node.name}: {_fmt_bytes(got)}"
                             )
+            if total > 0 and got != total:
+                raise RuntimeError(
+                    f"incomplete download for {node.name}: got {got} of {total} bytes"
+                )
+            if got == 0:
+                raise RuntimeError(f"empty download for {node.name}")
             os.replace(part, dest)
             on_progress(f"[{idx}/{len(targets)}] Downloaded {node.name} ({_fmt_bytes(dest.stat().st_size)})")
             if on_percent is not None:
@@ -1098,6 +1127,7 @@ def run_build_pipeline(
     options: BuildOptions | None = None,
     on_percent: Callable[[float], None] | None = None,
     cache_dir: Path | None = None,
+    confirm_neighbour: Callable[[RegionNode, str, list[str]], bool] | None = None,
 ) -> dict:
     """Build a full QY7 or QY8 card image via ``build.py``."""
     ref_img = Path(ref_img)
@@ -1148,13 +1178,17 @@ def run_build_pipeline(
         cmd = [o2c_py, str(Path(o2c_dir) / "build.py"), *args]
         return _stream_subprocess(cmd, _emit, cancel_event, proc_holder, cwd=o2c_dir)
 
-    def _run_o2c_init(init_args: list[str]) -> None:
+    def _run_o2c_init(node: RegionNode, init_args: list[str]) -> None:
         try:
             _run_o2c(init_args)
         except SubprocessFailedError as exc:
             nbr = extract_allow_neighbour_arg(exc.lines)
             if not nbr:
                 raise
+            if confirm_neighbour is None:
+                raise
+            if not confirm_neighbour(node, nbr, exc.lines):
+                raise CancelledError(f"cancelled: tile cells overlap neighbour(s) ({nbr})") from exc
             _emit(
                 f"Note: tile cells overlap neighbour(s) ({nbr}). "
                 f"Retrying init with --allow-neighbour {nbr}."
@@ -1216,7 +1250,7 @@ def run_build_pipeline(
                 "--yes",
                 "--no-doctor",
             ]
-            _run_o2c_init(init_args)
+            _run_o2c_init(node, init_args)
             if mode == "wsl":
                 pr = subprocess.run(
                     ["wsl", "--", "bash", "-lc", f"ls '{l_dir}'/*.profile.toml 2>/dev/null | head -n 1"],
@@ -1248,7 +1282,6 @@ def run_build_pipeline(
                 "--out", build_out,
                 "--work", work_arg,
                 "--replace",
-                "--no-doctor",
             ])
         else:
             node, prof, pbf_arg = profiles[0]
@@ -1261,7 +1294,6 @@ def run_build_pipeline(
                 "--local", override_arg,
                 "--work", work_arg,
                 "--replace",
-                "--no-doctor",
             ])
 
         if mode == "wsl":
@@ -1530,6 +1562,7 @@ def _run_gui(*, smoke_test: bool = False) -> int:
         refresh_cache = Signal()
         update_summary = Signal()
         build_done = Signal(str, str, str)
+        ask_neighbour = Signal(str, str, object, object)
 
     class MapBuilderWindow(QtWidgets.QMainWindow):
         def __init__(self) -> None:
@@ -1565,6 +1598,7 @@ def _run_gui(*, smoke_test: bool = False) -> int:
             self.bridge.refresh_cache.connect(self._apply_cache_label)
             self.bridge.update_summary.connect(self._update_selection_summary)
             self.bridge.build_done.connect(self._apply_build_done)
+            self.bridge.ask_neighbour.connect(self._apply_ask_neighbour)
 
             self._elapsed_timer = QtCore.QTimer(self)
             self._elapsed_timer.setInterval(1000)
@@ -2274,6 +2308,43 @@ def _run_gui(*, smoke_test: bool = False) -> int:
                     self, self._t("dlg_no_map_title"), self._t("dlg_no_map_body")
                 )
                 return
+            cached = [
+                n
+                for n in targets
+                if (p := pbf_cache_path(self.cache_dir, n)).is_file() and p.stat().st_size > 0
+            ]
+            force = False
+            if cached:
+                missing_cnt = len(targets) - len(cached)
+                if missing_cnt == 0:
+                    names = ", ".join(n.name for n in cached[:5])
+                    if len(cached) > 5:
+                        names += f", ... (+{len(cached) - 5})"
+                    ans = QtWidgets.QMessageBox.question(
+                        self,
+                        self._t("dlg_refresh_title"),
+                        self._t("dlg_refresh_all_body", cnt=len(cached), names=names),
+                        QtWidgets.QMessageBox.StandardButton.Yes
+                        | QtWidgets.QMessageBox.StandardButton.No,
+                        QtWidgets.QMessageBox.StandardButton.No,
+                    )
+                    if ans != QtWidgets.QMessageBox.StandardButton.Yes:
+                        return
+                    force = True
+                else:
+                    ans = QtWidgets.QMessageBox.question(
+                        self,
+                        self._t("dlg_refresh_title"),
+                        self._t("dlg_refresh_mix_body", cached=len(cached), missing=missing_cnt),
+                        QtWidgets.QMessageBox.StandardButton.Yes
+                        | QtWidgets.QMessageBox.StandardButton.No
+                        | QtWidgets.QMessageBox.StandardButton.Cancel,
+                        QtWidgets.QMessageBox.StandardButton.No,
+                    )
+                    if ans == QtWidgets.QMessageBox.StandardButton.Cancel:
+                        return
+                    force = ans == QtWidgets.QMessageBox.StandardButton.Yes
+
             self.cancel_event.clear()
             self._apply_progress(0.0)
             self._apply_busy(True)
@@ -2286,6 +2357,7 @@ def _run_gui(*, smoke_test: bool = False) -> int:
                         self.bridge.status.emit,
                         self.cancel_event,
                         on_percent=self.bridge.progress.emit,
+                        force=force,
                     )
                     self.bridge.progress.emit(100.0)
                     self.bridge.status.emit(self._t("status_dl_done", cnt=len(targets)))
@@ -2298,6 +2370,24 @@ def _run_gui(*, smoke_test: bool = False) -> int:
                     self.bridge.busy.emit(False)
 
             threading.Thread(target=worker, daemon=True).start()
+
+        def _apply_ask_neighbour(
+            self,
+            country: str,
+            neighbours: str,
+            done_event: threading.Event,
+            result_box: list[bool],
+        ) -> None:
+            ans = QtWidgets.QMessageBox.question(
+                self,
+                self._t("dlg_neighbour_title"),
+                self._t("dlg_neighbour_body", country=country, neighbours=neighbours),
+                QtWidgets.QMessageBox.StandardButton.Yes
+                | QtWidgets.QMessageBox.StandardButton.No,
+                QtWidgets.QMessageBox.StandardButton.No,
+            )
+            result_box.append(ans == QtWidgets.QMessageBox.StandardButton.Yes)
+            done_event.set()
 
         def _apply_build_done(self, path_s: str, size_s: str, elapsed_s: str) -> None:
             self.open_out_btn.setEnabled(True)
@@ -2407,6 +2497,15 @@ def _run_gui(*, smoke_test: bool = False) -> int:
             self._apply_progress(0.0)
             self._apply_busy(True)
 
+            def _confirm_neighbour(node: RegionNode, neighbours: str, _lines: list[str]) -> bool:
+                done = threading.Event()
+                result_box: list[bool] = []
+                self.bridge.ask_neighbour.emit(node.name, neighbours, done, result_box)
+                while not done.wait(0.1):
+                    if self.cancel_event.is_set():
+                        return False
+                return bool(result_box and result_box[0])
+
             def worker() -> None:
                 started = time.monotonic()
                 try:
@@ -2429,6 +2528,7 @@ def _run_gui(*, smoke_test: bool = False) -> int:
                         options=options,
                         on_percent=self.bridge.progress.emit,
                         cache_dir=self.cache_dir,
+                        confirm_neighbour=_confirm_neighbour,
                     )
                     self.bridge.progress.emit(100.0)
                     self.last_output_path = out_img
