@@ -45,3 +45,6 @@ specimens/
 
 # Per-machine settings for build.py (see profiles/*.toml, [build] local).
 local/
+
+# Staged Windows installer payload.
+installer/stage/
