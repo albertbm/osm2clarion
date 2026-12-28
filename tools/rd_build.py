@@ -429,7 +429,7 @@ def build_graphs(ways, cell, level=1, chain=True, force: collections.abc.Set = f
                                    wy['hw'], wy.get('ref'), wy.get('maxspeed'), [k for k, _ in piece[1:-1]], rid,
                                    wy.get('dir', 0), wy.get('junction'),
                                    inside_piece(tuple(piece[0][1]), tuple(piece[-1][1]), wy), wy.get('country'),
-                                   wy.get('assumed')))
+                                   wy.get('assumed'), wy.get('avoid')))
         if chain: P['links'] = chain_links(P['links'])
         P['links'] = layer_order(P['links'], level)
     for pc, P in parcels.items():
@@ -1081,7 +1081,7 @@ def join_ways(ways):
     def same(wa, wb):
         return (wa['hw'] == wb['hw'] and (wa.get('name') or None) == (wb.get('name') or None)
                 and (wa.get('ref') or None) == (wb.get('ref') or None) and wa.get('junction') == wb.get('junction')
-                and wa.get('country') == wb.get('country')
+                and wa.get('country') == wb.get('country') and wa.get('avoid') == wb.get('avoid')
                 and (wa['id'] in SLIP_WAYS) == (wb['id'] in SLIP_WAYS)
                 and (wa['id'] in CARRIAGEWAYS) == (wb['id'] in CARRIAGEWAYS)
                 and fa_encode.coarse_levels(wa['hw'], wa.get('ref'), wa.get('junction'), wa['id'])
@@ -1249,6 +1249,9 @@ def link_country(l):
 
 def assumed_of(l):
     return l[14] if len(l) > 14 else None
+
+def avoid_of(l):
+    return len(l) > 15 and l[15]
 
 def is_inside(l):
     """The link is one of INSIDE: the factory's mark on a link inside a junction."""
@@ -2159,7 +2162,7 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
                                                integrated=integrated, tops=tops,
                                                link_countries=[link_country(l) for l in P['links']],
                                                classes=[l[5] for l in P['links']],
-                                               speeds=[rd_encode.travel_kmh(l[5], l[7], SPEED_UNIT, assumed_of(l)) for l in P['links']],
+                                               speeds=[rd_encode.travel_kmh(l[5], l[7], SPEED_UNIT, assumed_of(l), avoid_of(l)) for l in P['links']],
                                                regs=(regs or {}).get(pc), country=here,
                                                dirs=[l[10] for l in P['links']], ids=ids, link_w4=link_w4,
                                                oneway_regs=oneway_regs, l2_twin=l2_flags, l1_pair=l1_pair,

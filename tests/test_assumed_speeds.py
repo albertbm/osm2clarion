@@ -134,16 +134,17 @@ class TestLinks(unittest.TestCase):
     def way(self, **kw):
         return dict(dict(id=1, hw='secondary', name='A', ref=None, maxspeed=None, dir=0, nodes=self.PTS), **kw)
 
-    def record(self, way):
+    def record(self, way, level=1):
         speeds, real = [], rd_encode.build_record_edges
         def spy(*a, **kw):
             speeds.extend(kw['speeds'])
             return real(*a, **kw)
         was = rd_build.COUNTRY
         rd_build.COUNTRY, rd_encode.build_record_edges = 352, spy
-        try: recs = rd_build.encode_parcels(rd_build.build_graphs([way], CELL, 1, True), 1)
+        try: recs = rd_build.encode_parcels(rd_build.build_graphs([way], CELL, level, True), level)
         finally: rd_build.COUNTRY, rd_encode.build_record_edges = was, real
         (rec,) = recs.values()
+        if level != 1: return speeds, None
         _, _, shapes = fa_encode.parse_record(rec[2])
         return speeds, [fa_encode.limit_of(v) for s in shapes for v in s['styles']]
 
@@ -152,11 +153,67 @@ class TestLinks(unittest.TestCase):
         self.assertEqual(self.record(self.way()), ([rd_encode.travel_kmh('secondary')], [None]))
         self.assertEqual(self.record(self.way(maxspeed='30', assumed=80))[1], [30])
 
+    def test_an_avoided_road_is_slow_at_both_levels_and_keeps_its_sign(self):
+        way = self.way(maxspeed='80', avoid=True)
+        self.assertEqual(self.record(way), ([30], [80]))
+        self.assertEqual(self.record(way, 2)[0], [30])
+
+    def test_an_avoided_way_does_not_join_another(self):
+        a = self.way(nodes=self.PTS[:2], maxspeed='80', avoid=True)
+        b = self.way(id=2, nodes=self.PTS[1:], maxspeed='80')
+        self.assertEqual(len(rd_build.join_ways([a, b])), 2)
+        self.assertEqual(len(rd_build.join_ways([a, dict(b, avoid=True)])), 1)
+
     def test_ways_of_different_assumed_speed_stay_apart(self):
         a = self.way(nodes=self.PTS[:2], assumed=80)
         b = self.way(id=2, nodes=self.PTS[1:], assumed=90)
         self.assertEqual(len(rd_build.join_ways([a, b])), 2)
         self.assertEqual(len(rd_build.join_ways([a, dict(b, assumed=80)])), 1)
+
+
+@unittest.skipUnless(osmium and shapely, 'needs osmium and shapely')
+class TestAvoid4wd(unittest.TestCase):
+    ROADS = [(1, {'highway': 'primary', 'maxspeed': '80', '4wd_only': 'yes'}, line(64.00)),
+             (2, {'highway': 'tertiary', '4wd_only': 'recommended'}, line(64.02)),
+             (3, {'highway': 'tertiary', '4wd_only': 'no'}, line(64.04))]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.pbf = Path(cls.tmp.name, 'a.osm')
+        extract(cls.pbf, cls.ROADS)
+        cls.on = profile(Path(cls.tmp.name, 'on.toml'), 'avoid_4wd_roads = true\n')
+        cls.off = profile(Path(cls.tmp.name, 'off.toml'), 'avoid_4wd_roads = false\n')
+
+    def marked(self, *extra):
+        return [w['id'] for w in json.loads(road_set(self.pbf, *extra)) if w.get('avoid')]
+
+    def test_marks_the_tagged_ways_without_a_speed_table(self):
+        self.assertEqual(self.marked('--profile', self.on), [1, 2])
+        both = profile(Path(self.tmp.name, 'both.toml'), 'avoid_4wd_roads = true\n' + toml())
+        self.assertEqual(self.marked('--profile', both), [1, 2])
+
+    def test_off_changes_nothing(self):
+        self.assertEqual(road_set(self.pbf, '--profile', self.off), road_set(self.pbf))
+
+    def test_each_country_follows_its_own_flag(self):
+        self.assertEqual((self.marked('--profile', self.on, '--country', '352'),
+                          self.marked('--profile', self.off, '--country', '578')), ([1, 2], []))
+
+    def test_time_is_slow_and_never_faster(self):
+        kmh = rd_encode.travel_kmh
+        self.assertEqual(kmh('primary', '80', avoid=True), rd_encode.AVOID_KMH)
+        self.assertEqual(kmh('tertiary', None, assumed=80, avoid=True), 30)
+        self.assertEqual(kmh('service_minor', None, avoid=True), kmh('service_minor'))
+        self.assertEqual(kmh('primary', '80'), 80)
+        self.assertEqual(rd_encode.speed_of('primary', '80'), 80)
+
+    def test_the_flag_must_be_true_or_false(self):
+        for bad in ('1', '"yes"'):
+            path = profile(Path(self.tmp.name, 'bad.toml'), 'avoid_4wd_roads = %s\n' % bad)
+            with self.assertRaisesRegex(SystemExit, 'true or false'):
+                clarion_profile.load(path)
 
 
 class TestCameras(unittest.TestCase):

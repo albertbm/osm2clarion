@@ -150,7 +150,7 @@ class Profile:
         self.areas = {name: dict(relations=[iso], cells=cells)}
         self.raw = {'build': {}}
         self.level5_share = None
-        self.assumed_speeds = None
+        self.assumed_speeds, self.avoid_4wd_roads = None, False
         self.fmt = mock.Mock(refer_v5=True)
         self.fmt.name = 'x08-02'
 
