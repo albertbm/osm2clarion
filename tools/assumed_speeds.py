@@ -14,6 +14,9 @@ A profile's [roads.assumed_speeds] table, in km/h:
 It covers trunk to unclassified, and any class `class` names; the rest keep rd_encode's
 class speeds. The assumed speed times the road and never reaches a speed-limit sign.
 
+[roads] avoid_4wd_roads = true marks the ways tagged 4wd_only, which rd_build then times slowly
+(rd_encode.AVOID_KMH) even where a limit is posted.
+
 Town is OSM's own zone tag where there is one, else TOWN_STREETS residential streets within
 TOWN_METRES of the way's middle, or the middle inside a built-up landuse area."""
 import math, os, re, sys
@@ -28,6 +31,7 @@ STREETS = ('residential', 'living_street')
 BUILT_UP = ('residential', 'commercial', 'industrial', 'retail')
 TOWN_STREETS, TOWN_METRES = 4, 250
 METRES_PER_DEGREE = 111195
+FOUR_WHEEL = ('yes', 'recommended')      # values of 4wd_only
 PAVED = {'paved', 'asphalt', 'concrete', 'concrete:plates', 'concrete:lanes', 'paving_stones', 'chipseal',
          'sett', 'cobblestone', 'unhewn_cobblestone', 'metal', 'metal_grid', 'wood'}
 UNPAVED = {'unpaved', 'gravel', 'fine_gravel', 'compacted', 'dirt', 'ground', 'earth', 'sand', 'rock', 'rocks',
@@ -177,9 +181,25 @@ def assign(pbf, ways, table, unit='km/h'):
     return n
 
 
+def mark_4wd(pbf, ways):
+    """Sets 'avoid' on every road of a road set whose way is tagged 4wd_only."""
+    import osmium, osmium.filter
+    from osmium.osm import WAY
+    ids = {o.id for o in osmium.FileProcessor(pbf, WAY).with_filter(osmium.filter.KeyFilter('4wd_only'))
+           if o.tags.get('4wd_only') in FOUR_WHEEL}
+    n = 0
+    for w in ways:
+        if w['id'] in ids and w['hw'] != 'ferry':
+            w['avoid'] = True
+            n += 1
+    return n
+
+
 def apply(profile, pbf, ways):
-    """The road steps' --profile: assign() with the profile's table, nothing without one."""
+    """The road steps' --profile: what the profile says about speeds, nothing where it is silent."""
     import clarion_profile
     P = clarion_profile.load(profile)
     if P.assumed_speeds:
         print('assumed speeds set on %d ways' % assign(pbf, ways, P.assumed_speeds, P.speed_unit))
+    if P.avoid_4wd_roads:
+        print('4wd-only roads marked to avoid: %d' % mark_4wd(pbf, ways))

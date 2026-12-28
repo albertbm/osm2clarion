@@ -24,7 +24,8 @@ clipping. Only the ends of a way are cut: one that leaves the region and comes b
 whole in between, and so is the pier a ferry lands on. --turns keeps the restrictions of osm_turns.py's output whose ways both survive.
 --ramp-names names unnamed *_link ways after the road they lead to. --country N writes the
 ISO 3166 number on every way, for a cell built from the roads of several countries.
---profile P sets the speeds P assumes on the ways with no maxspeed (assumed_speeds.py). With
+--profile P sets the speeds P assumes on the ways with no maxspeed, and marks the 4wd-only ways
+it avoids (assumed_speeds.py). With
 --cut-at-border every way ends at the region edge, bridges, tunnels and ferries too, and one
 that leaves and comes back is cut both times: the neighbour's road set has the rest.
 --ferry-water adds a ferry's stretches past the edge, marked "water" and with no country:

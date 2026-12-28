@@ -81,6 +81,15 @@ within 250 m of its middle, or its middle inside a residential, commercial, indu
 retail landuse area. A way is judged whole. `untagged_unpaved` lists the classes where a road
 with no `surface` tag counts as gravel.
 
+## Roads for 4x4s
+
+With `[roads] avoid_4wd_roads = true` a way tagged `4wd_only=yes` or `recommended` is timed at
+30 km/h at most (`rd_encode.AVOID_KMH`), also where a speed is posted, so a route takes it only
+where there is no reasonable way round. It stays on the map and stays routable. The sign on the
+map and a camera's limit keep the posted speed. It is off unless a profile turns it on, works
+with or without `[roads.assumed_speeds]`, and each country of a build follows its own profile.
+The local file does not override it: change the profile, or build from a copy of it.
+
 ## build_gen_lev.py
 
 ```

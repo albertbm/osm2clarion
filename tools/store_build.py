@@ -98,6 +98,8 @@ class Country:
         roads = ['roads', pbf, rel, self.iso, code('osm_roads.py', 'osm_turns.py')]
         if self.Q.assumed_speeds:
             roads += [self.Q.assumed_speeds, self.Q.speed_unit, code('assumed_speeds.py', 'rd_encode.py')]
+        if self.Q.avoid_4wd_roads:
+            roads += ['avoid 4wd', code('assumed_speeds.py', 'rd_encode.py')]
         k = {'roads': store.key(roads)}
         k['level5'] = store.key(['level5', k['roads'], self.raw.get('roads'), self.Q.level5_share,
                                  self.Q.fmt.name, code('rd_build.py')])

@@ -47,6 +47,7 @@ lift_routes = []           # route numbers that go on level 4 whatever their cla
 coarse_classes = ["motorway", "trunk", "primary", "motorway_link", "trunk_link", "primary_link"]
 coarse_simplify_metres = 20
 speed_unit = "km/h"        # posted limits come from OSM maxspeed in this unit; "mph" for the UK
+avoid_4wd_roads = true     # for a car that isn't a 4x4; set it to false for one that is
 utc_offset = 0
 daylight_saving = false    # as the stock card has Belarus
 # km of road a level may have outside its main net (card_check's parts rule). No stock card covers

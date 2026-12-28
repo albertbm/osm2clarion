@@ -59,12 +59,18 @@ def speed_of(hw, maxspeed=None, unit='km/h', assumed=None):
 # Stock QY7 counts most slip km at 70 or less and every loop at 30; at the posted limit, off and on again ties with the road.
 RAMP_KMH = {'slip': 70, 'slip6': 70, 'loop': 30}
 
-def travel_kmh(hw, maxspeed=None, unit='km/h', assumed=None):
+# [roads] avoid_4wd_roads: slow enough that a route takes such a road only where it has to.
+AVOID_KMH = 30
+
+def travel_kmh(hw, maxspeed=None, unit='km/h', assumed=None, avoid=False):
     """km/h a link's travel time is counted at: speed_of, taken up to the next of the format's
     speed bands, and no more than RAMP_KMH on a ramp. The stock card writes a speed class, not
-    the posted limit: a road signed 80 is counted at 90."""
+    the posted limit: a road signed 80 is counted at 90. An avoided road counts at AVOID_KMH at most,
+    whatever is posted."""
     v = speed_of(hw, maxspeed, unit, assumed)
-    if hw == 'ferry' or not FMT.speed_bands: return v
+    if hw == 'ferry': return v
+    if avoid: v = min(v, AVOID_KMH)
+    if not FMT.speed_bands: return v
     v = min(v, RAMP_KMH.get(hw.partition(':')[0], v))
     return next((b for b in FMT.speed_bands if v <= b), FMT.speed_bands[-1])
 
