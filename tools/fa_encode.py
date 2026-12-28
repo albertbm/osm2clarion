@@ -71,7 +71,10 @@ CLASSES = {
     'residential':    ((5, 8), 7, 7),
     'living_street':  ((5, 8), 7, 7),
     'service':        ((4, 9), 7, 7),
+    'service_minor':  ((4, 9), 7, 7),
     'track':          ((4, 9), 7, 7),
+    'road':           ((5, 8), 7, 7),
+    'pedestrian':     ((4, 9), 7, 7),
     'ferry':          ((0, 10), 10, 10),
 }
 DEFAULT = ((5, 8), 7, 7)

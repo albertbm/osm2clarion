@@ -28,11 +28,12 @@ ISO 3166 number on every way, for a cell built from the roads of several countri
 that leaves and comes back is cut both times: the neighbour's road set has the rest.
 --ferry-water adds a ferry's stretches past the edge, marked "water" and with no country:
 roads_join.py keeps those that cross waters no listed country owns between two that are."""
-import collections, json, math, sys
+import collections, json, math, os, re, sys
 from dataclasses import dataclass, field
 
 KEEP = {'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential',
-        'living_street', 'service', 'motorway_link', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link'}
+        'living_street', 'service', 'track', 'road', 'pedestrian',
+        'motorway_link', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link'}
 
 
 CAR_FERRY = ('motor_vehicle', 'motorcar', 'vehicle')
@@ -66,7 +67,7 @@ def road_ferries(quiet, net):
     return [k for k, (a, b) in enumerate(quiet) if a != b and a in hit and b in hit]
 
 
-def all_ways(pbf):
+def all_ways(pbf, country=None):
     import osmium
     out = []
     class H(osmium.SimpleHandler):
@@ -75,11 +76,11 @@ def all_ways(pbf):
             if hw not in KEEP and hw != 'ferry': return
             pts = [(n.lon, n.lat) for n in w.nodes if n.location.valid()]
             if len(pts) < 2: return
-            out.append(dict(id=w.id, hw=hw, name=w.tags.get('name'), ref=w.tags.get('ref'),
+            out.append(dict(id=w.id, hw=hw, name=w.tags.get('name'), ref=normalize_ref(w.tags.get('ref'), country),
                             oneway=w.tags.get('oneway'), junction=w.tags.get('junction'), dir=oneway(w.tags),
                             maxspeed=w.tags.get('maxspeed'), nodes=pts))
             if w.tags.get('int_ref'): out[-1]['int_ref'] = w.tags.get('int_ref')
-            d = dest_tags(w.tags, out[-1])
+            d = dest_tags(w.tags, out[-1], country=country)
             if d: out[-1]['dest'] = d
             d = lane_tags(w.tags)
             if d: out[-1]['lane'] = d
@@ -89,10 +90,14 @@ def all_ways(pbf):
 
 
 DRIVE = {'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential',
-         'living_street', 'motorway_link', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link'}
-SERVICE_NOT = {'parking_aisle', 'driveway', 'drive-through', 'parking'}
+         'living_street', 'road',
+         'motorway_link', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link'}
+SERVICE_NOT = {'parking_aisle', 'driveway', 'drive-through', 'parking', 'emergency_access'}
 NOCAR = {'no', 'private'}
 OPEN = {'yes', 'designated', 'permissive'}
+PEDESTRIAN_OPEN = {'yes', 'destination', 'permissive'}
+_MINOR_SERVICES = {'parking_aisle', 'driveway', 'drive-through', 'parking'}
+_MINOR_PRIVATE_HW = {'service', 'residential', 'unclassified', 'living_street', 'road', 'track'}
 ACCESS = ('motorcar', 'motor_vehicle', 'vehicle', 'access')   # OSM's access hierarchy, most specific first
 
 
@@ -105,17 +110,35 @@ def closed_to_cars(tags):
     return False
 
 
-def keep(tags, hw=None):
+def effective_hw(tags, hw, all_drivable=False):
+    """Downgrade driveways/parking aisles/private ways to low-speed service_minor."""
+    if not all_drivable:
+        return hw
+    if hw == 'service' and tags.get('service') in _MINOR_SERVICES:
+        return 'service_minor'
+    if closed_to_cars(tags) and hw in _MINOR_PRIVATE_HW:
+        return 'service_minor'
+    return hw
+
+
+def keep(tags, hw=None, all_drivable=False):
     """Why a way is left out, or None to keep it."""
     if hw is None: hw = tags.get('highway')
     if hw == 'service':
-        if not tags.get('name'): return 'service, unnamed'
-        if tags.get('service') in SERVICE_NOT: return 'service=' + tags['service']
+        svc = tags.get('service')
+        if svc == 'emergency_access': return 'service=emergency_access'
+        if not all_drivable and not tags.get('name'): return 'service, unnamed'
+        if not all_drivable and svc in SERVICE_NOT: return 'service=' + svc
+    elif hw == 'track':
+        if not all_drivable: return 'not a road class'
+    elif hw == 'pedestrian':
+        if tags.get('motor_vehicle') not in PEDESTRIAN_OPEN and tags.get('motorcar') not in PEDESTRIAN_OPEN:
+            return 'pedestrian, no car access'
     elif hw == 'ferry':
         pass   # ferry_hw has let it through
     elif hw not in DRIVE:
         return 'not a road class'
-    if closed_to_cars(tags):
+    if not all_drivable and closed_to_cars(tags):
         return 'closed to cars'
     if tags.get('area') == 'yes': return 'area'
     return None
@@ -302,15 +325,48 @@ DEST = ('destination', 'destination:ref', 'destination:int_ref', 'destination:re
         'junction:ref')
 
 
-def dest_tags(t, way=None):
+_PT_REF_RE = re.compile(r'^(EN|EM|CM|ER|IC|IP|A|N|M|R|E)[\s-]*(\d.*)$')
+_PT_REF_MAP = {'EN': 'N', 'EM': 'M', 'CM': 'M', 'ER': 'R'}
+_DEST_REF_KEYS = ('destination:ref', 'destination:int_ref', 'destination:ref:to')
+
+
+def normalize_ref(val, country=None):
+    """Normalize road numbers for QY8 route-shield parsing (country 620 = Portugal)."""
+    if not val or country != 620:
+        return val
+    out = []
+    for raw in str(val).split(';'):
+        tok = raw.strip()
+        if not tok:
+            continue
+        wrap = len(tok) >= 2 and tok[0] == '(' and tok[-1] == ')'
+        inner = tok[1:-1].strip() if wrap else tok
+        m = _PT_REF_RE.match(inner)
+        if m:
+            inner = _PT_REF_MAP.get(m.group(1), m.group(1)) + m.group(2)
+            tok = '(' + inner + ')' if wrap else inner
+        if tok not in out:
+            out.append(tok)
+    return ';'.join(out) or None
+
+
+def dest_tags(t, way=None, country=None):
     """The signpost tags of a way, or None; rd_build --signposts turns them into section 4.
 
     With `way`, a way's dict, the `:forward` and `:backward` forms are read too: on a
     one-way way they fill what the plain tags leave out, on a two-way way they go in
     dest_fwd and dest_back, for travel along the way's nodes and against them."""
-    d = {k: t[k] for k in DEST if k in t}
+    def _pick(suffix=''):
+        res = {}
+        for k in DEST:
+            fk = k + suffix
+            if fk in t:
+                v = normalize_ref(t[fk], country) if k in _DEST_REF_KEYS else t[fk]
+                if v: res[k] = v
+        return res
+    d = _pick('')
     if way is not None:
-        fwd, back = ({k: t[k + ':' + side] for k in DEST if k + ':' + side in t} for side in ('forward', 'backward'))
+        fwd, back = _pick(':forward'), _pick(':backward')
         if way.get('dir'): d = {**(fwd if way['dir'] > 0 else back), **d}
         else:
             if fwd: way['dest_fwd'] = fwd
@@ -652,7 +708,7 @@ def own_part(lines, inside):
     return any(inside(p) for pts in lines if pts for p in (pts[0], pts[-1]))
 
 
-def select(pbf, inside, cross, public=True, g=None, at_border=False, water=False, cut_off=None):
+def select(pbf, inside, cross, public=True, g=None, at_border=False, water=False, cut_off=None, country=None, all_drivable=False):
     import collections, osmium
     from array import array
     out, why, found = [], collections.Counter(), []
@@ -666,14 +722,14 @@ def select(pbf, inside, cross, public=True, g=None, at_border=False, water=False
                 if public and len(w.nodes) >= 2 and quiet_ferry(t):
                     quiet.append((w.id, dict(t), [(n.lon, n.lat) for n in w.nodes if n.location.valid()], array('q', [n.ref for n in w.nodes])))
                 return
-            r = keep(t, hw) if public else (None if hw in KEEP or hw == 'ferry' else 'not a road class')
+            r = keep(t, hw, all_drivable=all_drivable) if public else (None if hw in KEEP or hw == 'ferry' else 'not a road class')
             pts = [(n.lon, n.lat) for n in w.nodes if n.location.valid()]
             if r:
                 why[r] += 1
                 if public and len(pts) >= 2 and joiner(t, hw):
                     spare.append((w.id, dict(t), hw, array('d', [v for q in pts for v in q]), array('q', [n.ref for n in w.nodes])))
                 return
-            found.append((w.id, dict(t), hw, pts))
+            found.append((w.id, dict(t), effective_hw(t, hw, all_drivable=all_drivable), pts))
             if public: net.append((array('q', [n.ref for n in w.nodes]), _length(pts), hw != 'ferry'))
     H().apply_file(pbf, locations=True)
     for k in road_ferries([(refs[0], refs[-1]) for _, _, _, refs in quiet], net):
@@ -714,13 +770,14 @@ def select(pbf, inside, cross, public=True, g=None, at_border=False, water=False
         if wet: why['ferry stretches past the border'] += len(wet)
         if not runs and not wet: continue
         ow = oneway(t); ln = lane_tags(t)
+        ref = normalize_ref(t.get('ref'), country)
         for r in runs + wet:
-            out.append(dict(id=wid, hw=hw, name=t.get('name'), ref=t.get('ref'),
+            out.append(dict(id=wid, hw=hw, name=t.get('name'), ref=ref,
                             oneway=t.get('oneway'), junction=t.get('junction'),
                             dir=ow, maxspeed=t.get('maxspeed'), nodes=[list(p) for p in r]))
             if any(r is x for x in wet): out[-1]['water'] = True
             if t.get('int_ref'): out[-1]['int_ref'] = t['int_ref']    # Finland: ref=29, int_ref=E 4
-            d = dest_tags(t, out[-1])
+            d = dest_tags(t, out[-1], country=country)
             if d: out[-1]['dest'] = d
             if ln: out[-1]['lane'] = ln
     why['destination inherited by a feeder link'] = inherit_dest(out)
@@ -734,9 +791,10 @@ def main(argv):
     if '--box' in argv: box = [float(v) for v in argv[argv.index('--box') + 1].split(',')]
     if '--buffer' in argv: buf = float(argv[argv.index('--buffer') + 1])
     country = int(argv[argv.index('--country') + 1]) if '--country' in argv else None
+    ref_country = int(argv[argv.index('--ref-country') + 1]) if '--ref-country' in argv else country
     if '--turns' in argv: i = argv.index('--turns'); turns = argv[i + 1], argv[i + 2]
     if '--public' not in argv and not (rel or box):
-        ways = all_ways(pbf)
+        ways = all_ways(pbf, country=ref_country)
         if '--ramp-names' in argv: name_ramps(ways)
         json.dump(ways, open(dest, 'w')); print('ways', len(ways))
         return
@@ -749,8 +807,9 @@ def main(argv):
     else:
         inside, cross = (lambda p: True), None
     left = [] if '--cut-off' in argv else None
+    all_drivable = ('--all-drivable' in argv) or (os.environ.get('OSM2CLARION_ALL_DRIVABLE') == '1')
     ways, why = select(pbf, inside, cross, public='--public' in argv, g=g, at_border='--cut-at-border' in argv,
-                       water='--ferry-water' in argv, cut_off=left)
+                       water='--ferry-water' in argv, cut_off=left, country=ref_country, all_drivable=all_drivable)
     if left is not None:
         json.dump(left, open(argv[argv.index('--cut-off') + 1], 'w'), ensure_ascii=False)
     if '--ramp-names' in argv: name_ramps(ways)
