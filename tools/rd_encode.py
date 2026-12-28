@@ -33,7 +33,10 @@ SPEED_KMH = {
     'residential': 30,
     'living_street': 15,
     'service': 30,
-    'track': 30,
+    'service_minor': 10,
+    'track': 15,
+    'road': 30,
+    'pedestrian': 15,
 }
 DEFAULT_SPEED_KMH = 50
 
