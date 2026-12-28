@@ -1927,7 +1927,7 @@ def build_recipe(argv, skip_doctor=False, replace=False):
     if not listing:
         need_deps()
         if not skip_doctor:
-            start_checks(P.name, dict(base=base, out=out, work=work, **({'osm': osm} if osm else {})))
+            start_checks(prof, dict(base=base, out=out, work=work, **({'osm': osm} if osm else {})))
     raw = merge(P.raw, local)
     if not listing:
         setting_notes('area', P, local, True, [e[:5] for e in entries[1:]])
