@@ -278,6 +278,152 @@ class TestOptionsTomlAndHelpers(unittest.TestCase):
             self.assertEqual(found["mode"], "native")
             self.assertEqual(found["dir"], str(repo))
 
+    def test_download_pbfs_verifies_content_length_and_supports_force_refresh(self):
+        import io
+        import threading
+        import urllib.request
+
+        class _FakeResp:
+            def __init__(self, data: bytes, content_length: str | None):
+                self._buf = io.BytesIO(data)
+                self.headers = {"Content-Length": content_length} if content_length is not None else {}
+
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(n)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        pt = gui.RegionNode(
+            id="europe/portugal",
+            name="Portugal",
+            pbf_url="https://download.geofabrik.de/europe/portugal-latest.osm.pbf",
+            iso2="PT",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            cdir = Path(td)
+            dest = gui.pbf_cache_path(cdir, pt)
+            part = dest.with_name(dest.name + ".part")
+            ev = threading.Event()
+
+            # 1. Truncated download fails, cleans up .part, never creates dest.
+            with mock.patch.object(urllib.request, "urlopen", return_value=_FakeResp(b"x" * 40, "100")):
+                with self.assertRaisesRegex(RuntimeError, "incomplete download"):
+                    gui.download_pbfs([pt], cdir, lambda _s: None, ev)
+            self.assertFalse(part.exists())
+            self.assertFalse(dest.exists())
+
+            # 2. Empty download fails cleanly.
+            with mock.patch.object(urllib.request, "urlopen", return_value=_FakeResp(b"", None)):
+                with self.assertRaisesRegex(RuntimeError, "empty download"):
+                    gui.download_pbfs([pt], cdir, lambda _s: None, ev)
+            self.assertFalse(part.exists())
+            self.assertFalse(dest.exists())
+
+            # 3. Complete download writes dest.
+            with mock.patch.object(urllib.request, "urlopen", return_value=_FakeResp(b"a" * 100, "100")):
+                paths = gui.download_pbfs([pt], cdir, lambda _s: None, ev)
+            self.assertEqual(paths, [dest])
+            self.assertEqual(dest.read_bytes(), b"a" * 100)
+
+            # 4. Cached file is reused when force=False.
+            with mock.patch.object(urllib.request, "urlopen") as m_open:
+                paths = gui.download_pbfs([pt], cdir, lambda _s: None, ev, force=False)
+                m_open.assert_not_called()
+            self.assertEqual(paths, [dest])
+
+            # 5. Truncated force refresh leaves previous cached file untouched.
+            with mock.patch.object(urllib.request, "urlopen", return_value=_FakeResp(b"b" * 20, "120")):
+                with self.assertRaisesRegex(RuntimeError, "incomplete download"):
+                    gui.download_pbfs([pt], cdir, lambda _s: None, ev, force=True)
+            self.assertFalse(part.exists())
+            self.assertEqual(dest.read_bytes(), b"a" * 100)
+
+            # 6. Complete force refresh replaces cached file atomically.
+            with mock.patch.object(urllib.request, "urlopen", return_value=_FakeResp(b"c" * 120, "120")):
+                gui.download_pbfs([pt], cdir, lambda _s: None, ev, force=True)
+            self.assertEqual(dest.read_bytes(), b"c" * 120)
+
+    def test_run_build_pipeline_runs_doctor_and_confirms_allow_neighbour(self):
+        import threading
+
+        pt = gui.RegionNode(id="europe/portugal", name="Portugal", pbf_url="u", iso2="PT")
+        ref_info = {"series": "QY8", "size_bytes": 1000}
+        backend = {"mode": "native", "dir": "/repo", "python": "python"}
+
+        def _run_case(use_store: bool, fail_first_init: bool, confirm_cb):
+            cmds: list[list[str]] = []
+            with tempfile.TemporaryDirectory() as td:
+                tdp = Path(td)
+                ref = tdp / "base.img"
+                out = tdp / "out.img"
+                pbf = tdp / "pt.osm.pbf"
+                ref.write_bytes(b"r")
+                pbf.write_bytes(b"p")
+                init_calls = [0]
+
+                def _fake_stream(cmd, *_a, **_kw):
+                    cmds.append(list(cmd))
+                    if "init" in cmd:
+                        init_calls[0] += 1
+                        if fail_first_init and init_calls[0] == 1:
+                            raise gui.SubprocessFailedError(
+                                "overlap", ["tile cells overlap", "retry with --allow-neighbour ES"]
+                            )
+                        return []
+                    out.write_bytes(b"built")
+                    return []
+
+                with mock.patch.object(gui, "inspect_reference_image", return_value=ref_info), \
+                     mock.patch.object(gui, "detect_osm2clarion_backend", return_value=backend), \
+                     mock.patch.object(gui, "_stream_subprocess", side_effect=_fake_stream):
+                    gui.run_build_pipeline(
+                        ref,
+                        out,
+                        [pt],
+                        [pbf],
+                        lambda _s: None,
+                        threading.Event(),
+                        [],
+                        options=gui.BuildOptions(use_store=use_store),
+                        cache_dir=tdp / "cache",
+                        confirm_neighbour=confirm_cb,
+                    )
+            return cmds
+
+        # Build step must run without --no-doctor in both --profile and --recipe modes.
+        for use_store in (False, True):
+            cmds = _run_case(use_store, False, None)
+            self.assertEqual(len(cmds), 2)
+            self.assertIn("--no-doctor", cmds[0])          # init
+            self.assertNotIn("--no-doctor", cmds[1])       # build step
+            self.assertIn("--recipe" if use_store else "--profile", cmds[1])
+
+        # confirm_neighbour=None must re-raise without retrying.
+        with self.assertRaises(gui.SubprocessFailedError):
+            _run_case(False, True, None)
+
+        # Declining neighbour overlap cancels without retrying.
+        with self.assertRaises(gui.CancelledError):
+            _run_case(False, True, lambda _n, _nbr, _lines: False)
+
+        # Confirming neighbour overlap retries init with --allow-neighbour ES.
+        asked: list[tuple[str, str]] = []
+        cmds = _run_case(
+            False,
+            True,
+            lambda n, nbr, _lines: (asked.append((n.iso2, nbr)) or True),
+        )
+        self.assertEqual(asked, [("PT", "ES")])
+        self.assertEqual(len(cmds), 3)
+        self.assertNotIn("--allow-neighbour", cmds[0])
+        self.assertIn("--allow-neighbour", cmds[1])
+        self.assertIn("ES", cmds[1])
+        self.assertNotIn("--no-doctor", cmds[2])
+
 
 class TestInstallerAndAssets(unittest.TestCase):
     def test_stage_helpers(self):
