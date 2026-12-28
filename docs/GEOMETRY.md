@@ -641,6 +641,16 @@ holds a rule for each unless noted.
   (`rd_build.cap_cuts`). A link with no such point in reach stays long. Of the two level-1
   nodes on the line one is the level-2 node's twin and carries 0x2000 (factory B58R050R: the
   other is clear on 6,267 of 6,267). No card rule.
+- One link per pair of nodes. No two links join the same two nodes of a record, at any
+  level: 0 pairs in 2,303,228 level-1 and 100,658 level-2 link ends of QY8 B50R068R, 0 in
+  the 1,398,594 level-4 and 194,588 level-5 ones of its LEV3456R.DAT. The unit names a link by
+  its node and far node and takes the first entry that leads there (Navi.exe `0x339af4`), so
+  of two links between one pair it reads the first one's one-way bits, turn bans and cost
+  for both. The two sides of a split road between two junctions are such a pair once the
+  coarse levels drop the nodes between: a card with 20 at level 4 routed 27 km round the
+  two in Borgarnes. Level 1 cuts one of the two at a middle point (`rd_build.py`), a
+  level-2 shape ends in the middle of the second run (`rd_build.coarse_runs`) and
+  `lev_graph.collapse` joins nothing into a second link. Rule `link_pairs`.
 - Names items. On QY8 the last three words of a level-1 item vary by area, as on QY7:
   B58R060R has 514,772 items and no value on more than 0.7% of them. The writer's fixed
   `000e 0008 000d` is one such value, not a constant of the format. No card rule.

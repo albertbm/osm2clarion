@@ -21,7 +21,7 @@ END_FLAG = 0x2000    # on the link-id word of the entry at the link's drawn last
 MAX_LINK_ID = END_FLAG - 1
 MAXVAL = 0xffd       # 0xfff means infinite and 0xffe unknown, so a real value stops below them
 
-# Default speed per class when the OSM way has no maxspeed, the median of Iceland ways that do.
+# Speed per class when the way has no maxspeed and the profile assumes none: medians of Iceland's posted ways.
 SPEED_KMH = {
     'motorway': 90, 'motorway_link': 50,
     'trunk': 90, 'trunk_link': 50,
@@ -40,25 +40,37 @@ SPEED_KMH = {
 }
 DEFAULT_SPEED_KMH = 50
 
-def speed_of(hw, maxspeed=None, unit='km/h'):
-    """km/h for one link: the way's own maxspeed (a bare number read in `unit`) when it
-    parses, else the class default. Shares its parsing with fa_encode.speed_limit."""
-    if hw == 'ferry': return FMT.ferry_kmh   # the factory's time is its length over a constant, whatever the crossing
+def posted_kmh(maxspeed, unit='km/h'):
+    """A way's own maxspeed in km/h (a bare number read in `unit`), or None. Shares its parsing
+    with fa_encode.speed_limit."""
     p = fa_encode.parse_speed(maxspeed, unit)
-    if p is not None:
-        v = round(fa_encode.to_kmh(*p))
-        if 1 <= v <= 200: return v
-    return SPEED_KMH.get(fa_encode.highway(hw), DEFAULT_SPEED_KMH)
+    if p is None: return None
+    v = round(fa_encode.to_kmh(*p))
+    return v if 1 <= v <= 200 else None
+
+def speed_of(hw, maxspeed=None, unit='km/h', assumed=None):
+    """km/h for one link: the posted speed, else the profile's assumed one (assumed_speeds.py),
+    else the class default."""
+    if hw == 'ferry': return FMT.ferry_kmh   # the factory's time is its length over a constant, whatever the crossing
+    v = posted_kmh(maxspeed, unit)
+    if v is not None: return v
+    return assumed or SPEED_KMH.get(fa_encode.highway(hw), DEFAULT_SPEED_KMH)
 
 # Stock QY7 counts most slip km at 70 or less and every loop at 30; at the posted limit, off and on again ties with the road.
 RAMP_KMH = {'slip': 70, 'slip6': 70, 'loop': 30}
 
-def travel_kmh(hw, maxspeed=None, unit='km/h'):
+# [roads] avoid_4wd_roads: slow enough that a route takes such a road only where it has to.
+AVOID_KMH = 30
+
+def travel_kmh(hw, maxspeed=None, unit='km/h', assumed=None, avoid=False):
     """km/h a link's travel time is counted at: speed_of, taken up to the next of the format's
     speed bands, and no more than RAMP_KMH on a ramp. The stock card writes a speed class, not
-    the posted limit: a road signed 80 is counted at 90."""
-    v = speed_of(hw, maxspeed, unit)
-    if hw == 'ferry' or not FMT.speed_bands: return v
+    the posted limit: a road signed 80 is counted at 90. An avoided road counts at AVOID_KMH at most,
+    whatever is posted."""
+    v = speed_of(hw, maxspeed, unit, assumed)
+    if hw == 'ferry': return v
+    if avoid: v = min(v, AVOID_KMH)
+    if not FMT.speed_bands: return v
     v = min(v, RAMP_KMH.get(hw.partition(':')[0], v))
     return next((b for b in FMT.speed_bands if v <= b), FMT.speed_bands[-1])
 

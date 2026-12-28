@@ -150,6 +150,7 @@ class Profile:
         self.areas = {name: dict(relations=[iso], cells=cells)}
         self.raw = {'build': {}}
         self.level5_share = None
+        self.assumed_speeds, self.avoid_4wd_roads = None, False
         self.fmt = mock.Mock(refer_v5=True)
         self.fmt.name = 'x08-02'
 
@@ -267,6 +268,36 @@ class CountryOnlyTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 with mock.patch.object(build.clarion_profile, 'load', load):
                     build.build_recipe(['--recipe', recipe, '--only', 'country.se', '--work', os.path.join(tmp, 'w')])
+
+
+class RecipeChecksTest(unittest.TestCase):
+    """The start checks of a recipe read a profile that is not in profiles/, as `build.py init` writes it."""
+
+    def test_the_profile_file_is_passed(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+        import build
+        class Stop(Exception):
+            pass
+        with tempfile.TemporaryDirectory() as tmp:
+            recipe = os.path.join(tmp, 'r.toml')
+            with open(recipe, 'w') as f:
+                f.write('base = "missing.img"\nstore = "store"\n'
+                        '[[country]]\nprofile = "nowhere.profile.toml"\nosm = "nowhere.osm.pbf"\n')
+            path = os.path.join(tmp, 'nowhere.profile.toml')
+            Q = Profile('nowhere', 208, ['A'])
+            Q.path, Q.osm, Q.build, Q.raw = path, None, {'mode': 'area'}, {}
+            seen = []
+            def checks(profile, args):
+                seen.append(profile)
+                raise Stop
+            with mock.patch.object(build.clarion_profile, 'load', lambda name: Q), \
+                 mock.patch.object(build, 'profile_with_cells', lambda Q, p, base, work: (Q, path)), \
+                 mock.patch.object(build, 'need_deps'), \
+                 mock.patch.object(build, 'start_checks', checks), \
+                 self.assertRaises(Stop):
+                build.build_recipe(['--recipe', recipe, '--out', os.path.join(tmp, 'o.img'),
+                                    '--work', os.path.join(tmp, 'w')])
+            self.assertEqual(seen, [path])
 
 
 class WayLevelsTest(unittest.TestCase):

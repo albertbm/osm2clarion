@@ -64,6 +64,32 @@ today only the emptied stage dirs keep one out.
 | `cws` | writes `cws_url` (and `cws_apn`) from the profile or its local file into `CWS_SYS` on the card, as in generate mode; skipped when neither is set |
 | `check` | reads every written file back off the image, runs `card_check.py` on the rebuilt cells, the coarse file and the area's `roads.json` (never on a factory tile; its `parts` rule holds the km outside each level's largest connected part to the profile's `[roads] cut_off_km`, or to the stock card's share; its `road labels` rule fails on a road number the stock card does not write, such as `E 20` or `E 6;E 75` for `E20` and `E6:E75`, and on a `?` in a label; its `class directions` rule fails on a motorway link that runs both ways and on a one-way class-8 street; its `coarse countries` rule fails on a coarse record that lists other countries than its parcel's background record), `card_check.py --base` (the coarse selectors equal the base card's, no tile or coarse parcel outside the cells differs from it, and level 5 runs across every border of a built country the base card's level 5 crosses), `drive_check.py` on the same files, `label_check.py` on the labels the background step drew (each reads as its OSM name, letter for letter, every city and town has its label on each level that names it, each label's type, flags and offset word are ones the stock card has on that level, every airport with an IATA code has its name and icon, and the sea's name keeps as far off land and comes as seldom as on the stock card), `addr_resolve.py` on the rewritten street-search file (every record must land on a point of its own road), `inter_resolve.py` on the intersection file (every crossing on a node both streets share), `point_resolve.py` on the POI file (every place on a link of the rebuilt roads) and `frway_resolve.py` on the motorway list (every entrance and exit in the rebuilt cells is one link of those roads), then `card_verify.py`'s version, index and MMAIN checks; renames the card on a pass. The checks before `card_verify.py` read the finished files and nothing of each other: they run side by side, as many as `[build] jobs` and the free memory allow, each one's output printed whole and in this order, and one that fails stops the build only after all have ended |
 
+## Speeds without maxspeed
+
+A road with no `maxspeed` is timed at an assumed speed. A profile sets its country's in
+`[roads.assumed_speeds]`, in km/h, and the road steps (`osm_roads.py --profile`) write it on
+each such way. In a build of several countries each takes its own. The sign on the map still
+comes from `maxspeed` alone. A profile without the table uses `rd_encode.SPEED_KMH`, the
+medians of Iceland's posted roads, for every class.
+
+The table needs `town`, `paved` and `unpaved`. It covers trunk, primary, secondary, tertiary
+and unclassified; `class` overrides a class's speeds or adds a class, and links, residential,
+`road`, service and track keep their class speeds otherwise. A road is in town where OSM's
+zone tag says so (`maxspeed:type`, `source:maxspeed` or `zone:maxspeed`, such as `IS:urban`
+and `IS:rural`). Without one it is in town with four or more residential or living streets
+within 250 m of its middle, or its middle inside a residential, commercial, industrial or
+retail landuse area. A way is judged whole. `untagged_unpaved` lists the classes where a road
+with no `surface` tag counts as gravel.
+
+## Roads for 4x4s
+
+With `[roads] avoid_4wd_roads = true` a way tagged `4wd_only=yes` or `recommended` is timed at
+30 km/h at most (`rd_encode.AVOID_KMH`), also where a speed is posted, so a route takes it only
+where there is no reasonable way round. It stays on the map and stays routable. The sign on the
+map and a camera's limit keep the posted speed. It is off unless a profile turns it on, works
+with or without `[roads.assumed_speeds]`, and each country of a build follows its own profile.
+The local file does not override it: change the profile, or build from a copy of it.
+
 ## build_gen_lev.py
 
 ```
@@ -125,8 +151,8 @@ moved, so a newer extract reruns them and the same one reuses them. The cameras 
 device on an average-speed section gets one camera per direction of travel. No map
 step reads the cameras, so a rerun of that step reruns nothing else. `poi_apply.py` writes
 them onto the road tiles; a camera with no `maxspeed` takes the speed of the built road
-nearest it, its `maxspeed` or else the class default the road links carry, and the step's
-output counts the cameras that got a class default. `[build] cameras = false` in the profile
+nearest it, its `maxspeed` or else the assumed or class default speed the road links carry
+(see Speeds without maxspeed above), and the step records which each camera got. `[build] cameras = false` in the profile
 or the local file leaves the step out and the card without cameras.
 
 `--roads` is the older path mode: `gen_roads_path.py` picks the ways between the profile's

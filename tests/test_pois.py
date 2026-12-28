@@ -347,11 +347,37 @@ class TestPoiPoint(unittest.TestCase):
         struct.pack_into('>IH', out, 0x800 + 6 * 287, addre_io.addr(dfo), 1)
         return bytes(out)
 
-    def test_nothing_added_is_the_same_file(self):
-        d = self.base_file()
-        out, cats = poi_point.merge(d, [], self.FOLD)
-        self.assertEqual(out, d)
-        self.assertEqual(cats, [])
+    def test_nothing_added_still_lists_and_numbers_the_settlements(self):
+        out, cats = poi_point.merge(self.base_file(), [], self.FOLD)
+        self.assertEqual([c for c, _, _ in cats], [31])
+        q = point_io.Point(out)
+        ids = {(r['name_idx'], r['data_id']) for r in map(point_io.parse_data_record, q.recs)}
+        self.assertEqual(ids, {(0, 1), (1, 2)})
+        self.assertEqual([e['tail'] for e in point_io.category_table(out, 278)], [(0, 0xffff, 31)])
+        self.assertEqual(point_io.category_table(out, 279), [])
+        self.assertEqual(poi_point.merge(out, [], self.FOLD)[0], out, 'a second run changes nothing')
+
+    def test_check_wants_the_settlements_numbered_and_listed(self):
+        import poi_check
+
+        def check(d):
+            problems = []
+            poi_check.check_point(d, self.FOLD, problems, collections.Counter())
+            return problems
+        bare = check(self.base_file())
+        self.assertTrue(any('no data id' in p for p in bare), bare)
+        self.assertTrue(any(p.startswith('slot 278:') for p in bare), bare)
+        self.assertEqual(check(poi_point.merge(self.base_file(), [], self.FOLD)[0]), [])
+
+    def test_rebuild_lists_the_settlements(self):
+        stock = poi_point.merge(self.base_file(), [], self.FOLD)[0]
+        la, lo, y, x = addre_io.parcel_point(64.1466, -21.9426)
+        near = (0.0, (la, lo), ((2, 0x40, 1), (3, 0x40, 2)), x, y, False)
+        with unittest.mock.patch.object(poi_point, 'near_refs', return_value=near), \
+                unittest.mock.patch.object(poi_point, 'road_tile_records', return_value={}):
+            out = poi_point.rebuild(stock, [], [], self.FOLD)
+        self.assertEqual([e['tail'][2] for e in point_io.category_table(out, 278)], [31])
+        self.assertEqual({point_io.parse_data_record(r)['data_id'] for r in point_io.Point(out).recs}, {1, 2})
 
     def test_facilities(self):
         d = self.base_file()
@@ -361,7 +387,7 @@ class TestPoiPoint(unittest.TestCase):
         out, cats = poi_point.merge(d, pois, self.FOLD, allow_placeholder_refs=True)
         q = point_io.Point(out)
         self.assertEqual(len(q.names), 5)
-        self.assertEqual([c for c, _, _ in cats], [5, 6, 11])
+        self.assertEqual([c for c, _, _ in cats], [5, 6, 11, 31])
         f = point_io.parse_name_record(q.names[2])
         la, lo, y, x = addre_io.parcel_point(64.1340, -21.9260)
         self.assertEqual((f['name'], f['category'], f['lat'], f['lon'], f['x'], f['y'], f['levels']),
@@ -374,12 +400,12 @@ class TestPoiPoint(unittest.TestCase):
         # the frames: slot 15 names three categories whose nearby trees give the facilities back
         a, n = struct.unpack_from('>IH', out, 0x800 + 6 * 15)
         t15 = addre_io.unaddr(a)
-        for e, code in enumerate((5, 6, 11)):
+        for e, code in enumerate((5, 6, 11, 31)):
             w = struct.unpack_from('>HIIHHHHHHHHH', out, t15 + 28 * e)
             self.assertEqual(w[11], code)
             items, sub = point_io.parse_nearby(out, addre_io.unaddr(w[1]), (w[5] - 5) // 8, q.names)
-            self.assertEqual(sub, code != 11)
-            self.assertEqual([it[1] for it in items], [code])
+            self.assertEqual(sub, code in (5, 6))
+            self.assertEqual({it[1] for it in items}, {code})
         frame = poi_point.adm_frame(q.extra_off, q, self.FOLD, 20)[0]
         self.assertEqual(out[q.extra_off:q.extra_off + len(frame)], frame, 'the ADM frame is rebuilt where the tails end')
         # slot 279: one SUB-CATEGORY entry per (category, sub) pair, its run the facilities' records
@@ -393,7 +419,7 @@ class TestPoiPoint(unittest.TestCase):
         problems, stats = [], {}
         poi_check.check_point(out, self.FOLD, problems, stats)
         self.assertEqual(problems, [])
-        self.assertEqual((stats['facilities'], stats['slot 278 entries'], stats['slot 279 entries']), (3, 3, 2))
+        self.assertEqual((stats['facilities'], stats['slot 278 entries'], stats['slot 279 entries']), (3, 4, 2))
 
     def test_phones(self):
         import poi_check
@@ -469,6 +495,46 @@ class TestPoiPoint(unittest.TestCase):
         self.assertEqual(keys('Daddi’s Pizza'), ["DADDI'S PIZZA", 'PIZZA'])
 
 
+class TestSettlementRefs(unittest.TestCase):
+    """CITY CENTER is a destination: a settlement's refs name points of a road."""
+
+    def tile_recs(self):
+        """The same road in every town's parcel."""
+        plain = TestFacilityRefs().record()
+        return {addre_io.parcel_point(lat, lon)[:2]: (plain, None) for _n, _lv, lat, lon in TestPoiPoint.TOWNS}
+
+    def merged(self):
+        base = TestPoiPoint().base_file()
+        with unittest.mock.patch.object(poi_point, 'road_tile_records', return_value=self.tile_recs()):
+            return base, poi_point.merge(base, [], TestPoiPoint.FOLD, road_tiles=['B60R080R.DAT'])[0]
+
+    def test_refs_move_onto_the_road(self):
+        _base, out = self.merged()
+        recs = self.tile_recs()
+        q = point_io.Point(out)
+        fields = [point_io.parse_name_record(nr) for nr in q.names]
+        self.assertTrue(all(all(poi_point.on_road(recs, f)) for f in fields))
+        for r in map(point_io.parse_data_record, q.recs):
+            f = fields[r['name_idx']]
+            self.assertEqual((r['lat'], r['lon'], r['x'], r['y']), (f['lat'], f['lon'], f['x'], f['y']))
+        with unittest.mock.patch.object(poi_point, 'road_tile_records', return_value=recs):
+            self.assertEqual(poi_point.merge(out, [], TestPoiPoint.FOLD, road_tiles=['B60R080R.DAT'])[0], out)
+
+    def test_check_wants_refs_on_a_road(self):
+        import poi_check
+        base, out = self.merged()
+        _c, g, shapes = shape_index.shapes_of(TestFacilityRefs().record(), None)
+        points = {code: {q - g for s in shapes for q in s['points']} for code in self.tile_recs()}
+
+        def check(d):
+            problems = []
+            with unittest.mock.patch.object(poi_check, 'tile_road_points', return_value=points):
+                poi_check.check_place_refs(['B60R080R.DAT'], point_io.Point(d), problems, collections.Counter())
+            return problems
+        self.assertEqual(check(out), [])
+        self.assertEqual(len(check(base)), 2)
+
+
 class TestOrphanLadder(unittest.TestCase):
     """A POI moved to the nearest town moves in the category search too."""
 
@@ -478,7 +544,14 @@ class TestOrphanLadder(unittest.TestCase):
     def test_a_longer_base_structure_moves_the_search_frames_with_it(self):
         self.check(256)
 
-    def check(self, grow):
+    def test_a_settlement_moved_onto_a_road_keeps_its_municipality(self):
+        la, lo, y, x = addre_io.parcel_point(65.85, -18.19)      # in Hörgársveit
+        near = (0.0, (la, lo), ((2, 0x40, 1), (3, 0x40, 2)), x, y, False)
+        with unittest.mock.patch.object(poi_point, 'near_refs', return_value=near), \
+                unittest.mock.patch.object(poi_point, 'road_tile_records', return_value={}):
+            self.check(0, road_tiles=['B60R080R.DAT'])
+
+    def check(self, grow, road_tiles=None):
         import contextlib, io
         import shapely
         from shapely.geometry import box
@@ -492,13 +565,14 @@ class TestOrphanLadder(unittest.TestCase):
             shapely.prepare(g)
         pois = [dict(name='Hótel Hjalteyri', cat=5, sub=3500, lat=65.85, lon=-18.19, muni='Hörgársveit')]
         with contextlib.redirect_stdout(io.StringIO()):
-            merged, _ = poi_point.merge(TestPoiPoint.base_file(TestPoiPoint()), pois, TestPoiPoint.FOLD,
+            base = TestPoiPoint().base_file()
+            merged, _ = poi_point.merge(base, pois, TestPoiPoint.FOLD, road_tiles=road_tiles,
                                         municipalities=list(munis.items()), allow_placeholder_refs=True,
                                         allow_missing_ladder=True)
             real = point_io.assemble
             point_io.assemble = lambda *a, **k: (lambda r: (r[0] + b'\0' * grow,) + tuple(r[1:]))(real(*a, **k))
             self.addCleanup(setattr, point_io, 'assemble', real)
-            final = build_poicap.fix_orphan_ladders(merged, munis, pois, TestPoiPoint.FOLD)
+            final = build_poicap.fix_orphan_ladders(merged, munis, pois, TestPoiPoint.FOLD, before=base)
         p = point_io.Point(final)
         hotel = len(p.names) - 1
         akureyri = (0, 3, 0)
@@ -507,6 +581,8 @@ class TestOrphanLadder(unittest.TestCase):
             runs = point_io.category_table(final, slot)
             self.assertTrue(runs, slot)
             for e in runs:
+                if e['tail'][2] == point_io.SETTLEMENT:
+                    continue
                 recs = [point_io.parse_data_record(final[e['rec_at'] + 40 * i:e['rec_at'] + 40 * i + 40]) for i in range(e['nrec'])]
                 mine = [r for r in recs if r['name_idx'] == hotel]
                 self.assertTrue(mine, slot)

@@ -29,7 +29,7 @@ class TestEmptyInputs(unittest.TestCase):
 
     def test_run_all_on_nothing(self):
         checks = card_check.run_all({}, {}, {}, {}, {})
-        self.assertEqual(len(checks), 31)
+        self.assertEqual(len(checks), 32)
         for c in checks:
             self.assertTrue(c['passed'], c['name'])
 
@@ -291,6 +291,24 @@ class TestCoarseGraphPresent(unittest.TestCase):
         lev5 = {(0, 0): (dict(nodes=[]), dict(nodes=[]))}
         r = card_check.check_coarse_graph_present(L2, lev4, lev5)
         self.assertTrue(r['passed'])
+
+
+class TestLinkPairs(unittest.TestCase):
+    @staticmethod
+    def rec(*far):
+        entry = lambda other, cls=0x0313: dict(other=other, cls=cls, id=1, w4=0, w5=0)
+        return dict(nodes=[dict(x=1, y=1, entries=[entry(j) for j in far] + [entry(5, 0x8313)]),
+                           dict(x=2, y=2, entries=[entry(0) for _ in far if _ == 1])])
+
+    def test_two_links_between_one_pair_of_nodes_fail_at_every_level(self):
+        good, bad = self.rec(1, 5), self.rec(1, 1)
+        self.assertTrue(card_check.check_link_pairs({(0, 0): good}, {(0, 0): (good, None)}, {(0, 0): (good, None)}, {})['passed'],
+                        'a parcel-line entry is no link')
+        for level in range(4):
+            levels = [{(0, 0): bad if level == 0 else (bad, None)} if k == level else {} for k in range(4)]
+            r = card_check.check_link_pairs(*levels)
+            self.assertFalse(r['passed'])
+            self.assertEqual(r['counts']['L%d pairs' % (1, 2, 4, 5)[level]], 1)
 
 
 class TestCoarseShapes(unittest.TestCase):

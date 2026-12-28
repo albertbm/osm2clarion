@@ -1158,6 +1158,26 @@ def check_coarse_graph_present(L2, lev4, lev5):
     return result('coarse_graph_present', ok, st)
 
 
+def check_link_pairs(L1, L2, lev4, lev5):
+    """No two links join one pair of nodes, at any level. The unit finds the link it came in
+    on by the far node and takes the first entry that leads there (Navi.exe 0x339af4), so it
+    reads the second link of a pair as the first: its one-way bits, turn bans and cost. The
+    stock QY8 card has no pair in the 2,303,228 level-1 and 100,658 level-2 link ends of
+    B50R068R, nor in its 1,398,594 level-4 and 194,588 level-5 ones."""
+    st = collections.Counter(); notes = []
+    levels = ((1, L1), (2, L2nodes(L2)), (4, L2nodes(lev4)), (5, L2nodes(lev5)))
+    for level, recs in levels:
+        for pc, a in sorted(recs.items()):
+            for i, n in enumerate(a['nodes']):
+                far = collections.Counter(e['other'] & 0x3fff for e in n['entries'] if not e['cls'] & 0x8000)
+                st['L%d link ends' % level] += sum(far.values())
+                for j, count in far.items():
+                    if count > 1 and i <= j:
+                        st['L%d pairs' % level] += 1
+                        notes.append('level %d parcel %r: %d links between nodes %d and %d' % (level, pc, count, i, j))
+    return result('link_pairs', not notes, st, notes[:20])
+
+
 def upper_shapes(SH1, code=0x2000, span=4, origin=(0, 0)):
     """{(parcel above, class, link id): [(start, end)]} of the level-1 shapes whose header names
     the link with this level code, in level-1 units counted from parcel (0, 0). span is the
@@ -2277,6 +2297,7 @@ def run_all(L1, L2, SH1, lev4, lev5, origin=None, coarse=None, fmt=None, drawn=N
     out.append(check_hierarchy_codes(L1, SH1, fmt))
     out.append(check_length_time_units(L1, L2))
     out.append(check_coarse_graph_present(L2, lev4, lev5))
+    out.append(check_link_pairs(L1, L2, lev4, lev5))
     out.append(check_coarse_shapes(lev4, lev5, coarse, fmt))
     out.append(check_coarse_ring_codes(lev4, lev5, coarse))
     out.append(check_level3_direction(coarse))
@@ -2468,6 +2489,7 @@ def main(argv):
         checks = [check_marker_vs_base(cards['card'], cards['base']), check_area_untouched(args.card, args.base, cells, {int(v) for v in args.redrawn.split(',') if v}),
                   check_line_nodes({}, {}, cards['card'].get(4, {}), cards['card'].get(5, {}), base_bad),
                   check_hierarchy_blocks(cards['card'].get(4, {}), cards['card'].get(5, {})),
+                  check_link_pairs({}, {}, cards['card'].get(4, {}), cards['card'].get(5, {})),
                   check_lev_seams(cards['card'], cards['base'])]
         if args.borders:
             from shapely import wkb

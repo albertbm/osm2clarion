@@ -23,7 +23,9 @@ and the length of that chain in the extract; drive_check.py holds the card again
 clipping. Only the ends of a way are cut: one that leaves the region and comes back is kept
 whole in between, and so is the pier a ferry lands on. --turns keeps the restrictions of osm_turns.py's output whose ways both survive.
 --ramp-names names unnamed *_link ways after the road they lead to. --country N writes the
-ISO 3166 number on every way, for a cell built from the roads of several countries. With
+ISO 3166 number on every way, for a cell built from the roads of several countries.
+--profile P sets the speeds P assumes on the ways with no maxspeed, and marks the 4wd-only ways
+it avoids (assumed_speeds.py). With
 --cut-at-border every way ends at the region edge, bridges, tunnels and ferries too, and one
 that leaves and comes back is cut both times: the neighbour's road set has the rest.
 --ferry-water adds a ferry's stretches past the edge, marked "water" and with no country:
@@ -784,6 +786,12 @@ def select(pbf, inside, cross, public=True, g=None, at_border=False, water=False
     return out, why
 
 
+def add_speeds(argv, pbf, ways):
+    if '--profile' in argv:
+        import assumed_speeds
+        assumed_speeds.apply(argv[argv.index('--profile') + 1], pbf, ways)
+
+
 def main(argv):
     pbf, dest = argv[0], argv[1]
     rel = box = None; buf = 0.0; turns = None
@@ -796,6 +804,7 @@ def main(argv):
     if '--public' not in argv and not (rel or box):
         ways = all_ways(pbf, country=ref_country)
         if '--ramp-names' in argv: name_ramps(ways)
+        add_speeds(argv, pbf, ways)
         json.dump(ways, open(dest, 'w')); print('ways', len(ways))
         return
     g = None
@@ -816,6 +825,7 @@ def main(argv):
     if country:
         for w in ways:
             if not w.get('water'): w['country'] = country
+    add_speeds(argv, pbf, ways)
     json.dump(ways, open(dest, 'w'), ensure_ascii=False)
     print('ways %d (%d pieces)' % (len({w['id'] for w in ways}), len(ways)))
     for k, v in why.most_common(): print('  %-26s %d' % (k, v))

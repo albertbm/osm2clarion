@@ -428,7 +428,8 @@ def build_graphs(ways, cell, level=1, chain=True, force: collections.abc.Set = f
                 P['links'].append((piece[0][0], piece[-1][0], max(1.0, length(piece)), wy['id'], wy.get('name'),
                                    wy['hw'], wy.get('ref'), wy.get('maxspeed'), [k for k, _ in piece[1:-1]], rid,
                                    wy.get('dir', 0), wy.get('junction'),
-                                   inside_piece(tuple(piece[0][1]), tuple(piece[-1][1]), wy), wy.get('country')))
+                                   inside_piece(tuple(piece[0][1]), tuple(piece[-1][1]), wy), wy.get('country'),
+                                   wy.get('assumed'), wy.get('avoid')))
         if chain: P['links'] = chain_links(P['links'])
         P['links'] = layer_order(P['links'], level)
     for pc, P in parcels.items():
@@ -1080,13 +1081,13 @@ def join_ways(ways):
     def same(wa, wb):
         return (wa['hw'] == wb['hw'] and (wa.get('name') or None) == (wb.get('name') or None)
                 and (wa.get('ref') or None) == (wb.get('ref') or None) and wa.get('junction') == wb.get('junction')
-                and wa.get('country') == wb.get('country')
+                and wa.get('country') == wb.get('country') and wa.get('avoid') == wb.get('avoid')
                 and (wa['id'] in SLIP_WAYS) == (wb['id'] in SLIP_WAYS)
                 and (wa['id'] in CARRIAGEWAYS) == (wb['id'] in CARRIAGEWAYS)
                 and fa_encode.coarse_levels(wa['hw'], wa.get('ref'), wa.get('junction'), wa['id'])
                 == fa_encode.coarse_levels(wb['hw'], wb.get('ref'), wb.get('junction'), wb['id'])
-                and rd_encode.speed_of(wa['hw'], wa.get('maxspeed'), SPEED_UNIT)
-                == rd_encode.speed_of(wb['hw'], wb.get('maxspeed'), SPEED_UNIT))
+                and rd_encode.speed_of(wa['hw'], wa.get('maxspeed'), SPEED_UNIT, wa.get('assumed'))
+                == rd_encode.speed_of(wb['hw'], wb.get('maxspeed'), SPEED_UNIT, wb.get('assumed')))
     nxt = {}                                             # (way, end) -> (way, end) it joins
     for p in sorted(ends):
         if len(ends[p]) != 2 or uses[p] != 2: continue
@@ -1245,6 +1246,12 @@ def is_slip(l):
 def link_country(l):
     """The country a link's road lies in: its way's, else the profile's."""
     return (l[13] if len(l) > 13 else None) or COUNTRY
+
+def assumed_of(l):
+    return l[14] if len(l) > 14 else None
+
+def avoid_of(l):
+    return len(l) > 15 and l[15]
 
 def is_inside(l):
     """The link is one of INSIDE: the factory's mark on a link inside a junction."""
@@ -1531,7 +1538,10 @@ def coarse_runs(parcels):
     """Per level-2 parcel, a number per link that changes where the level-4 graph can keep a
     node: a junction, a chain's end, a change of one-way sense or of link code, a loop closing
     on itself. A level-2 shape names one level-4 link, so link_groups ends it there
-    (lev_graph.collapse joins no further)."""
+    (lev_graph.collapse joins no further). Two runs between one pair of nodes, the sides of a
+    split road, would be two level-4 links between them, and the unit reads only the first
+    (Navi.exe 0x339af4). One stays whole, the fewest links or else the shortest, and each
+    other is cut at a middle node."""
     out = {}
     for pc, P in parcels.items():
         if P.get('ring'): continue
@@ -1542,6 +1552,18 @@ def coarse_runs(parcels):
             if not joined: seen = {l[0]}
             seen.add(l[1])
             runs.append(runs[-1] if joined else k)
+        spans = collections.defaultdict(list); k = 0
+        while k < len(L):
+            j = k
+            while j + 1 < len(L) and runs[j + 1] == runs[k]: j += 1
+            if L[k][0] != L[j][1] and fa_encode.coarse_levels(L[k][5], L[k][6], L[k][11], L[k][3]):
+                spans[frozenset((L[k][0], L[j][1]))].append((j - k, sum(l[2] for l in L[k:j + 1]), k, j))
+            k = j + 1
+        for same in spans.values():
+            for _, _, k, j in sorted(same)[1:]:
+                if j > k:
+                    mid = (k + j + 1) // 2
+                    runs[mid:j + 1] = [mid] * (j + 1 - mid)
         out[pc] = runs
     return out
 
@@ -2140,7 +2162,7 @@ def encode_parcels(parcels, level=1, no_names=False, chain=True, regs=None, onew
                                                integrated=integrated, tops=tops,
                                                link_countries=[link_country(l) for l in P['links']],
                                                classes=[l[5] for l in P['links']],
-                                               speeds=[rd_encode.travel_kmh(l[5], l[7], SPEED_UNIT) for l in P['links']],
+                                               speeds=[rd_encode.travel_kmh(l[5], l[7], SPEED_UNIT, assumed_of(l), avoid_of(l)) for l in P['links']],
                                                regs=(regs or {}).get(pc), country=here,
                                                dirs=[l[10] for l in P['links']], ids=ids, link_w4=link_w4,
                                                oneway_regs=oneway_regs, l2_twin=l2_flags, l1_pair=l1_pair,
