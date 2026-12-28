@@ -424,6 +424,66 @@ class TestOptionsTomlAndHelpers(unittest.TestCase):
         self.assertIn("ES", cmds[1])
         self.assertNotIn("--no-doctor", cmds[2])
 
+    def test_ensure_img_suffix(self):
+        self.assertEqual(gui.ensure_img_suffix(Path("card")), Path("card.img"))
+        self.assertEqual(gui.ensure_img_suffix(Path("card.img")), Path("card.img"))
+        self.assertEqual(gui.ensure_img_suffix(Path("card.IMG")), Path("card.IMG"))
+        self.assertEqual(gui.ensure_img_suffix(Path("2026.12.card")), Path("2026.12.card.img"))
+
+    def test_terminate_process_tree_stops_child_processes(self):
+        import subprocess
+        import time
+
+        def _pid_alive(pid: int) -> bool:
+            if os.name == "nt":
+                r = subprocess.run(
+                    ["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"],
+                    capture_output=True,
+                    check=False,
+                    **gui._win_no_window_kwargs(),
+                )
+                return f'"{pid}"'.encode("ascii") in r.stdout
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                return True
+            return True
+
+        parent_code = (
+            "import subprocess, sys, time\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            "print(child.pid, flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        session_kw = {} if os.name == "nt" else {"start_new_session": True}
+        proc = subprocess.Popen(
+            [sys.executable, "-c", parent_code],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            **session_kw,
+            **gui._win_no_window_kwargs(),
+        )
+        try:
+            assert proc.stdout is not None
+            child_pid = int(proc.stdout.readline().strip())
+            self.assertTrue(_pid_alive(child_pid))
+            gui._terminate_process_tree(proc, timeout=3.0)
+            self.assertIsNotNone(proc.poll())
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and _pid_alive(child_pid):
+                time.sleep(0.05)
+            self.assertFalse(_pid_alive(child_pid), f"grandchild PID {child_pid} still alive")
+        finally:
+            if proc.poll() is None:
+                gui._terminate_process_tree(proc, timeout=2.0)
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
+
 
 class TestInstallerAndAssets(unittest.TestCase):
     def test_stage_helpers(self):

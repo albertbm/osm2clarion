@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -186,6 +187,8 @@ UI_STRINGS: dict[str, str] = {
         "Continue with --allow-neighbour {neighbours}?"
     ),
     "dlg_save_title": "Save built card image",
+    "dlg_overwrite_title": "Replace existing file",
+    "dlg_overwrite_body": "{name} already exists.\n\n{path}\n\nReplace it?",
     "dlg_bad_out_title": "Invalid output path",
     "dlg_space_title": "Low disk space",
     "dlg_space_body": (
@@ -834,6 +837,12 @@ def win_to_wsl_path(path: Path) -> str:
     return f"/mnt/{m.group(1).lower()}/{m.group(2).replace(chr(92), '/')}"
 
 
+def ensure_img_suffix(path: Path) -> Path:
+    """Append ``.img`` unless ``path`` already ends in ``.img`` (case-insensitive)."""
+    p = Path(path)
+    return p if p.suffix.lower() == ".img" else Path(f"{p}.img")
+
+
 def validate_output_path(ref_img: Path, out_img: Path) -> None:
     """Ensure the output image never overwrites the base card image."""
     if Path(out_img).resolve() == Path(ref_img).resolve():
@@ -1033,6 +1042,57 @@ def _pick_error_summary(
     return lines[-1]
 
 
+def _terminate_process_tree(proc: subprocess.Popen, timeout: float = 5.0) -> None:
+    """Terminate ``proc`` and any child processes it started (Windows and POSIX)."""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=timeout,
+                check=False,
+                **_win_no_window_kwargs(),
+            )
+        except Exception:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+                proc.wait(timeout=2.0)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=2.0)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
 def _stream_subprocess(
     cmd: list[str],
     on_progress: Callable[[str], None],
@@ -1058,6 +1118,7 @@ def _stream_subprocess(
     except OSError:
         log_fh = None
 
+    session_kw = {} if os.name == "nt" else {"start_new_session": True}
     proc = subprocess.Popen(
         cmd,
         cwd=cwd,
@@ -1067,6 +1128,7 @@ def _stream_subprocess(
         text=True,
         encoding="utf-8",
         errors="replace",
+        **session_kw,
         **_win_no_window_kwargs(),
     )
     proc_holder.clear()
@@ -1078,11 +1140,7 @@ def _stream_subprocess(
         assert proc.stdout is not None
         for raw_line in proc.stdout:
             if cancel_event.is_set():
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
+                _terminate_process_tree(proc)
                 raise CancelledError("build cancelled")
             line = raw_line.rstrip("\r\n")
             if log_fh is not None:
@@ -1108,6 +1166,8 @@ def _stream_subprocess(
             )
         return last_lines
     finally:
+        if proc.poll() is None:
+            _terminate_process_tree(proc, timeout=2.0)
         proc_holder.clear()
         if log_fh is not None:
             try:
@@ -2455,17 +2515,29 @@ def _run_gui(*, smoke_test: bool = False) -> int:
             default_out = str(
                 Path(init_out_dir) / suggest_output_filename(targets, series=ref_info["series"])
             )
-            out_str, _ = QtWidgets.QFileDialog.getSaveFileName(
-                self,
-                self._t("dlg_save_title"),
-                default_out,
-                "Disk images (*.img);;All files (*.*)",
-            )
-            if not out_str:
+            save_dlg = QtWidgets.QFileDialog(self, self._t("dlg_save_title"), str(Path(init_out_dir)))
+            save_dlg.setAcceptMode(QtWidgets.QFileDialog.AcceptMode.AcceptSave)
+            save_dlg.setNameFilter("Disk images (*.img);;All files (*.*)")
+            save_dlg.setDefaultSuffix("img")
+            save_dlg.selectFile(default_out)
+            if save_dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted:
                 return
-            out_img = Path(out_str)
-            if out_img.suffix.lower() != ".img":
-                out_img = out_img.with_suffix(".img")
+            selected = save_dlg.selectedFiles()
+            if not selected:
+                return
+            picked_img = Path(selected[0])
+            out_img = ensure_img_suffix(picked_img)
+            if out_img != picked_img and out_img.exists():
+                ans = QtWidgets.QMessageBox.question(
+                    self,
+                    self._t("dlg_overwrite_title"),
+                    self._t("dlg_overwrite_body", name=out_img.name, path=out_img),
+                    QtWidgets.QMessageBox.StandardButton.Yes
+                    | QtWidgets.QMessageBox.StandardButton.No,
+                    QtWidgets.QMessageBox.StandardButton.No,
+                )
+                if ans != QtWidgets.QMessageBox.StandardButton.Yes:
+                    return
             try:
                 validate_output_path(ref_img, out_img)
             except ValueError as exc:
@@ -2552,20 +2624,19 @@ def _run_gui(*, smoke_test: bool = False) -> int:
                 return
             self.cancel_event.set()
             if self.proc_holder:
-                try:
-                    self.proc_holder[0].terminate()
-                except Exception:
-                    pass
+                proc = self.proc_holder[0]
+                threading.Thread(
+                    target=_terminate_process_tree,
+                    args=(proc, 3.0),
+                    daemon=True,
+                ).start()
             self._apply_status(self._t("status_cancelling"))
 
         def closeEvent(self, event: QtGui.QCloseEvent) -> None:  # noqa: N802
             if self.busy:
                 self.cancel_event.set()
                 if self.proc_holder:
-                    try:
-                        self.proc_holder[0].terminate()
-                    except Exception:
-                        pass
+                    _terminate_process_tree(self.proc_holder[0], timeout=2.0)
             self._persist_settings()
             super().closeEvent(event)
 
