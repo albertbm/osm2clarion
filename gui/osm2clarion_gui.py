@@ -16,7 +16,6 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass, field
 import json
-import locale
 import os
 from pathlib import Path
 import re
@@ -111,183 +110,93 @@ _FALLBACK_EULA_TEXT = (
     "- Provided AS IS without warranty of any kind.\n"
 )
 
-UI_STRINGS: dict[str, dict[str, str]] = {
-    "en": {
-        "win_title": "osm2clarion",
-        "subtitle": "Clarion QY7 & QY8 Map Builder · Nissan Leaf & e-NV200 · v{ver}",
-        "btn_eula": "License / Safety",
-        "btn_about": "About",
-        "frame_ref": "1. Base SD Card Image",
-        "lbl_img_path": "Image path:",
-        "btn_browse": "Browse...",
-        "ref_none": "Select a read-only whole-card backup (.img) from your QY7 or QY8 unit.",
-        "ref_inspecting": "Inspecting card image with cardinfo.py...",
-        "ref_ok": "● {series} card: {details} · {tiles} tiles · {size}",
-        "ref_invalid": "✖ Invalid card image: {err}",
-        "frame_map": "2. Country Selection (Geofabrik / OpenStreetMap)",
-        "lbl_select_map": "Filter:",
-        "filter_placeholder": "Filter countries (e.g. Portugal, Finland, Spain)...",
-        "btn_clear_sel": "Clear Selection",
-        "sel_none": "No countries selected.",
-        "sel_summary": "Selected: {names} ({cached} cached, {missing} to download)",
-        "frame_opts": "3. Build Options",
-        "opt_cameras": "Speed cameras",
-        "opt_map_icons": "Map facility icons",
-        "opt_point": "POI search (QY7)",
-        "opt_ev": "EV charging stations (QY7)",
-        "opt_frway": "Motorway exits (QY7)",
-        "lbl_qy7_hint": "POI, EV, and motorway exit layers are currently built on QY7 cards only; QY8 keeps existing search data.",
-        "lbl_cws_url": "CARWINGS URL:",
-        "cws_placeholder": "Optional (leave empty to keep card default)",
-        "opt_use_store": "Reuse build store cache (build.py --recipe)",
-        "cache_empty": "Store cache: empty",
-        "cache_info": "Store cache: {countries} country(ies), {cells} cell(s), {size}",
-        "btn_clear_cache": "Clear Cache",
-        "frame_prog": "4. Progress & Build Log",
-        "btn_open_out": "Open Folder",
-        "status_ready": "Ready",
-        "btn_cancel": "Cancel",
-        "btn_download": "Download",
-        "btn_build": "Build Image",
-        "eula_title": "License, Map Data & Safety Notice",
-        "eula_check": "I have read and accept the license terms and automotive safety notice.",
-        "eula_accept": "Accept & Continue",
-        "eula_decline": "Decline & Exit",
-        "eula_close": "Close",
-        "about_title": "About osm2clarion",
-        "about_body": (
-            "osm2clarion v{ver}\n\n"
-            "Desktop builder for Clarion QY7 and QY8 navigation SD cards\n"
-            "(Nissan Leaf & e-NV200).\n\n"
-            "Runs the same tools/cardinfo.py and build.py pipeline as the CLI.\n\n"
-            "Software: GPL-3.0-or-later\n"
-            "Map data: © OpenStreetMap contributors (ODbL-1.0)\n"
-            "Extracts: Geofabrik GmbH\n\n"
-            "https://github.com/albertbm/osm2clarion"
-        ),
-        "dlg_no_ref_title": "No base card",
-        "dlg_no_ref_body": "Select a base QY7 or QY8 SD card image first.",
-        "dlg_no_map_title": "No country selected",
-        "dlg_no_map_body": "Select at least one country first.",
-        "dlg_dl_title": "Download required",
-        "dlg_dl_body": "Download {cnt} missing OSM extract(s) ({names}) before building?",
-        "dlg_save_title": "Save built card image",
-        "dlg_bad_out_title": "Invalid output path",
-        "dlg_space_title": "Low disk space",
-        "dlg_space_body": (
-            "Building a full card image needs at least {need:.0f} GB of free space.\n\n"
-            "Output folder free: {out_free}\n"
-            "Temp folder free: {tmp_free}\n\n"
-            "Continue anyway?"
-        ),
-        "dlg_cache_empty_title": "Store cache empty",
-        "dlg_cache_empty_body": "There is no cached build store data to clear.",
-        "dlg_cache_clear_title": "Clear build store",
-        "dlg_cache_clear_body": (
-            "Delete the build store ({countries} country(ies), {cells} cell(s), {size})?\n"
-            "Downloaded OSM .pbf extracts will be kept."
-        ),
-        "dlg_done_title": "Build complete",
-        "dlg_done_body": "Successfully built:\n{path}\n\nSize: {size}\nElapsed: {elapsed}\n\nOpen output folder now?",
-        "dlg_open_err": "Cannot open folder",
-        "status_dl_done": "Ready — downloaded {cnt} extract(s)",
-        "status_dl_cancel": "Download cancelled",
-        "status_dl_err": "Download error: {err}",
-        "status_build_cancel": "Build cancelled",
-        "status_build_err": "Build error: {err}",
-        "status_cancelling": "Cancelling...",
-        "status_cache_cleared": "Cleared build store ({size} freed)",
-        "status_ready_ref": "Ready — {series} ({size})",
-        "status_qy8_note": "Note: Country updates are untested on QY8 hardware. Test carefully before relying on the card.",
-    },
-    "pt": {
-        "win_title": "osm2clarion",
-        "subtitle": "Construtor de Mapas Clarion QY7 & QY8 · Nissan Leaf & e-NV200 · v{ver}",
-        "btn_eula": "Licença / Segurança",
-        "btn_about": "Sobre",
-        "frame_ref": "1. Imagem Base do Cartão SD",
-        "lbl_img_path": "Caminho:",
-        "btn_browse": "Procurar...",
-        "ref_none": "Selecione uma cópia completa (.img, só leitura) do seu cartão SD QY7 ou QY8.",
-        "ref_inspecting": "A inspecionar imagem com cardinfo.py...",
-        "ref_ok": "● Cartão {series}: {details} · {tiles} tiles · {size}",
-        "ref_invalid": "✖ Imagem inválida: {err}",
-        "frame_map": "2. Seleção de Países (Geofabrik / OpenStreetMap)",
-        "lbl_select_map": "Filtrar:",
-        "filter_placeholder": "Filtrar países (ex.: Portugal, Finlândia, Espanha)...",
-        "btn_clear_sel": "Limpar Seleção",
-        "sel_none": "Nenhum país selecionado.",
-        "sel_summary": "Selecionado: {names} ({cached} em cache, {missing} por transferir)",
-        "frame_opts": "3. Opções de Compilação",
-        "opt_cameras": "Radares de velocidade",
-        "opt_map_icons": "Ícones de locais no mapa",
-        "opt_point": "Pesquisa de POIs (QY7)",
-        "opt_ev": "Postos de carregamento EV (QY7)",
-        "opt_frway": "Saídas de autoestrada (QY7)",
-        "lbl_qy7_hint": "POIs, postos EV e saídas de autoestrada só são gerados em cartões QY7; QY8 mantém os dados de pesquisa atuais.",
-        "lbl_cws_url": "URL CARWINGS:",
-        "cws_placeholder": "Opcional (vazio mantém definição do cartão)",
-        "opt_use_store": "Reutilizar cache de compilação (build.py --recipe)",
-        "cache_empty": "Cache store: vazia",
-        "cache_info": "Cache store: {countries} país(es), {cells} célula(s), {size}",
-        "btn_clear_cache": "Limpar Cache",
-        "frame_prog": "4. Progresso e Registo de Compilação",
-        "btn_open_out": "Abrir Pasta",
-        "status_ready": "Pronto",
-        "btn_cancel": "Cancelar",
-        "btn_download": "Transferir",
-        "btn_build": "Gerar Imagem",
-        "eula_title": "Licença, Dados de Mapa e Aviso de Segurança",
-        "eula_check": "Li e aceito os termos da licença e o aviso de segurança automóvel.",
-        "eula_accept": "Aceitar e Continuar",
-        "eula_decline": "Recusar e Sair",
-        "eula_close": "Fechar",
-        "about_title": "Sobre osm2clarion",
-        "about_body": (
-            "osm2clarion v{ver}\n\n"
-            "Construtor gráfico para cartões SD Clarion QY7 e QY8\n"
-            "(Nissan Leaf & e-NV200).\n\n"
-            "Executa exatamente os mesmos tools/cardinfo.py e build.py que a linha de comandos.\n\n"
-            "Software: GPL-3.0-or-later\n"
-            "Dados do mapa: © OpenStreetMap contributors (ODbL-1.0)\n"
-            "Extratos: Geofabrik GmbH\n\n"
-            "https://github.com/albertbm/osm2clarion"
-        ),
-        "dlg_no_ref_title": "Sem cartão base",
-        "dlg_no_ref_body": "Selecione primeiro uma imagem base QY7 ou QY8.",
-        "dlg_no_map_title": "Nenhum país selecionado",
-        "dlg_no_map_body": "Selecione primeiro pelo menos um país.",
-        "dlg_dl_title": "Transferência necessária",
-        "dlg_dl_body": "Transferir {cnt} extrato(s) OSM em falta ({names}) antes de compilar?",
-        "dlg_save_title": "Guardar imagem compilada",
-        "dlg_bad_out_title": "Caminho de saída inválido",
-        "dlg_space_title": "Pouco espaço em disco",
-        "dlg_space_body": (
-            "Gerar uma imagem completa requer pelo menos {need:.0f} GB livres.\n\n"
-            "Espaço livre no destino: {out_free}\n"
-            "Espaço livre temporário: {tmp_free}\n\n"
-            "Continuar mesmo assim?"
-        ),
-        "dlg_cache_empty_title": "Cache store vazia",
-        "dlg_cache_empty_body": "Não existem dados em cache para limpar.",
-        "dlg_cache_clear_title": "Limpar cache store",
-        "dlg_cache_clear_body": (
-            "Apagar a cache store ({countries} país(es), {cells} célula(s), {size})?\n"
-            "Os ficheiros OSM .pbf transferidos serão mantidos."
-        ),
-        "dlg_done_title": "Compilação concluída",
-        "dlg_done_body": "Imagem criada com sucesso:\n{path}\n\nTamanho: {size}\nTempo: {elapsed}\n\nAbrir pasta de destino agora?",
-        "dlg_open_err": "Não foi possível abrir a pasta",
-        "status_dl_done": "Pronto — transferido(s) {cnt} extrato(s)",
-        "status_dl_cancel": "Transferência cancelada",
-        "status_dl_err": "Erro na transferência: {err}",
-        "status_build_cancel": "Compilação cancelada",
-        "status_build_err": "Erro na compilação: {err}",
-        "status_cancelling": "A cancelar...",
-        "status_cache_cleared": "Cache store limpa ({size} libertados)",
-        "status_ready_ref": "Pronto — {series} ({size})",
-        "status_qy8_note": "Nota: Atualizações de país em QY8 ainda não foram testadas em estrada. Teste com cuidado.",
-    },
+UI_STRINGS: dict[str, str] = {
+    "win_title": "osm2clarion",
+    "subtitle": "Clarion QY7 & QY8 Map Builder · Nissan Leaf & e-NV200 · v{ver}",
+    "btn_eula": "License / Safety",
+    "btn_about": "About",
+    "frame_ref": "1. Base SD Card Image",
+    "lbl_img_path": "Image path:",
+    "btn_browse": "Browse...",
+    "ref_none": "Select a read-only whole-card backup (.img) from your QY7 or QY8 unit.",
+    "ref_inspecting": "Inspecting card image with cardinfo.py...",
+    "ref_ok": "● {series} card: {details} · {tiles} tiles · {size}",
+    "ref_invalid": "✖ Invalid card image: {err}",
+    "frame_map": "2. Country Selection (Geofabrik / OpenStreetMap)",
+    "lbl_select_map": "Filter:",
+    "filter_placeholder": "Filter countries (e.g. Portugal, Finland, Spain)...",
+    "btn_clear_sel": "Clear Selection",
+    "sel_none": "No countries selected.",
+    "sel_summary": "Selected: {names} ({cached} cached, {missing} to download)",
+    "frame_opts": "3. Build Options",
+    "opt_cameras": "Speed cameras",
+    "opt_map_icons": "Map facility icons",
+    "opt_point": "POI search (QY7)",
+    "opt_ev": "EV charging stations (QY7)",
+    "opt_frway": "Motorway exits (QY7)",
+    "lbl_qy7_hint": "POI, EV, and motorway exit layers are currently built on QY7 cards only; QY8 keeps existing search data.",
+    "lbl_cws_url": "CARWINGS URL:",
+    "cws_placeholder": "Optional (leave empty to keep card default)",
+    "opt_use_store": "Reuse build store cache (build.py --recipe)",
+    "cache_empty": "Store cache: empty",
+    "cache_info": "Store cache: {countries} country(ies), {cells} cell(s), {size}",
+    "btn_clear_cache": "Clear Cache",
+    "frame_prog": "4. Progress & Build Log",
+    "btn_open_out": "Open Folder",
+    "status_ready": "Ready",
+    "btn_cancel": "Cancel",
+    "btn_download": "Download",
+    "btn_build": "Build Image",
+    "eula_title": "License, Map Data & Safety Notice",
+    "eula_check": "I have read and accept the license terms and automotive safety notice.",
+    "eula_accept": "Accept & Continue",
+    "eula_decline": "Decline & Exit",
+    "eula_close": "Close",
+    "about_title": "About osm2clarion",
+    "about_body": (
+        "osm2clarion v{ver}\n\n"
+        "Desktop builder for Clarion QY7 and QY8 navigation SD cards\n"
+        "(Nissan Leaf & e-NV200).\n\n"
+        "Runs the same tools/cardinfo.py and build.py pipeline as the CLI.\n\n"
+        "Software: GPL-3.0-or-later\n"
+        "Map data: © OpenStreetMap contributors (ODbL-1.0)\n"
+        "Extracts: Geofabrik GmbH\n\n"
+        "https://github.com/albertbm/osm2clarion"
+    ),
+    "dlg_no_ref_title": "No base card",
+    "dlg_no_ref_body": "Select a base QY7 or QY8 SD card image first.",
+    "dlg_no_map_title": "No country selected",
+    "dlg_no_map_body": "Select at least one country first.",
+    "dlg_dl_title": "Download required",
+    "dlg_dl_body": "Download {cnt} missing OSM extract(s) ({names}) before building?",
+    "dlg_save_title": "Save built card image",
+    "dlg_bad_out_title": "Invalid output path",
+    "dlg_space_title": "Low disk space",
+    "dlg_space_body": (
+        "Building a full card image needs at least {need:.0f} GB of free space.\n\n"
+        "Output folder free: {out_free}\n"
+        "Temp folder free: {tmp_free}\n\n"
+        "Continue anyway?"
+    ),
+    "dlg_cache_empty_title": "Store cache empty",
+    "dlg_cache_empty_body": "There is no cached build store data to clear.",
+    "dlg_cache_clear_title": "Clear build store",
+    "dlg_cache_clear_body": (
+        "Delete the build store ({countries} country(ies), {cells} cell(s), {size})?\n"
+        "Downloaded OSM .pbf extracts will be kept."
+    ),
+    "dlg_done_title": "Build complete",
+    "dlg_done_body": "Successfully built:\n{path}\n\nSize: {size}\nElapsed: {elapsed}\n\nOpen output folder now?",
+    "dlg_open_err": "Cannot open folder",
+    "status_dl_done": "Ready — downloaded {cnt} extract(s)",
+    "status_dl_cancel": "Download cancelled",
+    "status_dl_err": "Download error: {err}",
+    "status_build_cancel": "Build cancelled",
+    "status_build_err": "Build error: {err}",
+    "status_cancelling": "Cancelling...",
+    "status_cache_cleared": "Cleared build store ({size} freed)",
+    "status_ready_ref": "Ready — {series} ({size})",
+    "status_qy8_note": "Note: Country updates are untested on QY8 hardware. Test carefully before relying on the card.",
 }
 
 
@@ -327,17 +236,8 @@ def default_cache_dir() -> Path:
     return Path.home() / ".cache" / "osm2clarion"
 
 
-def detect_default_language() -> str:
-    try:
-        loc = locale.getdefaultlocale()[0] or ""  # type: ignore[deprecated]
-    except Exception:
-        loc = ""
-    return "pt" if loc.lower().startswith("pt") else "en"
-
-
-def tr(lang: str, key: str, **kwargs) -> str:
-    table = UI_STRINGS.get(lang, UI_STRINGS["en"])
-    tpl = table.get(key) or UI_STRINGS["en"].get(key, key)
+def tr(key: str, **kwargs) -> str:
+    tpl = UI_STRINGS.get(key, key)
     return tpl.format(**kwargs) if kwargs else tpl
 
 
@@ -353,7 +253,6 @@ def load_eula_text() -> str:
 
 def _default_settings() -> dict:
     return {
-        "language": detect_default_language(),
         "last_ref_img": "",
         "last_out_dir": "",
         "opt_cameras": False,
@@ -384,8 +283,6 @@ def load_settings(cache_dir: Path) -> dict:
     for k, dv in defaults.items():
         if k in raw and isinstance(raw[k], type(dv)):
             out[k] = raw[k]
-    if out["language"] not in UI_STRINGS:
-        out["language"] = "en"
     return out
 
 
@@ -1639,7 +1536,6 @@ def _run_gui(*, smoke_test: bool = False) -> int:
             super().__init__()
             self.cache_dir = default_cache_dir()
             self.settings = load_settings(self.cache_dir)
-            self.lang: str = self.settings["language"]
 
             self.setWindowTitle(self._t("win_title"))
             if not app_icon.isNull():
@@ -1689,7 +1585,7 @@ def _run_gui(*, smoke_test: bool = False) -> int:
                     self._inspect_ref_async(Path(last_ref))
 
         def _t(self, key: str, **kwargs) -> str:
-            return tr(self.lang, key, **kwargs)
+            return tr(key, **kwargs)
 
         def _apply_initial_geometry(self) -> None:
             screen = app.primaryScreen()
@@ -1710,7 +1606,6 @@ def _run_gui(*, smoke_test: bool = False) -> int:
 
         def _current_settings(self) -> dict:
             return {
-                "language": self.lang,
                 "last_ref_img": self.ref_edit.text().strip(),
                 "last_out_dir": self.settings.get("last_out_dir", ""),
                 "opt_cameras": bool(self.chk_cameras.isChecked()),
@@ -1769,12 +1664,6 @@ def _run_gui(*, smoke_test: bool = False) -> int:
             self.subtitle_lbl.setFont(sub_font)
             title_col.addWidget(self.subtitle_lbl)
             header.addLayout(title_col, 1)
-
-            self.lang_combo = QtWidgets.QComboBox()
-            self.lang_combo.addItems(["EN", "PT"])
-            self.lang_combo.setCurrentText(self.lang.upper())
-            self.lang_combo.currentTextChanged.connect(self._on_lang_change)
-            header.addWidget(self.lang_combo)
 
             self.eula_btn = QtWidgets.QPushButton(self._t("btn_eula"))
             self.eula_btn.clicked.connect(self._show_eula_dialog)
@@ -2009,50 +1898,6 @@ def _run_gui(*, smoke_test: bool = False) -> int:
             self.cws_url_edit.blockSignals(True)
             self.cws_url_edit.setText(str(self.settings.get("cws_url", "")))
             self.cws_url_edit.blockSignals(False)
-
-        def _apply_language(self) -> None:
-            self.setWindowTitle(self._t("win_title"))
-            self.subtitle_lbl.setText(self._t("subtitle", ver=APP_VERSION))
-            self.eula_btn.setText(self._t("btn_eula"))
-            self.about_btn.setText(self._t("btn_about"))
-            self.ref_group.setTitle(_qt_amp(self._t("frame_ref")))
-            self.ref_path_lbl.setText(self._t("lbl_img_path"))
-            self.browse_btn.setText(_qt_amp(self._t("btn_browse")))
-            self.map_group.setTitle(_qt_amp(self._t("frame_map")))
-            self.sel_map_lbl.setText(self._t("lbl_select_map"))
-            self.filter_edit.setPlaceholderText(self._t("filter_placeholder"))
-            self.clear_sel_btn.setText(_qt_amp(self._t("btn_clear_sel")))
-            self.opts_group.setTitle(_qt_amp(self._t("frame_opts")))
-            self.chk_cameras.setText(_qt_amp(self._t("opt_cameras")))
-            self.chk_map_icons.setText(_qt_amp(self._t("opt_map_icons")))
-            self.chk_point.setText(_qt_amp(self._t("opt_point")))
-            self.chk_ev.setText(_qt_amp(self._t("opt_ev")))
-            self.chk_frway.setText(_qt_amp(self._t("opt_frway")))
-            self.qy7_hint_lbl.setText(self._t("lbl_qy7_hint"))
-            self.lbl_cws_url.setText(self._t("lbl_cws_url"))
-            self.cws_url_edit.setPlaceholderText(self._t("cws_placeholder"))
-            self.chk_use_store.setText(_qt_amp(self._t("opt_use_store")))
-            self.clear_cache_btn.setText(_qt_amp(self._t("btn_clear_cache")))
-            self.prog_group.setTitle(_qt_amp(self._t("frame_prog")))
-            self.open_out_btn.setText(_qt_amp(self._t("btn_open_out")))
-            self.cancel_btn.setText(_qt_amp(self._t("btn_cancel")))
-            self.download_btn.setText(_qt_amp(self._t("btn_download")))
-            self.build_btn.setText(_qt_amp(self._t("btn_build")))
-            if not self.busy:
-                self.status_lbl.setText(self._t("status_ready"))
-            if self.ref_info is None and not self.ref_edit.text().strip():
-                self.ref_badge_lbl.setText(self._t("ref_none"))
-            elif self.ref_info is not None:
-                self._apply_ref_ok(self.ref_info)
-            self._apply_cache_label()
-            self._update_selection_summary()
-
-        def _on_lang_change(self, text: str) -> None:
-            new_lang = text.strip().lower()
-            if new_lang in UI_STRINGS and new_lang != self.lang:
-                self.lang = new_lang
-                self._apply_language()
-                self._persist_settings()
 
         def _on_option_changed(self, *_args) -> None:
             self._persist_settings()
@@ -2715,9 +2560,13 @@ def run_selftest() -> int:
         check("recipe_toml_fields", 'base = "/base.img"' in rec and "[[country]]" in rec and 'local = "/o.toml"' in rec, rec)
 
         # Settings round-trip.
-        save_settings(tdp, {**_default_settings(), "language": "pt", "opt_cameras": True})
+        save_settings(tdp, {**_default_settings(), "opt_cameras": True, "cws_url": "https://example.invalid/cws"})
         loaded = load_settings(tdp)
-        check("settings_roundtrip", loaded["language"] == "pt" and loaded["opt_cameras"] is True, repr(loaded))
+        check(
+            "settings_roundtrip",
+            loaded["opt_cameras"] is True and loaded["cws_url"] == "https://example.invalid/cws",
+            repr(loaded),
+        )
 
         # Store cache stats & clear.
         (tdp / "store" / "countries" / "620").mkdir(parents=True)

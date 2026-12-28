@@ -240,13 +240,13 @@ class TestOptionsTomlAndHelpers(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tdp = Path(td)
             defaults = gui.load_settings(tdp)
-            self.assertIn(defaults["language"], ("en", "pt"))
-            defaults["language"] = "pt"
+            self.assertFalse(defaults["opt_cameras"])
             defaults["opt_cameras"] = True
+            defaults["cws_url"] = "https://cws.example.invalid"
             gui.save_settings(tdp, defaults)
             loaded = gui.load_settings(tdp)
-            self.assertEqual(loaded["language"], "pt")
             self.assertTrue(loaded["opt_cameras"])
+            self.assertEqual(loaded["cws_url"], "https://cws.example.invalid")
 
             (tdp / "store" / "countries" / "246").mkdir(parents=True)
             (tdp / "store" / "cells" / "B38R001R").mkdir(parents=True)
