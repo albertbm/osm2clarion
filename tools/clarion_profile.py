@@ -118,6 +118,7 @@ class Profile:
             raise SystemExit('[build] %s' % e)
         l5 = rd.get('level5_share')               # level-5 km as a share of level-4 km; fa_encode's when unset
         self.level5_share = float(l5) if l5 is not None else None
+        self.coarse_straight_lines = bool(rd.get('coarse_straight_lines', False))    # too many roads for a record: straight lines, not a stop
         self.lift_secondary = bool(rd.get('lift_secondary', False))    # numbered secondary roads on level 4
         self.lift_routes = {str(r) for r in rd.get('lift_routes', [])}  # route numbers on level 4 whatever their class
         self.level5_routes = {str(r) for r in rd.get('level5_routes', [])}  # route numbers on level 5 before any other
