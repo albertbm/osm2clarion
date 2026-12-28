@@ -103,7 +103,7 @@ import cws_sys
 import clarion_profile
 
 GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'background', 'consent', 'cws', 'label', 'check']
-AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'cameras', 'icons', 'icode', 'addr', 'inter', 'point', 'ev', 'frway', 'house', 'master',
+AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'cameras', 'icons', 'icode', 'addr', 'inter', 'point', 'ev', 'frway', 'zcode', 'house', 'master',
               'card', 'neighbours', 'font', 'cws', 'check']
 
 
@@ -425,7 +425,8 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         assert recipe
         return os.path.join(recipe[0], 'countries', str(P.country), name)
     signs = {c: j(c + '.signs.json') for c in cells}
-    addr_dir, inter_dir, point_dir, ev_dir, frway_dir, house_dir = j('addr'), j('inter'), j('point'), j('ev'), j('frway'), j('house')
+    addr_dir, inter_dir, point_dir, ev_dir, frway_dir, zcode_dir, house_dir = (
+        j('addr'), j('inter'), j('point'), j('ev'), j('frway'), j('zcode'), j('house'))
     addr_area = addr_area or area
     if addr_area not in areas:
         raise SystemExit('--addr-area %s: the profile has no such area' % addr_area)
@@ -734,29 +735,44 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         if not B.get('point'):
             print('the profile sets no [build] point; the card keeps its POI files')
             return
-        if not P.fmt.refer_v5 and not A.get('search_files'):
-            print('POINT is written for X08-02 cards only; on %s POI search keeps the card\'s old data' % P.fmt.name)
-            return
         same_base()
         os.makedirs(point_dir)
         pois = os.path.join(point_dir, 'pois.json')
-        if not P.fmt.refer_v5:
-            # a North American card has a POINT file for each state
-            run(tool('extract_pois.py'), need_osm(), pois, '--relations', ','.join(map(str, A['relations'])),
-                *(['--genres', B['poi_genres']] if B.get('poi_genres') else []))
-            for n in A['search_files']:
-                run(tool('poi_point.py'), 'rebuild', '--card', base, '--file', str(int(n)), pois, point_dir,
-                    *(['--calling-code', str(B['calling_code'])] if B.get('calling_code') else []),
-                    *[x for c in own_cells for x in ('--road-tile', os.path.join(outmap, c + '.DAT'))])
-            return
         if recipe:
             shutil.copyfile(product('pois.json'), pois)
         else:
             # an extract reaches past its country; a neighbour's POI would land on the nearest road of ours
             run(tool('extract_pois.py'), need_osm(), pois, '--relations', ','.join(map(str, A['relations'])),
                 *(['--genres', B['poi_genres']] if B.get('poi_genres') else []))
+        if not P.fmt.refer_v5:
+            if A.get('search_files'):
+                # a North American card has a POINT file for each state
+                for n in A['search_files']:
+                    run(tool('poi_point.py'), 'rebuild', '--card', base, '--file', str(int(n)), pois, point_dir,
+                        *(['--calling-code', str(B['calling_code'])] if B.get('calling_code') else []),
+                        *[x for c in own_cells for x in ('--road-tile', os.path.join(outmap, c + '.DAT'))])
+            else:
+                # a European QY8 card resolves POINT<ordinal + 1>.DAT from ICODE001.DAT
+                ladders = os.path.join(addr_dir, 'street_ladders.json')
+                run(tool('poi_point.py'), 'rebuild', '--card', base, '--country', str(P.country), pois, point_dir,
+                    *(['--calling-code', str(B['calling_code'])] if B.get('calling_code') else []),
+                    *(['--streets', ladders] if os.path.exists(ladders) else []),
+                    *[x for c in own_cells for x in ('--road-tile', os.path.join(outmap, c + '.DAT'))])
+            return
         run(tool('addr/build_point.py'), point_dir, '--profile', prof, '--card', base, '--pois', pois, *icode_arg, *streets_arg,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in own_cells])
+
+    def zcode():
+        """Postcode search (REFER001 ZCODE) merged with OSM postcodes, where the profile sets [build] zcode."""
+        if os.path.isdir(zcode_dir):
+            shutil.rmtree(zcode_dir)
+        if not B.get('zcode'):
+            print('the profile sets no [build] zcode; the card keeps its postcode files')
+            return
+        same_base()
+        ladders = os.path.join(addr_dir, 'street_ladders.json')
+        run(tool('addr/build_zcode.py'), zcode_dir, '--profile', prof, '--area', addr_area, '--card', base,
+            '--pbf', need_osm(), *icode_arg, *(['--streets', ladders] if os.path.exists(ladders) else []))
 
     def ev():
         """Charging stations (REFER002) of the country, where the profile sets [build] ev."""
@@ -905,12 +921,13 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         the work folder does not go onto a card resumed with it off."""
         files, index = {}, {}
         for d, wanted, step in ((addr_dir, has_addr, 'addr'), (inter_dir, B.get('inter'), 'inter'),
-                                (point_dir, B.get('point') and (P.fmt.refer_v5 or A.get('search_files')), 'point'),
+                                (point_dir, B.get('point'), 'point'),
                                 (ev_dir, B.get('ev'), 'ev'),
                                 (frway_dir, B.get('frway'), 'frway'),
+                                (zcode_dir, B.get('zcode'), 'zcode'),
                                 (house_dir, bool(B.get('house')) and not P.fmt.refer_v5, 'house'),
                                 (icode_dir, want_icode, 'icode')):
-            if step in ('ev', 'frway', 'icode', 'house') and not wanted:
+            if step in ('ev', 'frway', 'icode', 'zcode', 'house') and not wanted:
                 continue
             try:
                 with open(os.path.join(d, 'card.json')) as f:
@@ -1122,9 +1139,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         os.replace(part, out)
         print('checked; card renamed to', out)
 
-    search = [('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway), ('house', house)]
+    search = [('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway), ('zcode', zcode), ('house', house)]
     if recipe:
-        search = [(n, kept_search(n, d, fn)) for (n, fn), d in zip(search, (addr_dir, inter_dir, point_dir, ev_dir, frway_dir, house_dir))]
+        search = [(n, kept_search(n, d, fn)) for (n, fn), d in zip(search, (addr_dir, inter_dir, point_dir, ev_dir, frway_dir, zcode_dir, house_dir))]
     if host:
         return search + [('files', own_card), ('checks', search_checks)]
     joined = [('%s.%s' % (Q.name, n), sub[n]) for Q, _, _, sub in others for n, _ in search]
@@ -1690,7 +1707,7 @@ LOCAL_READ = {'generate': ('build', 'data', 'units', 'areas', 'dealer', 'poicap'
 # [build] keys that only one kind's steps read
 KIND_KEYS = {'generate': ('landuse', 'write', 'road_tiles', 'sec4_cells', 'cards_log', 'allow_leftovers',
                           'fuel_brands'),
-             'area': ('inter', 'point', 'ev', 'frway', 'map_icons', 'sec4', 'keep_names', 'turn_restrictions', 'map_year')}
+             'area': ('inter', 'point', 'ev', 'frway', 'zcode', 'map_icons', 'sec4', 'keep_names', 'turn_restrictions', 'map_year')}
 PROFILE_ONLY = ('map_letters', 'plain_letters', 'list_letters')     # read with the format, from the profile file
 # [build] keys a joined cell takes from the first country, whatever the others' profiles say
 LEAD_KEYS = ('keep_names', 'upper_names', 'turn_restrictions', 'coarse_graph', 'sec4', 'signposts', 'background',

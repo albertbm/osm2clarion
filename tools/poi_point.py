@@ -99,14 +99,16 @@ def word_starts(s):
     return out
 
 
-def word_keys(name: str, kw, fold=None):
+def word_keys(name: str, kw, fold=None, allow_non_ascii=None):
     """One key per word start, the whole remainder from it, and whether it is a later word."""
     s = ' '.join(addre_io.fold_key(''.join(PUNCT.get(c, c) for c in name),
                                    dict(addre_io.POINT_KEY_FOLD, **(fold or {}))).upper().split())
-    keep = addre_io.POINT_KEY_LETTERS
+    keep = addre_io.POINT_KEY_LETTERS if (allow_non_ascii if allow_non_ascii is not None else kw >= 2) else frozenset()
     if any(not c.isascii() and c not in keep for c in s):
         unfolded.extend(c for c in s if not c.isascii() and c not in keep)
         s = ' '.join(''.join(c if c.isascii() or c in keep else ' ' for c in s).split())
+    if not s:
+        return []
     return [(keyunits(s[p:], kw), p > 0) for p in word_starts(s)]
 
 
@@ -550,20 +552,23 @@ def refs_on_roads(d, road_tiles):
     return good, total, bad
 
 
-def rebuild(d, pois, road_tiles, fold=None, lang=point_io.LANG_LOCAL, calling_code=None, genres=None, stats=None):
+def rebuild(d, pois, road_tiles, fold=None, lang=point_io.LANG_LOCAL, calling_code=None, genres=None, stats=None,
+            streets=None):
     """A stock POINT file with its facilities replaced by pois, on the roads of our own tiles.
 
     The file's settlements (CITY CENTER, category 31) stay, each on the nearest link of the new
     roads; every other name goes, with the telephone number index. The area names (ADM) are the
     file's own. What the header says of the layout is kept (point_io.Layout): a file whose data
     records carry their text gets that text, the key-count flags and the file's own key width.
-    A facility's ladder is the nearest kept settlement's. One with no road in its parcel or the
-    eight around it is left out. genres {category: {sub-category: name}} is the card's own genre
-    list: a category it lacks is left out, a sub-category it lacks goes under OTHERS.
+    A facility's ladder comes from `streets` (a callable `(lat, lon) -> ladder`) when given and
+    matching `nlevel`, else from the nearest kept settlement. One with no road in its parcel or
+    the eight around it is left out. genres {category: {sub-category: name}} is the card's own
+    genre list: a category it lacks is left out, a sub-category it lacks goes under OTHERS.
     stats, a Counter, takes the counts."""
     import collections
     p = point_io.Point(d)
     lay = p.lay
+    allow_non_ascii = p.kw >= 2 and any(any(b != 0 for b in k[1::p.kw]) for k, _, _ in p.keys)
     st = stats if stats is not None else collections.Counter()
     adm_names, adm_keys, adm_crkw = point_io.read_adm(d)
     tile_recs = road_tile_records(road_tiles)
@@ -585,6 +590,12 @@ def rebuild(d, pois, road_tiles, fold=None, lang=point_io.LANG_LOCAL, calling_co
         if got is None:
             st[what + ' left out: no road in its parcel or the eight around it'] += 1
             return None
+        wk = word_keys(name, p.kw, fold, allow_non_ascii=allow_non_ascii)
+        if lay.inline:
+            wk = [(k[:STOCK_NAME], later) for k, later in wk]
+        if not wk or not wk[0][0]:
+            st[what + ' left out: no name in the card\'s letters'] += 1
+            return None
         off, (la, lo), refs, x, y, moved = got
         st[what + (' on a road of a parcel beside its own' if moved else ' on a road of its own parcel')] += 1
         st[what + ' more than 500 m from the road'] += off > 500
@@ -593,9 +604,6 @@ def rebuild(d, pois, road_tiles, fold=None, lang=point_io.LANG_LOCAL, calling_co
             tel_idx = len(tels)
             tels.append(point_io.tel_record(tel))
         names.append(point_io.name_record(name, lv, p.nlevel, cat, sub, lat=la, lon=lo, x=x, y=y, refs=refs, tel_idx=tel_idx))
-        wk = word_keys(name, p.kw, fold)
-        if lay.inline:
-            wk = [(k[:STOCK_NAME], later) for k, later in wk]
         for u, later in wk:
             fl = point_io.word_flags(len(wk), later) if lay.inline else (0x4000 if later else 0)
             hits.setdefault(u, []).append((fl, idx, point_io.data_record(
@@ -617,6 +625,9 @@ def rebuild(d, pois, road_tiles, fold=None, lang=point_io.LANG_LOCAL, calling_co
         if at is not None:
             towns.append((f['levels'], at))
     st['settlements in the stock file'] = sum(1 for i in first if struct.unpack_from('>H', first[i], 14)[0] == point_io.SETTLEMENT)
+    town_lvs = [t[0] for t in towns]
+    town_lat = np.array([t[1][0] for t in towns], dtype=float)
+    town_lon = np.array([t[1][1] for t in towns], dtype=float)
     for poi in pois:
         cat, sub = poi['cat'], poi['sub']
         if genres is not None:
@@ -630,12 +641,25 @@ def rebuild(d, pois, road_tiles, fold=None, lang=point_io.LANG_LOCAL, calling_co
             elif sub == 0xffff and genres[cat]:
                 sub = next((c for c, nm in genres[cat].items() if nm in ('OTHERS', 'OTHER')), 0xffff)
         name = plain_name(poi['name']) if lay.inline else poi['name']
-        if not name or not towns:
+        if not name or (not towns and streets is None):
             st['facilities left out: no name in the card\'s letters'] += 1
             continue
-        lv = min(towns, key=lambda t: math.hypot(t[1][0] - poi['lat'], (t[1][1] - poi['lon']) * math.cos(math.radians(poi['lat']))))[0]
+        lv = None
+        if streets is not None:
+            cand = tuple(streets(poi['lat'], poi['lon']))
+            if len(cand) == p.nlevel:
+                lv = cand
+        if lv is None:
+            if not towns:
+                st['facilities left out: no name in the card\'s letters'] += 1
+                continue
+            dlat = town_lat - poi['lat']
+            dlon = (town_lon - poi['lon']) * math.cos(math.radians(poi['lat']))
+            lv = town_lvs[int(np.argmin(np.hypot(dlat, dlon)))]
         top += 1
         add(name, lv, cat, sub, poi['lat'], poi['lon'], phone(poi.get('phone')), top, lang, 'facilities')
+    if not names:
+        raise SystemExit('no settlement or facility landed on a road of the built tiles')
     keys, recs = [], []
     for u in sorted(hits):
         hs = sorted(hits[u], key=lambda h: h[:2])
@@ -650,8 +674,18 @@ def rebuild(d, pois, road_tiles, fold=None, lang=point_io.LANG_LOCAL, calling_co
     def by(pred):
         return point_io.select_records(keys, recs, names, lambda r: pred(cs_of[struct.unpack_from('>I', r, 28)[0]]), fold)
     cats = [(code,) + by(lambda cs: cs[0] == code) for code in sorted({c for c, _s in cs_of.values()})]
-    subs = [pair + by(lambda cs: cs == pair)
-            for pair in sorted({cs for cs in cs_of.values() if cs[0] != point_io.SETTLEMENT and cs[1] != 0xffff})]
+    subs = []
+    for pair in sorted({cs for cs in cs_of.values() if cs[0] != point_io.SETTLEMENT and cs[1] != 0xffff}):
+        sk, sr = by(lambda cs: cs == pair)
+        if allow_non_ascii:
+            kept_k, kept_r = [], []
+            for u, start, cnt in sk:
+                if all(b == 0 for i in range(0, len(u), p.kw) for b in u[i + 1:i + p.kw]):
+                    kept_k.append((u, len(kept_r), cnt))
+                    kept_r += sr[start:start + cnt]
+            sk, sr = kept_k, kept_r
+        if sk:
+            subs.append(pair + (sk, sr))
     if cats:
         at = frames.up(len(out))
         blob, s15, s278 = point_io.category_frames(at, p.area, cats, names, fold, lay, (p.cr, p.kw) if lay.inline else None)
@@ -695,10 +729,12 @@ def card_genres(icode):
 
 def rebuild_main(argv):
     """rebuild STOCK.DAT pois.json OUT.DAT --road-tile T ... [--icode ICODE001.DAT] [--calling-code N]
-    rebuild --card BASE.img --file N pois.json OUTDIR --road-tile T ...: POINT<N> and the genre list
-    read off the card, the file written as the card stores it, with card.json for the card step."""
+    rebuild --card BASE.img (--file N | --country ISO) pois.json OUTDIR --road-tile T ... [--streets JSON]:
+    POINT<N> and the genre list read off the card, the file written as the card stores it, with
+    card.json for the card step."""
     import collections
-    road_tiles, icode, calling, card, number = [], None, None, None, None
+    global OWN
+    road_tiles, icode, calling, card, number, country, streets_path = [], None, None, None, None, None, None
     rest = []
     it = iter(argv)
     for a in it:
@@ -712,6 +748,10 @@ def rebuild_main(argv):
             card = next(it)
         elif a == '--file':
             number = int(next(it))
+        elif a == '--country':
+            country = int(next(it))
+        elif a == '--streets':
+            streets_path = next(it)
         else:
             rest.append(a)
     import card_pack, fatread
@@ -719,18 +759,45 @@ def rebuild_main(argv):
     name, outdir = 'POINT%03d.DAT' % (number or 0), ''
     if card:
         pois_path, outdir = rest
+        if country is not None:
+            OWN = country
         with fatread.Fat32(card) as fs:
-            genres = card_genres(fs.read('/REFER001/ICODE001.DAT'))
+            try:
+                ic = fs.read('/REFER001/ICODE001.DAT')
+            except FileNotFoundError:
+                ic = card_pack.unwrap(fs.read('/REFER001/ICODE001.DAT.cmp'), fs.read('/REFER001/ICODE001.DAT.ind'))
+            genres = card_genres(ic)
+            ordinal = None
+            if number is None:
+                if country is None:
+                    raise SystemExit('rebuild --card needs --file N or --country ISO')
+                import icode_io
+                ordinal = icode_io.iso_ordinal(ic, country)
+                number = ordinal + 1
+                name = 'POINT%03d.DAT' % number
             try:
                 d, packed = fs.read('/REFER001/' + name), False
             except FileNotFoundError:
                 d, packed = card_pack.unwrap(fs.read('/REFER001/%s.cmp' % name), fs.read('/REFER001/%s.ind' % name)), True
+            if ordinal is not None and point_io.Point(d).area != ordinal:
+                raise SystemExit('%s on the card is area %d, not country %s (ordinal %d)'
+                                 % (name, point_io.Point(d).area, country, ordinal))
         dest = os.path.join(outdir, name)
     else:
         src, pois_path, dest = rest
+        if country is not None:
+            OWN = country
         d, packed = open(src, 'rb').read(), False
         genres = card_genres(open(icode, 'rb').read()) if icode else None
-    out = rebuild(d, json.load(open(pois_path)), road_tiles, calling_code=calling, genres=genres, stats=st)
+    streets = None
+    if streets_path and os.path.exists(streets_path):
+        addr_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'addr')
+        if addr_dir not in sys.path:
+            sys.path.insert(0, addr_dir)
+        from build_point import StreetLadders
+        streets = StreetLadders(streets_path)
+    out = rebuild(d, json.load(open(pois_path)), road_tiles, calling_code=calling, genres=genres, stats=st,
+                  streets=streets)
     open(dest, 'wb').write(out)
     if card:
         files = {'REFER001/' + name: name}

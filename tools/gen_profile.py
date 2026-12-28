@@ -26,8 +26,8 @@ BUILD = {
     'QY7': {'mode': 'area', 'keep_names': True, 'upper_names': True, 'plain_letters': True, 'turn_restrictions': True,
             'coarse_graph': True, 'sec4': True, 'signposts': True, 'inter': True, 'point': True},
 }
-# the POINT writer knows X08-02 only; a QY8 card keeps its POI search
-BUILD['QY8'] = dict(BUILD['QY7'], untested=True, point=False)
+# QY8 rebuilds its own POINT file via poi_point.py; keep untested=True until verified on hardware
+BUILD['QY8'] = dict(BUILD['QY7'], untested=True, point=True, poi_genres='eu2011')
 BUILD['QY7']['poi_genres'] = 'eu2011'     # petrol stations, shops and banks beside the four base genres
 ROADS = {'simplify_metres': 2, 'skip': [], 'l2_classes': 'wide', 'l2_simplify_metres': 5, 'l2_graph': True,
          'lift_secondary': False, 'lift_routes': [], 'speed_unit': 'km/h'}
