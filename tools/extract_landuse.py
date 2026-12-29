@@ -35,6 +35,14 @@ POPULATED_RULES = [
 PLACE_KINDS = {'city', 'town', 'village', 'hamlet'}
 
 
+BUILDING_HEIGHT_TAGS = ('building:levels', 'levels', 'height')
+
+
+def building_props(tags):
+    """Subset of OSM tags kept on building features for HOUSE001 floor extraction."""
+    return {k: tags[k] for k in BUILDING_HEIGHT_TAGS if tags.get(k)}
+
+
 def classify(tags, buildings=False, populated=False):
     """water=river|canal makes a river rather than water."""
     if buildings and tags.get('building', 'no') != 'no':
@@ -57,12 +65,14 @@ def main(argv):
     from shapely import wkb
     from shapely.geometry import box, mapping, Point
     clip = None
+    clip_bounds = None
     if '--bbox' in argv:
         i = argv.index('--bbox')
         coords = [float(v) for v in argv[i + 1].split(',')]
         if len(coords) != 4:
             sys.exit('--bbox wants four numbers: west,south,east,north')
         clip = box(coords[0], coords[1], coords[2], coords[3])
+        clip_bounds = (coords[0], coords[1], coords[2], coords[3])
         del argv[i:i + 2]
     kinds = None
     if '--kinds' in argv:
@@ -91,9 +101,30 @@ def main(argv):
                           'geometry': mapping(Point(lon, lat))})
 
         def area(self, a):
-            kind = classify({t.k: t.v for t in a.tags}, buildings, populated)
+            tags = {t.k: t.v for t in a.tags}
+            kind = classify(tags, buildings, populated)
             if kind is None or (kinds and kind not in kinds):
                 return
+            if clip_bounds is not None:
+                west, south, east, north = clip_bounds
+                min_lon = min_lat = float('inf')
+                max_lon = max_lat = float('-inf')
+                try:
+                    for ring in a.outer_rings():
+                        for n in ring:
+                            lon, lat = n.lon, n.lat
+                            if lon < min_lon:
+                                min_lon = lon
+                            if lon > max_lon:
+                                max_lon = lon
+                            if lat < min_lat:
+                                min_lat = lat
+                            if lat > max_lat:
+                                max_lat = lat
+                except (RuntimeError, osmium.InvalidLocationError):
+                    return
+                if min_lon > max_lon or max_lon < west or min_lon > east or max_lat < south or min_lat > north:
+                    return
             try:
                 g = wkb.loads(fab.create_multipolygon(a), hex=True)
             except (RuntimeError, osmium.InvalidLocationError):
@@ -105,7 +136,10 @@ def main(argv):
             if g.is_empty or g.area <= 0:
                 return
             osm = ('way/%d' if a.from_way() else 'relation/%d') % a.orig_id()
-            feats.append({'type': 'Feature', 'properties': {'kind': kind, 'osm': osm, 'name': a.tags.get('name')},
+            props = {'kind': kind, 'osm': osm, 'name': a.tags.get('name')}
+            if kind == 'building':
+                props.update(building_props(tags))
+            feats.append({'type': 'Feature', 'properties': props,
                           'geometry': mapping(g)})
 
     H().apply_file(src, locations=True)
