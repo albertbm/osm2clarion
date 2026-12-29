@@ -9,6 +9,7 @@ from the card's own MMAIN001.DAT.
 
     ./make_mmain.py --profile iceland CARD_MMAIN001.DAT OUT.DAT TILE.DAT... [--lev LEV3456R.DAT]
     --bounds latmax,latmin,lonmin,lonmax   overrides the profile's
+    --house-count N   sets section 5 level 0 (HOUSE001 file count) to N
     --map-year YY   the year in this file's DATA VERSION stamp. A 2011 QY7 unit builds the
                     "Map Version" line of Information > Navigation Version from it and nothing
                     else: stamp year 11 reads "11-12YEAR", 26 reads "26-27YEAR" (measured).
@@ -43,6 +44,9 @@ def main():
         i = argv.index('--lev'); lev = argv[i + 1]; del argv[i:i + 2]
     if '--bounds' in argv:
         i = argv.index('--bounds'); BOUNDS = tuple(int(v) for v in argv[i + 1].split(',')); del argv[i:i + 2]
+    house_count: int | None = None
+    if '--house-count' in argv:
+        i = argv.index('--house-count'); house_count = int(argv[i + 1]); del argv[i:i + 2]
     year = None
     if '--map-year' in argv:
         i = argv.index('--map-year'); year = int(argv[i + 1]); del argv[i:i + 2]
@@ -65,7 +69,9 @@ def main():
         out += bytes([sid, len(ents)])
         for e in ents:
             level, typ = e[0], e[1]
-            if not any(k[0] == sid for k in totals):   # section absent from our files: leave the card's value
+            if sid == 5 and level == 0 and house_count is not None:
+                cnt = house_count
+            elif not any(k[0] == sid for k in totals):   # section absent from our files: leave the card's value
                 cnt = struct.unpack('>H', e[2:])[0]
             else:
                 _, cnt = totals.get((sid, level), (typ, 0))

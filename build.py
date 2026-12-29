@@ -103,7 +103,7 @@ import cws_sys
 import clarion_profile
 
 GENERATE_STEPS = ['prep', 'cards', 'poi', 'icons', 'addr', 'background', 'consent', 'cws', 'label', 'check']
-AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'cameras', 'icons', 'icode', 'addr', 'inter', 'point', 'ev', 'frway', 'master',
+AREA_STEPS = ['factory', 'osm', 'strip', 'roads', 'coarse', 'sec4', 'background', 'cameras', 'icons', 'icode', 'addr', 'inter', 'point', 'ev', 'frway', 'house', 'master',
               'card', 'neighbours', 'font', 'cws', 'check']
 
 
@@ -425,7 +425,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         assert recipe
         return os.path.join(recipe[0], 'countries', str(P.country), name)
     signs = {c: j(c + '.signs.json') for c in cells}
-    addr_dir, inter_dir, point_dir, ev_dir, frway_dir = j('addr'), j('inter'), j('point'), j('ev'), j('frway')
+    addr_dir, inter_dir, point_dir, ev_dir, frway_dir, house_dir = j('addr'), j('inter'), j('point'), j('ev'), j('frway'), j('house')
     addr_area = addr_area or area
     if addr_area not in areas:
         raise SystemExit('--addr-area %s: the profile has no such area' % addr_area)
@@ -794,6 +794,55 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         run(tool('addr/build_frway.py'), frway_dir, '--profile', prof, '--card', base, '--ramps', ramps, *streets_arg,
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in own_cells], '--shapes', *[shapes[c] for c in own_cells])
 
+    def house():
+        """Building-scale map (HOUSE001) rebuilt from OSM with per-building heights, where the profile sets [build] house."""
+        if os.path.isdir(house_dir):
+            shutil.rmtree(house_dir)
+        if not B.get('house'):
+            print('the profile sets no [build] house; the card keeps its building files')
+            return
+        if P.fmt.refer_v5:
+            print('the base format %s has no HOUSE001 folder; skipping house step' % P.fmt.name)
+            return
+        same_base()
+        os.makedirs(house_dir)
+        if A.get('bbox'):
+            bbox = tuple(float(v) for v in A['bbox'])
+        else:
+            boxes = [clarion_profile.cell_box(c) for c in own_cells]
+            bbox = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                    max(b[2] for b in boxes), max(b[3] for b in boxes))
+        bbox_arg = ','.join(map(str, bbox))
+        pbf = need_osm()
+        pop_json = os.path.join(house_dir, 'populated.json')
+        cells_json = os.path.join(house_dir, 'house_cells.json')
+        run(tool('extract_landuse.py'), pbf, pop_json, '--bbox', bbox_arg, '--populated',
+            '--kinds', 'populated_landuse,place')
+        import house_encode
+        cells_kept = sorted(house_encode.populated_cells(pop_json, house_encode.box_cells(*bbox)))
+        with open(cells_json, 'w') as f:
+            json.dump([list(c) for c in cells_kept], f)
+        if not cells_kept:
+            print('house: no populated cells in area')
+            with open(os.path.join(house_dir, 'card.json'), 'w') as f:
+                json.dump({'files': {}, 'index': {}}, f, indent=1)
+            return
+        lu_json = os.path.join(house_dir, 'landuse.json')
+        run(tool('extract_landuse.py'), pbf, lu_json, '--bbox', bbox_arg, '--buildings')
+        run(tool('house_encode.py'), lu_json, house_dir,
+            '--template', os.path.join(fac, own_cells[0] + '.DAT'),
+            '--bbox', bbox_arg, '--cells', cells_json, '--no-empty',
+            '--dense', str(B.get('house_dense', 900)),
+            '--floors', str(B.get('house_floors', 1)),
+            '--stats', os.path.join(house_dir, 'stats.json'),
+            *(['--roads', roads] if os.path.exists(roads) else []),
+            *(['--jobs', str(B['jobs'])] if B.get('jobs') else []))
+        built = sorted(n for n in os.listdir(house_dir) if n.startswith('B') and n.endswith('.DAT'))
+        with open(os.path.join(house_dir, 'card.json'), 'w') as f:
+            json.dump({'files': {'HOUSE001/' + n: n for n in built},
+                       'index': {'HOUSE001:' + n: os.path.getsize(os.path.join(house_dir, n)) for n in built}},
+                      f, indent=1)
+
     def icode():
         """The country's area tree (regions down to settlements) written anew from OSM, where the
         profile has an [addr.tree] table: tree_osm.py reads the units and places, icode_rebuild.py
@@ -848,8 +897,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
                                 (point_dir, B.get('point') and (P.fmt.refer_v5 or A.get('search_files')), 'point'),
                                 (ev_dir, B.get('ev'), 'ev'),
                                 (frway_dir, B.get('frway'), 'frway'),
+                                (house_dir, bool(B.get('house')) and not P.fmt.refer_v5, 'house'),
                                 (icode_dir, want_icode, 'icode')):
-            if step in ('ev', 'frway', 'icode') and not wanted:
+            if step in ('ev', 'frway', 'icode', 'house') and not wanted:
                 continue
             try:
                 with open(os.path.join(d, 'card.json')) as f:
@@ -869,8 +919,19 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
 
     def master():
         same_base()
+        house_arg = []
+        new_house = {p for p in addr_card()[0] if p.startswith('HOUSE001/') and p.endswith('.DAT')}
+        if new_house:
+            base_house = set()
+            if os.path.isfile(base):
+                import fatread
+                with fatread.Fat32(base) as fs:
+                    base_house = {p.strip('/') for p, sz, _, _ in fs.walk()
+                                  if sz is not None and p.startswith('/HOUSE001/') and p.endswith('.DAT')}
+            house_arg = ['--house-count', str(len(base_house | new_house))]
         run(tool('make_mmain.py'), '--profile', prof, os.path.join(fac, 'MMAIN001.DAT'), mmain, *tiles(),
-            '--lev', lev_out, *(['--map-year', str(B['map_year'])] if B.get('map_year') is not None else []))
+            '--lev', lev_out, *house_arg,
+            *(['--map-year', str(B['map_year'])] if B.get('map_year') is not None else []))
 
     part = out + '.partial'
     map_files = lambda: [('MAPAL001/' + os.path.basename(t), t) for t in tiles()] + \
@@ -1050,9 +1111,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         os.replace(part, out)
         print('checked; card renamed to', out)
 
-    search = [('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway)]
+    search = [('addr', addr), ('inter', inter), ('point', point), ('ev', ev), ('frway', frway), ('house', house)]
     if recipe:
-        search = [(n, kept_search(n, d, fn)) for (n, fn), d in zip(search, (addr_dir, inter_dir, point_dir, ev_dir, frway_dir))]
+        search = [(n, kept_search(n, d, fn)) for (n, fn), d in zip(search, (addr_dir, inter_dir, point_dir, ev_dir, frway_dir, house_dir))]
     if host:
         return search + [('files', own_card), ('checks', search_checks)]
     joined = [('%s.%s' % (Q.name, n), sub[n]) for Q, _, _, sub in others for n, _ in search]
@@ -1615,7 +1676,7 @@ LOCAL_READ = {'generate': ('build', 'data', 'units', 'areas', 'dealer', 'poicap'
                            'cws_url', 'cws_apn'),
               'area': ('build', 'units', 'card_naming', 'cws_url', 'cws_apn')}
 # [build] keys that only one kind's steps read
-KIND_KEYS = {'generate': ('landuse', 'house', 'write', 'road_tiles', 'sec4_cells', 'cards_log', 'allow_leftovers',
+KIND_KEYS = {'generate': ('landuse', 'write', 'road_tiles', 'sec4_cells', 'cards_log', 'allow_leftovers',
                           'fuel_brands'),
              'area': ('inter', 'point', 'ev', 'frway', 'map_icons', 'sec4', 'keep_names', 'turn_restrictions', 'map_year')}
 PROFILE_ONLY = ('map_letters', 'plain_letters', 'list_letters')     # read with the format, from the profile file
