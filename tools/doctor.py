@@ -568,10 +568,6 @@ def run_checks(args, build, quick=False):
         if u and units:
             results += check_consent_cmd(u, units.get(u, {}).get('consent_cmd'),
                                          units.get(u, {}).get('consent') == 'required')
-    if P.build.get('point') and not P.fmt.refer_v5:
-        results.append(Result(WARN, 'POI search', 'POINT is written for X08-02 cards only; on %s the build keeps '
-                              'the card\'s POI search' % P.fmt.name,
-                              'Nothing to do; POI search keeps the old data, so a POI may lead to the wrong road.'))
     # a country build reads its extract and data from the profile; the local file gives it the units only
     src = P.raw if mode == 'area' else raw
     pbf = args.get('osm') or (mode != 'area' and raw.get('data', {}).get('pbf') and data_path(raw['data']['pbf'], root)) or P.osm
