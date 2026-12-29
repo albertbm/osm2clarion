@@ -137,13 +137,13 @@ class PointLadders:
             p8 = point_io.Point(point_bytes)
             for nr in p8.names:
                 f = point_io.parse_name_record(nr)
-                records.append((f['category'], f['lat'], f['lon'], f['x'], f['y'], tuple(int(v) for v in f['levels'])))
+                records.append((int(f['category']), int(f['lat']), int(f['lon']), int(f['x']), int(f['y']), tuple(int(v) for v in f['levels'])))
             settlement = point_io.SETTLEMENT
         else:
             p5 = point_v5.Point(point_bytes)
             for nr in p5.names:
                 f = point_v5.parse_name_record(nr)
-                records.append((f['category'], f['lat'], f['lon'], f['xw'] & 0x7ff, f['y'], tuple(int(v) for v in f['levels'])))
+                records.append((int(f['category']), int(f['lat']), int(f['lon']), int(f['xw']) & 0x7ff, int(f['y']), tuple(int(v) for v in f['levels'])))
             settlement = point_v5.SETTLEMENT
         towns = [r for r in records if r[0] == settlement]
         chosen = towns or records

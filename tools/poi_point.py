@@ -596,6 +596,10 @@ def rebuild(d, pois, road_tiles, fold=None, lang=point_io.LANG_LOCAL, calling_co
         if not wk or not wk[0][0]:
             st[what + ' left out: no name in the card\'s letters'] += 1
             return None
+        if allow_non_ascii and cat != point_io.SETTLEMENT and sub != 0xffff:
+            if not any(all(b == 0 for i in range(0, len(u), p.kw) for b in u[i + 1:i + p.kw]) for u, _later in wk):
+                st[what + ' left out: no name in the card\'s letters'] += 1
+                return None
         off, (la, lo), refs, x, y, moved = got
         st[what + (' on a road of a parcel beside its own' if moved else ' on a road of its own parcel')] += 1
         st[what + ' more than 500 m from the road'] += off > 500
@@ -714,7 +718,6 @@ def rebuild(d, pois, road_tiles, fold=None, lang=point_io.LANG_LOCAL, calling_co
 def card_genres(icode):
     """{category: {sub-category: name}} of a card's own genre list, from its ICODE001.DAT."""
     import icode_io
-    _vol, base = icode_io.genre_frames(icode)[0]
 
     def chain(at):
         while True:
@@ -723,8 +726,18 @@ def card_genres(icode):
                 return
             at += r.rlen * 2
             yield r
-    return {r.idx: {s.idx: s.name.decode('latin-1') for s in chain(base + r.roff * 2)} if not r.nosub and r.cnt else {}
-            for r in chain(base)}
+
+    def read_frame(base):
+        return {r.idx: {s.idx: s.name.decode('utf-8', 'replace') for s in chain(base + r.roff * 2)} if not r.nosub and r.cnt else {}
+                for r in chain(base)}
+
+    frames_list = icode_io.genre_frames(icode)
+    first = read_frame(frames_list[0][1])
+    for _vol, base in frames_list:
+        g = read_frame(base)
+        if any(nm in ('OTHERS', 'OTHER') for subs in g.values() for nm in subs.values()):
+            return g
+    return first
 
 
 def rebuild_main(argv):
