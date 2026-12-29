@@ -276,6 +276,24 @@ class TestPointResolveV8(unittest.TestCase):
         fields = [point_io.parse_name_record(r) for r in P.names]
         self.assertEqual(point_resolve.search_problems_v8(P, fields), [])
 
+    def test_nearby_allows_duplicate_name_and_position_across_records(self):
+        import poi_point
+        import point_resolve
+        d = _synth_point_v8(inline=False, kw=2, cr=14, area=26, nlevel=3)
+        pois = [
+            dict(name='ESTADIO DA LUZ', cat=10, sub=0xffff, lat=38.7223, lon=-9.1393, phone='+351210000001'),
+            dict(name='ESTADIO DA LUZ', cat=10, sub=0xffff, lat=38.7223, lon=-9.1393, phone='+351210000002'),
+        ]
+        la, lo, y, x = addre_io.parcel_point(38.7223, -9.1393)
+        fake_tile = {(la, lo): (b'', b'')}
+        fake_refs = (((2, 0x40, 0), (3, 0x40, 2)), (float(x), float(y)))
+        with unittest.mock.patch.object(poi_point, 'road_tile_records', return_value=fake_tile), \
+             unittest.mock.patch.object(poi_point, 'nearest_link_refs', return_value=fake_refs):
+            out = poi_point.rebuild(d, pois, [], genres={10: {}})
+        P = point_io.Point(out)
+        fields = [point_io.parse_name_record(r) for r in P.names]
+        self.assertEqual(point_resolve.search_problems_v8(P, fields), [])
+
 
 class TestBuildStepsQy8(unittest.TestCase):
     def test_area_steps_order_and_unread_settings(self):
@@ -333,6 +351,7 @@ class TestPoiPointRebuild(unittest.TestCase):
         pois = [
             dict(name='RESTAURANTE SOL', cat=6, sub=924, lat=38.7223, lon=-9.1393, phone='+351210000001'),
             dict(name='ΑΘΗΝΑ BISTRO', cat=6, sub=909, lat=38.7223, lon=-9.1393),
+            dict(name='Индийский', cat=6, sub=924, lat=38.7223, lon=-9.1393),
             dict(name='...', cat=6, sub=924, lat=38.7223, lon=-9.1393),
         ]
         la, lo, y, x = addre_io.parcel_point(38.7223, -9.1393)
@@ -346,6 +365,35 @@ class TestPoiPointRebuild(unittest.TestCase):
         self.assertEqual(point_resolve.search_problems_v8(P, fields), [])
         self.assertEqual(point_io.read_adm(out)[0], [('LISBOA', (26, 1, 2), 20)])
         self.assertEqual(sorted(f['name'] for f in fields), ['LISBOA', 'RESTAURANTE SOL', 'ΑΘΗΝΑ BISTRO'])
+
+    def test_card_genres_prefers_english_frame_over_non_english_first(self):
+        import icode_io
+        import poi_point
+
+        class _Row:
+            def __init__(self, idx, name, roff=0xffffffff, cnt=0, nosub=False, rlen=1):
+                self.idx = idx
+                self.name = name
+                self.nlen = len(name)
+                self.roff = roff
+                self.cnt = cnt
+                self.nosub = nosub
+                self.rlen = rlen
+
+        table = {
+            0: _Row(2, b'TANKSTELLE', roff=2, cnt=1),
+            1: _Row(0, b''),
+            2: _Row(400, b'ANDERE', nosub=True),
+            3: _Row(0, b''),
+            100: _Row(2, b'PETROL STATION', roff=2, cnt=1),
+            101: _Row(0, b''),
+            102: _Row(400, b'OTHERS', nosub=True),
+            103: _Row(0, b''),
+        }
+        with unittest.mock.patch.object(icode_io, 'genre_frames', return_value=[(0, 0), (1, 200)]), \
+             unittest.mock.patch.object(icode_io, 'read_row', side_effect=lambda _d, at: table[at // 2]):
+            genres = poi_point.card_genres(b'')
+        self.assertEqual(genres, {2: {400: 'OTHERS'}})
 
 
 if __name__ == '__main__':

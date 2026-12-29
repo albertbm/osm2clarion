@@ -23,7 +23,7 @@ Reads tiles with clarion_tile.read_tile, so it is for our own cards: whole parce
 CARD.img may be a folder laid out as the card. With --country N a record must be on a road of
 that country.
 """
-import os, struct, sys
+import bisect, os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_bg, addre_io, point_io, point_v5, poi_point, shape_index
 from addr_resolve import Card, code_rc, take_country, unpack_cmp
@@ -42,21 +42,31 @@ def point_files(card, only=()):
     return out
 
 
-def resolve(card, f):
+def resolve(card, f, cache=None):
     """Failures of one record's references and position."""
     rc = code_rc(f['glat'], f['glon'])
     if rc is None: return ['sub-parcel code %04x %04x' % (f['glat'], f['glon'])]
     tile, recs = card.records(*rc)
     code = clarion_bg.parcel_code(1, *rc)
     if code not in recs: return ['no 0x00fa record %04x %04x' % code]
-    plain, bg = recs[code]
-    _, unit, shapes = shape_index.shapes_of(plain, bg, card.codec[tile])
+    ck = (tile, code)
+    if cache is not None and ck in cache:
+        ws, unit, shapes, starts = cache[ck]
+    else:
+        plain, bg = recs[code]
+        _, unit, shapes = shape_index.shapes_of(plain, bg, card.codec[tile])
+        shapes = sorted(shapes, key=lambda sh: sh['at'])
+        starts = [sh['at'] for sh in shapes]
+        ws = struct.unpack('>%dH' % (len(plain) // 2), plain)
+        if cache is not None:
+            cache[ck] = (ws, unit, shapes, starts)
     bad, hit = [], []
     if len(f['refs']) != 2: bad.append('%d reference groups, not 2' % len(f['refs']))
     for g in f['refs']:
         tag, flag, v = g
         w = unit + v
-        s = next((s for s in shapes if s['at'] <= w < s['at'] + s['length']), None)
+        pos = bisect.bisect_right(starts, w) - 1
+        s = shapes[pos] if pos >= 0 and w < shapes[pos]['at'] + shapes[pos]['length'] else None
         role = s['points'].get(w) if s else None
         if tag not in (2, 3, 4, 5): bad.append('group %s: tag not decoded' % (g,))
         if role is None: bad.append('group %s: word %d is not a point x word' % (g, w)); continue
@@ -80,7 +90,6 @@ def resolve(card, f):
         if (f['lat'], f['lon']) != (f['glat'], f['glon']): bad.append('facility outside its referenced parcel')
         lat = (rc[0] + f['y'] / 2048) / 48
         mx, my = poi_point.parcel_metres(lat)
-        ws = struct.unpack('>%dH' % (len(plain) // 2), plain)
         run = [q for q in sorted(sa['points']) if min(wa, wb) <= q <= max(wa, wb)]
         x, y = (f['xw'] & 0x7ff) if 'xw' in f else f['x'], f['y']
         d = min(poi_point.seg_dist(x * mx, y * my, (ws[a] & 0x7ff) * mx, (ws[a + 1] & 0x7ff) * my,
@@ -138,12 +147,15 @@ def search_problems_v8(P, fields):
             continue
         for r in rows[start:start + cnt]:
             i = r['name_idx']
+            assert isinstance(i, int)
             if i >= n:
                 bad.append('row to record %d of %d' % (i, n))
                 continue
             hit[i] = True
             f = fields[i]
-            if (r['levels'][:P.nlevel], r['category'], r['subcategory']) != (f['levels'], f['category'], f['subcategory']):
+            lv = r['levels']
+            assert isinstance(lv, tuple)
+            if (lv[:P.nlevel], r['category'], r['subcategory']) != (f['levels'], f['category'], f['subcategory']):
                 bad.append('row of %r does not carry its record' % f['name'])
     bad += ['%r: no row in main trie' % fields[i]['name'] for i in range(n) if not hit[i]]
     cats = sorted({f['category'] for f in fields})
@@ -187,9 +199,8 @@ def search_problems_v8(P, fields):
                     f = fields[it[0]]
                     if (it[3], it[4], it[5] & 0x7ff, it[6]) != (f['lat'], f['lon'], f['x'], f['y']):
                         bad.append('nearby %d item %d position does not match record' % (code, it[0]))
-                names = {(f['name'], f['lat'], f['lon'], f['x'], f['y']) for i, f in enumerate(fields) if i in recs}
-                if len(items) != len(names):
-                    bad.append('nearby %d: %d items for %d places' % (code, len(items), len(names)))
+                if {it[0] for it in items} != recs or len(items) != len(recs):
+                    bad.append('nearby %d: %d items for %d records' % (code, len(items), len(recs)))
                 if w[0] == 0xffff:
                     break
             if codes != cats:
@@ -216,8 +227,9 @@ def main(argv):
             fields = [point_v5.parse_name_record(r) for r in p5.names]
             sp = search_problems(p5, fields)
         good = 0
+        cache = {}
         for f in fields:
-            bad = resolve(card, f)
+            bad = resolve(card, f, cache=cache)
             good += not bad
             if bad or verbose:
                 nm = f['name'] if isinstance(f['name'], str) else point_v5.text(f['name']).decode('latin-1')
