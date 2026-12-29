@@ -374,6 +374,26 @@ bbox = [-22.0, 64.0, -21.5, 64.3]
         self.assertEqual(code, 1)
         self.assertIn('unit ZE0 is G214', text)
 
+    def test_qy8_point_search_draws_no_warning(self):
+        prof = os.path.join(self.d, 'profiles', 'qy8_poi.toml')
+        with open(prof, 'w') as f:
+            f.write('''name = "qy8_poi"
+country = 620
+format = "x08-03"
+[build]
+mode = "area"
+point = true
+[areas.town]
+relations = [1]
+cells = ["B58R080R"]
+bbox = [-22.0, 64.0, -21.5, 64.3]
+[grid]
+cells = ["B58R080R"]
+''')
+        results = doctor.run_checks({'profile': prof, 'base': self.card(), 'work': self.d + '/w',
+                                     'osm': self.pbf, 'out': self.d + '/out.img'}, build, quick=True)
+        self.assertNotIn('POI search', {r.name for r in results})
+
     def test_a_missing_base_exits_nonzero(self):
         code, text = self.run_doctor()
         self.assertEqual(code, 1)
