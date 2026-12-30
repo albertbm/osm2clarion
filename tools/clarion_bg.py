@@ -10,6 +10,7 @@ rather than return it short of its tail.
 """
 import math
 import struct
+from itertools import accumulate
 from typing import NotRequired, TypedDict
 
 MAGIC = b'\x00\x01\x00\x03'
@@ -125,10 +126,12 @@ def parse_shapes(d, p, kind, n) -> tuple[int, list[Shape]]:
             shapes.append(s)
         else:
             cnt, typ, ref, x, y = struct.unpack_from('>HHHHH', d, p); p += 10
-            pts = [(x, y)]
-            for _ in range(cnt - 1):
-                x += s8(d[p]); y += s8(d[p+1]); p += 2
-                pts.append((x, y))
+            size = 2 * max(cnt - 1, 0)
+            # whole run at once: a signed byte per step is most of a tile's parse time otherwise
+            deltas = memoryview(d)[p:p + size].cast('b').tolist()
+            if len(deltas) != size: raise IndexError('shape runs past the record')
+            pts = list(zip(accumulate(deltas[::2], initial=x), accumulate(deltas[1::2], initial=y)))
+            p += size
             shapes.append(Shape(type=typ, ref=ref, pts=pts))
     return p, shapes
 
