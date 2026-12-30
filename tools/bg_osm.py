@@ -1854,7 +1854,7 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                         kept += line_shapes(rest, sh['type'], lon0, lat0, w, h, 2)
                 groups[kind] = kept
             taken = None
-            for theme, _, kind, cls, kinds, _ in lspecs:
+            for n, (theme, _, kind, cls, kinds, _) in enumerate(lspecs):
                 typ = areas.prefix[level] | cls
                 scale = 1.0 if theme == 'sites' and areas.sites_stay else scales.get(theme, 1.0)
                 if kind == POLY:
@@ -1868,7 +1868,8 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                     g = only_polygons(overlay('intersection', g, land))
                     if taken is not None:
                         g = only_polygons(overlay('difference', g, taken))   # an overlap is drawn once, as the first class
-                    taken = g if taken is None else unary_union([taken, g])
+                    if any(s[2] == POLY for s in lspecs[n + 1:]):       # a slow union on coarse parcels, only if read
+                        taken = g if taken is None else unary_union([taken, g])
                     floor = areas.min_area[level] * AREA_FACTOR.get(kinds[0], 1) * scale
                     new = poly_shapes(g, typ, lon0, lat0, w, h, floor, 2 * floor)
                 else:
