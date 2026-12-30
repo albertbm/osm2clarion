@@ -231,13 +231,15 @@ def run_steps(build_dir, step_list, reuse, run_cmds, on_line=print, force=False)
 
 
 def append_post_step(manifest_path, name, args, image_path):
-    """Record one post-build step (run after the card exists) in an existing manifest."""
+    """Record one post-build step (run after the card exists) in an existing manifest.
+    Returns the image's hash."""
     with open(manifest_path) as f:
         m = json.load(f)
-    m.setdefault('post_steps', []).append(
-        dict(name=name, args=args, image_sha256=sha_file(image_path)))
+    digest = sha_file(image_path)
+    m.setdefault('post_steps', []).append(dict(name=name, args=args, image_sha256=digest))
     with open(manifest_path, 'w') as f:
         json.dump(m, f, indent=1, ensure_ascii=False)
+    return digest
 
 
 def drop_post_steps(manifest_path, names):
@@ -282,7 +284,6 @@ if __name__ == '__main__':
     if len(sys.argv) >= 2 and sys.argv[1] == 'post-step':
         # post-step <manifest.json> <name> <args text> <image>
         _, _, manifest_path, name, args, image_path = sys.argv
-        append_post_step(manifest_path, name, args, image_path)
-        print(sha_file(image_path), manifest_path)
+        print(append_post_step(manifest_path, name, args, image_path), manifest_path)
     else:
         raise SystemExit('usage: buildstamp.py post-step <manifest.json> <name> <args> <image>')
