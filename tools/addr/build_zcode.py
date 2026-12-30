@@ -280,7 +280,10 @@ def main() -> None:
             point_name = 'POINT%03d.DAT' % (ordinal + 1)
             point_bytes, _ = card_file(fs, '/REFER001/' + point_name)
 
-    old = zcode_io.Zcode(factory)
+    try:
+        old = zcode_io.Zcode(factory)
+    except ValueError as e:
+        raise SystemExit('%s: %s' % (name, e))
     if old.area != ordinal:
         raise SystemExit('%s on the card is area %d, not country %d (ordinal %d)' % (name, old.area, P.country, ordinal))
 

@@ -596,10 +596,6 @@ def rebuild(d, pois, road_tiles, fold=None, lang=point_io.LANG_LOCAL, calling_co
         if not wk or not wk[0][0]:
             st[what + ' left out: no name in the card\'s letters'] += 1
             return None
-        if allow_non_ascii and cat != point_io.SETTLEMENT and sub != 0xffff:
-            if not any(all(b == 0 for i in range(0, len(u), p.kw) for b in u[i + 1:i + p.kw]) for u, _later in wk):
-                st[what + ' left out: no name in the card\'s letters'] += 1
-                return None
         off, (la, lo), refs, x, y, moved = got
         st[what + (' on a road of a parcel beside its own' if moved else ' on a road of its own parcel')] += 1
         st[what + ' more than 500 m from the road'] += off > 500
@@ -678,18 +674,8 @@ def rebuild(d, pois, road_tiles, fold=None, lang=point_io.LANG_LOCAL, calling_co
     def by(pred):
         return point_io.select_records(keys, recs, names, lambda r: pred(cs_of[struct.unpack_from('>I', r, 28)[0]]), fold)
     cats = [(code,) + by(lambda cs: cs[0] == code) for code in sorted({c for c, _s in cs_of.values()})]
-    subs = []
-    for pair in sorted({cs for cs in cs_of.values() if cs[0] != point_io.SETTLEMENT and cs[1] != 0xffff}):
-        sk, sr = by(lambda cs: cs == pair)
-        if allow_non_ascii:
-            kept_k, kept_r = [], []
-            for u, start, cnt in sk:
-                if all(b == 0 for i in range(0, len(u), p.kw) for b in u[i + 1:i + p.kw]):
-                    kept_k.append((u, len(kept_r), cnt))
-                    kept_r += sr[start:start + cnt]
-            sk, sr = kept_k, kept_r
-        if sk:
-            subs.append(pair + (sk, sr))
+    subs = [pair + by(lambda cs: cs == pair)
+            for pair in sorted({cs for cs in cs_of.values() if cs[0] != point_io.SETTLEMENT and cs[1] != 0xffff})]
     if cats:
         at = frames.up(len(out))
         blob, s15, s278 = point_io.category_frames(at, p.area, cats, names, fold, lay, (p.cr, p.kw) if lay.inline else None)
@@ -698,7 +684,7 @@ def rebuild(d, pois, road_tiles, fold=None, lang=point_io.LANG_LOCAL, calling_co
         struct.pack_into('>IH', out, 0x800 + 6 * 278, *s278)
     if subs:
         at = frames.up(len(out))
-        blob, s279 = point_io.subcategory_frames(at, p.area, subs, p.kw, lay)
+        blob, s279 = point_io.subcategory_frames(at, p.area, subs, p.kw, lay, crkw=(p.cr, p.kw) if allow_non_ascii else None)
         out += b'\0' * (at - len(out)) + blob
         struct.pack_into('>IH', out, 0x800 + 6 * 279, *s279)
     at = frames.up(len(out))

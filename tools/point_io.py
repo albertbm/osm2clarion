@@ -658,7 +658,8 @@ def narrow_key(u, kw):
     return bytes(u[i] for i in range(0, len(u), kw))
 
 
-def subcategory_entry(ordinal, area, cat, sub, trie_at, nodew, first, rec_at, nrec, last=False, lay=EUR, recw=REC_W, words=None):
+def subcategory_entry(ordinal, area, cat, sub, trie_at, nodew, first, rec_at, nrec, last=False, lay=EUR, recw=REC_W, words=None, crkw=None):
+    cr, kw = crkw or (SUB_CR, SUB_KW)
     e = bytearray(SUB_ENTRY)
     struct.pack_into('>H', e, 0, 0xffff if last else SUB_ENTRY // 2 * (ordinal + 1))
     struct.pack_into('>I', e, 2, addr(trie_at))
@@ -669,25 +670,31 @@ def subcategory_entry(ordinal, area, cat, sub, trie_at, nodew, first, rec_at, nr
     struct.pack_into('>I', e, 0x16, nrec * REC_W if words is None else words)
     struct.pack_into('>H', e, 0x1a, recw)
     struct.pack_into('>H', e, 0x30, 0xffff if last else SUB_ENTRY // 2)
-    e[0x32], e[0x33] = SUB_CR // 2, SUB_KW
+    e[0x32], e[0x33] = cr // 2, kw
     struct.pack_into('>HHH', e, 0x34, ordinal, 0x0c00, 4)
     e[0x3a:0x46] = b'SUB-CATEGORY'
     struct.pack_into('>HHHH', e, 0x46, area, lay.region, cat, sub)
     return bytes(e)
 
 
-def subcategory_frames(at, area, subs, kw, lay=EUR):
+def subcategory_frames(at, area, subs, kw, lay=EUR, crkw=None):
     """Bytes and the slot-279 table value for [(cat, sub, keys, recs)] sorted by (cat, sub);
-    keys are the file's kw-unit keys, narrowed to the 1-byte units this trie uses."""
+    keys are narrowed to 1-byte units when using the default (12, 1) trie, or kept at the
+    file's kw-unit width when crkw matches a non-ASCII file (e.g. (14, 2) on Bulgaria/Greece)."""
     assert at % ALIGN == 0
+    cr, skw = crkw or (SUB_CR, SUB_KW)
     n = len(subs)
     t279 = bytearray(ALIGN * ((SUB_ENTRY * n + ALIGN - 1) // ALIGN))
 
     def entry(i, trie_at, nodew, first, rec_at, nrec, words, recw, last):
         t279[SUB_ENTRY * i:SUB_ENTRY * (i + 1)] = subcategory_entry(
-            i, area, subs[i][0], subs[i][1], trie_at, nodew, first, rec_at, nrec, last, lay, recw, words)
-    groups = [([(narrow_key(u, kw), s, c) for u, s, c in keys], recs) for _cat, _sub, keys, recs in subs]
-    body = _tries_and_runs(at, t279, groups, SUB_CR, SUB_KW, entry, lay)
+            i, area, subs[i][0], subs[i][1], trie_at, nodew, first, rec_at, nrec, last, lay, recw, words, crkw=(cr, skw))
+    if skw == 1:
+        groups = [([(narrow_key(u, kw), s, c) for u, s, c in keys], recs) for _cat, _sub, keys, recs in subs]
+    else:
+        assert skw == kw, (skw, kw)
+        groups = [(keys, recs) for _cat, _sub, keys, recs in subs]
+    body = _tries_and_runs(at, t279, groups, cr, skw, entry, lay)
     return body, (addr(at), len(t279) // ALIGN)
 
 
