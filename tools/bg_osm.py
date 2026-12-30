@@ -956,6 +956,14 @@ class Areas:
             self.coarse[kind, level] = (out, STRtree(out) if out else None)
         return self.coarse[kind, level]
 
+    def coarsen(self, levels):
+        """Build the shapes of the coarse levels among `levels` now, so forked processes share one copy."""
+        for level in sorted(v for v in levels if v > 2 and not (self.levels and v not in self.levels)):
+            for s in self.specs:
+                for kind in s[4]:
+                    if level in s[5] and (s[2] == POLY or level in LINE_LEVELS.get(kind, s[5])):
+                        self.tree(kind, level)
+
     def named_near(self, kind, rect):
         if kind not in self.named:
             return []
@@ -2130,9 +2138,11 @@ def drawn_ahead(areas, parcels, jobs):
     if len(parcels) < 2 or sys.platform == 'win32':
         return (None for _ in parcels)
     import concurrent.futures
+    import gc
     import multiprocessing
     global _AHEAD
     _AHEAD = (areas, parcels)
+    gc.freeze()          # a collection in a forked process would copy every page the shapes' lists are on
     # an executor, not multiprocessing.Pool: when a process dies (killed for the memory it took)
     # the next result raises BrokenProcessPool and the step stops; a Pool would wait for ever
     pool = concurrent.futures.ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context('fork'))
@@ -2142,6 +2152,7 @@ def drawn_ahead(areas, parcels, jobs):
             yield from pool.map(_draw, range(len(parcels)), chunksize=16)
         finally:
             pool.shutdown(wait=False, cancel_futures=True); _AHEAD = None
+            gc.unfreeze()
     return results()
 
 
@@ -2152,6 +2163,8 @@ def apply_file(areas, d, fmt, lev=False, jobs=1):
     parcels, write = read_file(d, lev, fmt, level6)
     # the records read once more for the processes that draw ahead: `parcels` writes back as it goes
     ahead = [rec[:3] for rec in read_file(d, lev, fmt, level6)[0]] if jobs > 1 else []
+    if ahead:
+        areas.coarsen({rec[0] for rec in ahead})
     st, changed, seen = new_stats(), 0, {}
     for (level, geo, plain, store), drawn in zip(parcels, drawn_ahead(areas, ahead, jobs) if ahead else iter(lambda: None, 0)):
         st['records'] += 1
