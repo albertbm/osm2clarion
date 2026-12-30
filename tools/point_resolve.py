@@ -159,20 +159,32 @@ def search_problems_v8(P, fields):
                 bad.append('row of %r does not carry its record' % f['name'])
     bad += ['%r: no row in main trie' % fields[i]['name'] for i in range(n) if not hit[i]]
     cats = sorted({f['category'] for f in fields})
-    subs = sorted({(f['category'], f['subcategory']) for f in fields
-                   if f['category'] != point_io.SETTLEMENT and f['subcategory'] != 0xffff})
+    t279 = point_io.category_table(P.d, 279)
+    sub_ascii_only = P.kw > 1 and (not t279 or t279[0]['kw'] == 1)
+    if sub_ascii_only:
+        ascii_ids = {struct.unpack_from('>I', P.recs[i], 28)[0]
+                     for u, start, cnt in P.keys
+                     if all(b == 0 for j in range(0, len(u), P.kw) for b in u[j + 1:j + P.kw])
+                     for i in range(start, start + cnt)}
+        subs = sorted({(f['category'], f['subcategory']) for i, f in enumerate(fields)
+                       if f['category'] != point_io.SETTLEMENT and f['subcategory'] != 0xffff and i in ascii_ids})
+    else:
+        ascii_ids = None
+        subs = sorted({(f['category'], f['subcategory']) for f in fields
+                       if f['category'] != point_io.SETTLEMENT and f['subcategory'] != 0xffff})
     for slot, label, keyof, want_keys in (
         (278, 'CATEGORY', lambda t: t[2], cats),
         (279, 'SUB-CATEGORY', lambda t: t[2:], subs),
     ):
-        table = point_io.category_table(P.d, slot)
+        table = point_io.category_table(P.d, slot) if slot == 278 else t279
         got_keys = [keyof(e['tail']) for e in table]
         if got_keys != want_keys:
             bad.append('slot %d %s entries %s, expected %s' % (slot, label, got_keys, want_keys))
         for e in table:
             k = keyof(e['tail'])
             want = {i for i, f in enumerate(fields)
-                    if (f['category'] if slot == 278 else (f['category'], f['subcategory'])) == k}
+                    if (f['category'] if slot == 278 else (f['category'], f['subcategory'])) == k
+                    and (slot == 278 or ascii_ids is None or i in ascii_ids)}
             if P.inline:
                 er = point_io.split_data(P.d, e['rec_at'], e['rec_at'] + e['rec_words'] * 2)
             else:
