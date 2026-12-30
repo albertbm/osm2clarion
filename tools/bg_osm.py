@@ -849,6 +849,7 @@ class Areas:
         from shapely.geometry import box
         self.levels: set[int] | None = None  # only these levels are redrawn (apply --levels); None: all
         self.level6 = False                  # apply --level6: the one level-6 record of the card too
+        self.coarse_only = False             # no tile to redraw: the full-detail shapes go once coarsen has read them
         self.border = False                  # apply --border: the card's country border along OSM's (country_border)
         self.prefix = PREFIX                 # a shape type's high byte per level; main sets the format's (FORMAT_PREFIX)
         self.min_area = MIN_AREA             # the same of the smallest patch (FORMAT_MIN_AREA)
@@ -931,7 +932,7 @@ class Areas:
     def tree(self, kind, level):
         """A kind's shapes for a level: the coarse levels get them simplified and the specks dropped."""
         from shapely.strtree import STRtree
-        if kind not in self.base:
+        if (kind, level) not in self.coarse and kind not in self.base:
             return [], None
         if level <= 2:
             return self.base[kind]
@@ -958,11 +959,23 @@ class Areas:
 
     def coarsen(self, levels):
         """Build the shapes of the coarse levels among `levels` now, so forked processes share one copy."""
-        for level in sorted(v for v in levels if v > 2 and not (self.levels and v not in self.levels)):
-            for s in self.specs:
-                for kind in s[4]:
-                    if level in s[5] and (s[2] == POLY or level in LINE_LEVELS.get(kind, s[5])):
-                        self.tree(kind, level)
+        levels = sorted(v for v in levels if v > 2 and not (self.levels and v not in self.levels))
+        if not levels:
+            return
+        for kind in list(self.base):
+            for level in levels:
+                if any(kind in s[4] and level in s[5] and (s[2] == POLY or level in LINE_LEVELS.get(kind, s[5]))
+                       for s in self.specs):
+                    self.tree(kind, level)
+            if self.coarse_only:         # one kind at a time, so the next one's shapes reuse the room
+                del self.base[kind], self.geoms[kind]
+                if kind == 'river':
+                    self.river_km = []
+
+    def forget_names(self):
+        """Drop what only plan_labels reads."""
+        self.named, self.sizes, self.cands, self.middles = {}, {}, {}, {}
+        self.shore, self.had, self.texts, self.placed = {}, {}, {}, {}
 
     def named_near(self, kind, rect):
         if kind not in self.named:
@@ -2240,6 +2253,7 @@ def main(argv):
     areas = Areas(argv[0], themes, drawn if levels is None else drawn & levels)
     areas.levels = levels
     areas.level6 = level6
+    areas.coarse_only = all(map(is_lev, argv[1::2]))
     areas.border = border
     areas.bays = bays
     areas.prefix = {**PREFIX, **FORMAT_PREFIX.get(P.fmt.name, {})}
@@ -2256,6 +2270,7 @@ def main(argv):
             with open(src, 'rb') as f:
                 note_file(areas, f.read(), P.fmt, is_lev(src))
         plan_labels(areas)
+        areas.forget_names()
     for src, dest in zip(argv[1::2], argv[2::2]):
         Failures.count = 0
         with open(src, 'rb') as f:
