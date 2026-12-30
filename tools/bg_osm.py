@@ -839,6 +839,17 @@ def valid(g):
     return g if g.is_valid else g.buffer(0)
 
 
+def on_every_core(fn, geoms, *args):
+    """fn(geoms, *args) in one thread a core: shapely's array functions run GEOS outside the interpreter lock."""
+    import numpy as np
+    from concurrent.futures import ThreadPoolExecutor
+    cores = os.cpu_count() or 1
+    if len(geoms) < 1000:
+        return fn(geoms, *args)
+    with ThreadPoolExecutor(cores) as pool:        # many small parts: the big shapes lie together
+        return np.concatenate(list(pool.map(lambda part: fn(part, *args), np.array_split(geoms, 32 * cores))))
+
+
 class Areas:
     """The OSM shapes and the boundary, with what one parcel needs of them."""
 
@@ -931,6 +942,8 @@ class Areas:
 
     def tree(self, kind, level):
         """A kind's shapes for a level: the coarse levels get them simplified and the specks dropped."""
+        import numpy as np
+        import shapely
         from shapely.strtree import STRtree
         if (kind, level) not in self.coarse and kind not in self.base:
             return [], None
@@ -944,16 +957,13 @@ class Areas:
             w, h = PARCEL[level]
             unit = w / UNITS
             floor = MIN_AREA[level] * AREA_FACTOR.get(kind, 1) * (w / UNITS) * (h / UNITS) / SPECK[level]
-            out = []
-            for g in self.base[kind][0]:
-                if g.geom_type in ('Polygon', 'MultiPolygon'):
-                    if g.area < floor:
-                        continue
-                    g = valid(g.simplify(unit * 0.4))
-                else:
-                    g = g.simplify(unit * 0.4)
-                if not g.is_empty:
-                    out.append(g)
+            geoms = np.array(self.base[kind][0], dtype=object)
+            poly = np.isin(shapely.get_type_id(geoms), (shapely.GeometryType.POLYGON, shapely.GeometryType.MULTIPOLYGON))
+            keep = ~(poly & (shapely.area(geoms) < floor))
+            simple, poly = on_every_core(shapely.simplify, geoms[keep], unit * 0.4), poly[keep]
+            for i in np.flatnonzero(poly & ~on_every_core(shapely.is_valid, simple)):
+                simple[i] = valid(simple[i])
+            out = simple[~shapely.is_empty(simple)].tolist()
             self.coarse[kind, level] = (out, STRtree(out) if out else None)
         return self.coarse[kind, level]
 
