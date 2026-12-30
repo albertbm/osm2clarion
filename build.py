@@ -795,7 +795,10 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             '--tiles', *[os.path.join(outmap, c + '.DAT') for c in own_cells], '--shapes', *[shapes[c] for c in own_cells])
 
     def house():
-        """Building-scale map (HOUSE001) rebuilt from OSM with per-building heights, where the profile sets [build] house."""
+        """Building-scale map (HOUSE001) rebuilt from OSM where the profile sets [build] house.
+
+        Runs with per-building heights when [build] house_heights = true. Runs without --coast,
+        so coastal cells can lose sea water polygons compared to stock (known limitation)."""
         if os.path.isdir(house_dir):
             shutil.rmtree(house_dir)
         if not B.get('house'):
@@ -827,14 +830,22 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             with open(os.path.join(house_dir, 'card.json'), 'w') as f:
                 json.dump({'files': {}, 'index': {}}, f, indent=1)
             return
+        # Extend the extraction/encoding box to cover whole HOUSE001 cells so edge files replace stock completely.
+        cboxes = [house_encode.cell_geo(*c) for c in cells_kept]
+        cell_bbox = (min(x for x, _y, _w, _h in cboxes),
+                     min(y for _x, y, _w, _h in cboxes),
+                     max(x + w for x, _y, w, _h in cboxes),
+                     max(y + h for _x, y, _w, h in cboxes))
+        cell_bbox_arg = ','.join(map(str, cell_bbox))
         lu_json = os.path.join(house_dir, 'landuse.json')
-        run(tool('extract_landuse.py'), pbf, lu_json, '--bbox', bbox_arg, '--buildings')
+        run(tool('extract_landuse.py'), pbf, lu_json, '--bbox', cell_bbox_arg, '--buildings')
         run(tool('house_encode.py'), lu_json, house_dir,
             '--template', os.path.join(fac, own_cells[0] + '.DAT'),
-            '--bbox', bbox_arg, '--cells', cells_json, '--no-empty',
+            '--bbox', cell_bbox_arg, '--cells', cells_json, '--no-empty',
             '--dense', str(B.get('house_dense', 900)),
             '--floors', str(B.get('house_floors', 1)),
             '--stats', os.path.join(house_dir, 'stats.json'),
+            *(['--heights'] if B.get('house_heights') else []),
             *(['--roads', roads] if os.path.exists(roads) else []),
             *(['--jobs', str(B['jobs'])] if B.get('jobs') else []))
         built = sorted(n for n in os.listdir(house_dir) if n.startswith('B') and n.endswith('.DAT'))
@@ -1418,6 +1429,7 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
         # one background source: with [build] background set, the box stays for --house but nothing is drawn from it
         if B.get('landuse') and B.get('background'): cmd += ['--no-landuse-draw']
         if B.get('house'): cmd += ['--house']
+        if B.get('house_heights'): cmd += ['--house-heights']
         cmd += ['--write', args.get('write') or B['write']]
         if B.get('coarse_graph'): cmd += ['--coarse-graph']
         if B.get('signposts'): cmd += ['--signposts']

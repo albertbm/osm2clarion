@@ -166,10 +166,10 @@ class TestModeFlags(unittest.TestCase):
                           'which takes them from the profile file alone',
                           '[build] keep_names: read in area mode only; this generate build does nothing with it'])
         self.assertEqual(build.unread_settings('area', fin.raw, {'cws_url': 'x', 'build': {'background': 'water'}}), [])
-        self.assertEqual(build.unread_settings('area', fin.raw, {'addr': {'source': 'osm'}, 'build': {'house': True},
+        self.assertEqual(build.unread_settings('area', fin.raw, {'addr': {'source': 'osm'}, 'build': {'landuse': 'x'},
                                                                  'units': {'ME0': {'consent_cmd': 'x'}}}),
                          ["the local file's [addr]: not read in area mode, which takes it from the profile file alone",
-                          '[build] house: read in generate mode only; this area build does nothing with it',
+                          '[build] landuse: read in generate mode only; this area build does nothing with it',
                           '[units.ME0] consent: area mode has no consent step'])
 
     def test_the_shipped_profiles_set_nothing_their_kind_ignores(self):

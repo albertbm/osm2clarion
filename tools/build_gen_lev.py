@@ -173,7 +173,8 @@ def road_steps(B, also, to=None, by=None, area=None, coarse_graph=False, signpos
 HOUSE_CITY_BUFFER, HOUSE_LANDUSE_BUFFER = 400, 100   # metres
 
 
-def house_step(B, landuse, coast, city_buffer: float = HOUSE_CITY_BUFFER, landuse_buffer: float = HOUSE_LANDUSE_BUFFER):
+def house_step(B, landuse, coast, city_buffer: float = HOUSE_CITY_BUFFER, landuse_buffer: float = HOUSE_LANDUSE_BUFFER,
+               heights: bool = False):
     """Building-scale (HOUSE001) only where OSM says someone lives: a place node (city,
     town, village, hamlet) buffered city_buffer metres, or a residential/commercial/
     industrial/retail landuse polygon buffered landuse_buffer metres."""
@@ -192,7 +193,7 @@ def house_step(B, landuse, coast, city_buffer: float = HOUSE_CITY_BUFFER, landus
                        [sys.executable, t + '/house_encode.py', bj,
                         B + '/house', '--template', B + '/tiles/B60R080R.DAT', '--bbox', landuse, '--roads', rj,
                         '--coast', coast, '--dense', str(HOUSE_DENSE), '--stats', B + '/house/stats.json',
-                        '--cells', cellsj]],
+                        '--cells', cellsj, *(['--heights'] if heights else [])]],
                  inputs=[PBF, coast, pj, cellsj], tools=[t + '/extract_landuse.py', t + '/osm_roads.py', t + '/house_encode.py',
                                       t + '/bg_encode.py'],
                  products=[bj, rj, B + '/house/stats.json'],
@@ -276,7 +277,7 @@ def icode_step(B, icode_base):
 
 def steps(B, coast, icode_base, roads=False, also=None, to=None, by=None, area=None, landuse=None, kinds=None,
           buildings=None, house=False, coarse_graph=False, signposts=False, city_buffer: float = HOUSE_CITY_BUFFER,
-          landuse_buffer: float = HOUSE_LANDUSE_BUFFER, draw_landuse=True):
+          landuse_buffer: float = HOUSE_LANDUSE_BUFFER, draw_landuse=True, heights: bool = False):
     t = OSM
     lu = B + '/landuse/landuse.json'
     box, landuse = landuse, landuse if draw_landuse else None     # the box still sizes the building-scale map
@@ -300,7 +301,7 @@ def steps(B, coast, icode_base, roads=False, also=None, to=None, by=None, area=N
              products=[p for _, p in tiles_out.values()] if roads else [],
              outputs={} if roads else tiles_out),
     ] + (road_steps(B, also, to, by, area, coarse_graph, signposts) if roads else []) + \
-        (house_step(B, box, coast, city_buffer, landuse_buffer) if house else []) + [
+        (house_step(B, box, coast, city_buffer, landuse_buffer, heights=heights) if house else []) + [
         dict(name='lev', cwd=OSM_ROOT,
              cmd=[sys.executable, t + '/lev_build.py', '--profile', PROFILE, '--coastline', coast]
                  + (['--roads', B + '/roads/roads.json'] + [x for p in l2_tiles for x in ('--l2-tile', p)] if area else [])
@@ -811,7 +812,8 @@ def main(argv):
     S = steps(B, coast or osm_paths(B)['coast'], icode_base, roads='--roads' in argv or bool(area), also=also,
               to=to, by=by, area=area, landuse=landuse, kinds=opt('--landuse-kinds'), buildings=opt('--buildings'),
               house='--house' in argv, coarse_graph='--coarse-graph' in argv, signposts='--signposts' in argv,
-              city_buffer=city_buffer, landuse_buffer=landuse_buffer, draw_landuse='--no-landuse-draw' not in argv)
+              city_buffer=city_buffer, landuse_buffer=landuse_buffer, draw_landuse='--no-landuse-draw' not in argv,
+              heights='--house-heights' in argv)
     if '--house' in argv:
         groups.append('house')
     run_steps(S, B, reuse, force=ran)
