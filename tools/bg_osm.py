@@ -73,7 +73,7 @@ import pickle
 import re
 import struct
 import sys
-from typing import Any, TypedDict, cast
+from typing import Any, Iterable, TypedDict, cast
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -842,7 +842,8 @@ def valid(g):
 class Areas:
     """The OSM shapes and the boundary, with what one parcel needs of them."""
 
-    def __init__(self, path, themes=THEMES):
+    def __init__(self, path, themes=THEMES, drawn: Iterable[int] = range(1, 7)):
+        """drawn: the levels of the files to be redrawn; what no such level draws or names is not loaded."""
         from shapely import wkb
         from shapely.prepared import prep
         from shapely.geometry import box
@@ -872,7 +873,8 @@ class Areas:
             d = pickle.load(f)
         self.themes = set(themes)
         self.specs = [s for s in SPECS if s[0] in self.themes]
-        wanted = {k for s in self.specs for k in s[4]}
+        drawn = set(drawn)
+        wanted = {k for s in self.specs for k in s[4] if drawn.intersection(s[5]) and drawn.intersection(LINE_LEVELS.get(k) or s[5])}
         self.edge = wkb.loads(d['inside'])
         self.inside = prep(self.edge)
         self.outline = self.edge.boundary       # the area's own outline: the country border where it runs on land
@@ -889,7 +891,7 @@ class Areas:
             x += 0.5
         self.cells, self.cell_tree = cells, STRtree(cells)
         self.geoms, named = {}, {}
-        label_kinds = {k for r in LABELS for k in r[0]} if 'names' in self.themes else set()
+        label_kinds = {k for r in LABELS if drawn.intersection(r[4]) for k in r[0]} if 'names' in self.themes else set()
         rivers = []
         for it in d['items']:
             kind, b = it[0], it[1]
@@ -2218,7 +2220,11 @@ def main(argv):
         raise SystemExit('themes are %s' % ', '.join(THEMES))
     if len(argv) < 3 or len(argv) % 2 != 1:
         sys.exit(__doc__)
-    areas = Areas(argv[0], themes)
+    is_lev = lambda path: os.path.basename(path).upper().startswith('LEV')
+    drawn = set()
+    for src in argv[1::2]:
+        drawn |= ({3, 4, 5} | ({6} if level6 else set())) if is_lev(src) else {1, 2}
+    areas = Areas(argv[0], themes, drawn if levels is None else drawn & levels)
     areas.levels = levels
     areas.level6 = level6
     areas.border = border
@@ -2230,7 +2236,6 @@ def main(argv):
     areas.sites_stay = P.fmt.name in FORMAT_SITES_STAY
     areas.unicode = P.fmt.codec == 'utf-8'
     areas.fmt = P.fmt.name
-    is_lev = lambda path: os.path.basename(path).upper().startswith('LEV')
     if 'names' in areas.themes:
         # every file's own labels and candidates first: a level's names are decided together,
         # across parcel and file edges, before any record is redrawn
