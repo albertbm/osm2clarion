@@ -469,12 +469,18 @@ def main(argv):
     no_empty = '--no-empty' in argv
     if no_empty:
         argv.remove('--no-empty')
+    use_heights = '--heights' in argv
+    if use_heights:
+        argv.remove('--heights')
     workers = int(opt('--jobs', str(min(6, os.cpu_count() or 1))))
     src, outdir = argv
     hdr = dict(db_bounds=(4800, 1280, -1200, 4080), data_version='17/09/01/01', source=None)
     if template:
         hdr = tile_header.fields(open(template, 'rb').read(0x1000))[0]
-    by, by_floors = load_with_floors(src, default_floors=floors)
+    if use_heights:
+        by, by_floors = load_with_floors(src, default_floors=floors)
+    else:
+        by, by_floors = load(src), {}
     allp = [p for k in kinds for p in by.get(k, [])]
     if not allp:
         raise SystemExit('no polygons of kinds %s in %s' % (','.join(kinds), src))

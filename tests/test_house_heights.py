@@ -157,7 +157,16 @@ class TestLoadAndEncodeMultiFloor(unittest.TestCase):
                 json.dump(fc, f)
             # Bbox spanning two cells, one empty; --no-empty must emit only the populated cell
             bbox = '-9.20,38.70,-9.05,38.74'
-            house_encode.main([src, out_normal, '--kinds', 'building', '--bbox', bbox, '--no-empty', '--jobs', '1'])
+            # Without --heights, building:levels/height tags are ignored (uniform --floors)
+            out_uniform = os.path.join(d, 'out_uniform')
+            house_encode.main([src, out_uniform, '--kinds', 'building', '--bbox', bbox, '--no-empty', '--jobs', '1'])
+            ufiles = sorted(n for n in os.listdir(out_uniform) if n.endswith('.DAT'))
+            self.assertEqual(len(ufiles), 1)
+            udecoded = _decode_layer6_buildings(Path(out_uniform, ufiles[0]).read_bytes())
+            self.assertTrue(udecoded)
+            self.assertEqual(sorted(fl for _nsub, fls in udecoded for fl in fls), [1, 1, 1])
+
+            house_encode.main([src, out_normal, '--kinds', 'building', '--bbox', bbox, '--no-empty', '--heights', '--jobs', '1'])
             files = sorted(n for n in os.listdir(out_normal) if n.endswith('.DAT'))
             self.assertEqual(len(files), 1)
             decoded = _decode_layer6_buildings(Path(out_normal, files[0]).read_bytes())
@@ -167,7 +176,7 @@ class TestLoadAndEncodeMultiFloor(unittest.TestCase):
             self.assertEqual(all_floors, [2, 5, 9])
 
             # Force dense fallback (--dense 1): per-building floor counts must still survive
-            house_encode.main([src, out_dense, '--kinds', 'building', '--bbox', bbox, '--no-empty',
+            house_encode.main([src, out_dense, '--kinds', 'building', '--bbox', bbox, '--no-empty', '--heights',
                                '--dense', '1', '--jobs', '1'])
             dfiles = sorted(n for n in os.listdir(out_dense) if n.endswith('.DAT'))
             self.assertEqual(dfiles, files)
@@ -218,12 +227,15 @@ class TestAreaHouseWiring(unittest.TestCase):
             build.setting_notes('area', P, {'build': {'house': True}}, True, [])
         self.assertNotIn('house', buf.getvalue())
 
-    def _make_area_profile(self, d, fmt='x08-03', house=True):
+    def _make_area_profile(self, d, fmt='x08-03', house=True, house_heights=False):
+        bconf = {'mode': 'area', 'house': house}
+        if house_heights:
+            bconf['house_heights'] = True
         P = clarion_profile.Profile({
             'name': 'demo',
             'country': 620,
             'format': fmt,
-            'build': {'mode': 'area', 'house': house},
+            'build': bconf,
             'areas': {'demo': {'relations': [1], 'cells': ['B58R050R'], 'bbox': [-9.2, 38.7, -9.05, 38.75]}},
             'grid': {'cells': ['B58R050R']},
         })
@@ -274,8 +286,22 @@ class TestAreaHouseWiring(unittest.TestCase):
             self.assertEqual(calls[0][1:], (osm, os.path.join(work, 'house', 'populated.json'),
                                             '--bbox', '-9.2,38.7,-9.05,38.75', '--populated',
                                             '--kinds', 'populated_landuse,place'))
+            x0, y0, w0, h0 = house_encode.cell_geo(58, 0, 914, 6)
+            want_cell_bbox = ','.join(map(str, (x0, y0, x0 + w0, y0 + h0)))
+            self.assertEqual(calls[1][calls[1].index('--bbox') + 1], want_cell_bbox)
+            self.assertEqual(calls[2][calls[2].index('--bbox') + 1], want_cell_bbox)
+            self.assertNotIn('--heights', calls[2])
             self.assertIn('--no-empty', calls[2])
             self.assertNotIn('--coast', calls[2])
+
+            # With house_heights = true, --heights is passed to house_encode.py
+            P_h = self._make_area_profile(d, fmt='x08-03', house=True, house_heights=True)
+            plan_h = dict(build.area_steps(P_h, P_h.path, base, os.path.join(d, 'o.img'), work, 'demo', osm))
+            calls.clear()
+            with mock.patch.object(build, 'run', side_effect=fake_run), \
+                 mock.patch.object(house_encode, 'populated_cells', return_value={(58, 0, 914, 6)}):
+                plan_h['house']()
+            self.assertIn('--heights', calls[2])
 
             calls.clear()
             with mock.patch.object(build, 'run', side_effect=fake_run):
@@ -284,6 +310,26 @@ class TestAreaHouseWiring(unittest.TestCase):
             self.assertIn('--house-count', calls[0])
             idx = calls[0].index('--house-count')
             self.assertEqual(calls[0][idx + 1], '2')
+
+    def test_build_gen_lev_house_step_gates_heights(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            P = clarion_profile.load('iceland')
+            cfg_path = os.path.join(d, 'config', 'iceland.json')
+            os.makedirs(os.path.dirname(cfg_path))
+            Path(cfg_path).write_text(json.dumps(build.make_config(P, {}, P.cells, '/b.img', None, d)))
+            os.makedirs(os.path.join(d, 'osm'))
+            Path(d, 'osm', 'house_cells.json').write_text('[[58, 0, 914, 6]]')
+            code = (
+                "import json, sys; sys.path.insert(0, %r); import build_gen_lev as g; "
+                "off = g.house_step(%r, '-9.2,38.7,-9.05,38.75', 'coast.json')[0]['cmds'][-1]; "
+                "on = g.house_step(%r, '-9.2,38.7,-9.05,38.75', 'coast.json', heights=True)[0]['cmds'][-1]; "
+                "print(json.dumps([('--heights' in off), ('--heights' in on)]))"
+                % (str(ROOT / 'tools'), d, d)
+            )
+            env = dict(os.environ, O2C_CONFIG=cfg_path)
+            out = subprocess.check_output([sys.executable, '-c', code], env=env, text=True).strip()
+            self.assertEqual(json.loads(out), [False, True])
 
 
 if __name__ == '__main__':
