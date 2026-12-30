@@ -2163,7 +2163,8 @@ def drawn_ahead(areas, parcels, jobs):
     def results():
         global _AHEAD
         try:
-            yield from pool.map(_draw, range(len(parcels)), chunksize=16)
+            # a tile's records are many and quick; a few coarse ones take a minute each, so they go singly
+            yield from pool.map(_draw, range(len(parcels)), chunksize=1 if getattr(areas, 'coarse_only', False) else 16)
         finally:
             pool.shutdown(wait=False, cancel_futures=True); _AHEAD = None
             gc.unfreeze()
