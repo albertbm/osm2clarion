@@ -214,6 +214,64 @@ class TestRemap(unittest.TestCase):
         self.assertEqual(new[:off], old[:off], 'keys and trie stay')
         self.assertEqual([new[off + 16 * i + 14:off + 16 * i + 16] for i in range(n)], [b'\0\0'] * 3)
 
+    def test_from_card_leaves_unsupported_8byte_zcode_untouched(self):
+        """With [addr.tree] on, an unsupported 8-byte UK/NL ZCODE file is left as is on the card."""
+        import contextlib
+        import io
+        import json
+        import struct
+        from unittest import mock
+
+        import icode_rebuild
+
+        # Synthetic 8-byte ZCODE header (record width 4 halfwords at 0x101a).
+        bad_zcode = bytearray(0x1200)
+        struct.pack_into('>I', bad_zcode, 0x1006, 16)
+        struct.pack_into('>H', bad_zcode, 0x101a, 4)
+        bad_zcode[0x1032], bad_zcode[0x1033] = 6, 1
+
+        files_on_card = {
+            '/REFER001/ICODE001.DAT': b'ic',
+            '/REFER001/ICADM021.DAT': b'adm',
+            '/REFER001/POINT021.DAT': b'pt',
+            '/REFER001/ZCODE021.DAT': bytes(bad_zcode),
+        }
+
+        class _FakeFs:
+            def __init__(self, _img):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def read(self, path):
+                if path not in files_on_card:
+                    raise FileNotFoundError(path)
+                return files_on_card[path]
+
+        pairs = [((20,), (20,), True)]
+        tree = ([('TOWN', None)], {}, None, {})
+        buf = io.StringIO()
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch('fatread.Fat32', _FakeFs), \
+             mock.patch.object(icode_rebuild.ic, 'iso_ordinal', return_value=20), \
+             mock.patch.object(icode_rebuild.ic, 'iso_entry', return_value=(None, ('COUNTRY', 'TOWN'))), \
+             mock.patch.object(icode_rebuild, 'settlement_points', return_value={}), \
+             mock.patch.object(icode_rebuild, 'rebuild', side_effect=lambda b, *_a: (b + b'!', pairs, tree)), \
+             mock.patch.object(icode_remap, 'child_counts', return_value={}), \
+             mock.patch.object(icode_remap, 'tree_counts', return_value={}), \
+             contextlib.redirect_stdout(buf):
+            rc = icode_rebuild.from_card('fake.img', d, 616, {})
+            card = json.loads(Path(d, 'card.json').read_text(encoding='utf-8'))
+            self.assertFalse(Path(d, 'ZCODE021.DAT').exists())
+        self.assertEqual(rc, 0)
+        self.assertIn('leaving ZCODE021.DAT as it is on the card', buf.getvalue())
+        self.assertEqual(sorted(card['files']), ['REFER001/ICADM021.DAT', 'REFER001/ICODE001.DAT'])
+        self.assertNotIn('REFER001:ZCODE021.DAT', card['index'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -370,7 +370,12 @@ def from_card(img, outdir, iso, spec, twin=''):
         r = Remap(m['remap'], m['tree'])
         old_counts, new_counts = child_counts(d, ordinal, nlabels), tree_counts(r)
         name = 'ZCODE%03d.DAT' % (ordinal + 1)
-        put(name, zcode_io.remap(zcode[0], lambda lad: remap_ladder(r, lad, old_counts, new_counts)), zcode[1])
+        try:
+            remapped = zcode_io.remap(zcode[0], lambda lad: remap_ladder(r, lad, old_counts, new_counts))
+        except ValueError as e:
+            print('leaving %s as it is on the card: %s' % (name, e))
+        else:
+            put(name, remapped, zcode[1])
     with open(os.path.join(outdir, 'card.json'), 'w') as f:
         json.dump(dict(files=files, index=index), f, indent=1)
     return 0
