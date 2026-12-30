@@ -397,7 +397,45 @@ def areas(polys, to_m, to_deg, tol=3.0, min_area=100, within=None):
     u = unary_union([to_m(p).buffer(0) for p in polys])
     if within is not None:
         u = u.intersection(to_m(within))
-    return [to_deg(p) for p in polygons(u.simplify(tol, preserve_topology=True)) if p.area >= min_area]
+    return [to_deg(p) for p in polygons(simplify_apart(u, tol)) if p.area >= min_area]
+
+
+def simplify_apart(g, tol):
+    """g.simplify(tol, preserve_topology=True), one group of nearby parts at a time."""
+    import numpy as np, shapely
+    from shapely.strtree import STRtree
+    ps = np.array(parts(g), dtype=object)
+    if len(ps) < 2:
+        return g.simplify(tol, preserve_topology=True)
+    # parts over 2 * tol apart cannot cross once simplified
+    x0, y0, x1, y1 = shapely.bounds(ps).T
+    d = 2 * tol
+    i, j = STRtree(ps).query(shapely.box(x0 - d, y0 - d, x1 + d, y1 + d))
+    # dwithin is only fast when the first argument is the big, prepared one
+    size = shapely.get_num_coordinates(ps)
+    big = (size[i] > size[j]) | ((size[i] == size[j]) & (i < j))
+    i, j = i[big], j[big]
+    shapely.prepare(ps)
+    near = shapely.dwithin(ps[i], ps[j], d)
+    root = list(range(len(ps)))
+
+    def find(a):
+        while root[a] != a:
+            root[a] = a = root[root[a]]
+        return a
+
+    for a, b in zip(i[near].tolist(), j[near].tolist()):
+        root[find(a)] = find(b)
+    groups = {}
+    for a in range(len(ps)):
+        groups.setdefault(find(a), []).append(a)
+    # one call over all the parts slows down with the square of the number of rings
+    out = [None] * len(ps)
+    for group in groups.values():
+        near_parts = shapely.geometrycollections(ps[group])
+        for a, q in zip(group, parts(shapely.simplify(near_parts, tol, preserve_topology=True))):
+            out[a] = q
+    return shapely.geometrycollections(out)
 
 
 def road_polys(path, to_m, to_deg):
