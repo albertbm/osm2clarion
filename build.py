@@ -920,13 +920,13 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
         size}. Only of the steps the profile has on: what an earlier run with ev or frway on left in
         the work folder does not go onto a card resumed with it off."""
         files, index = {}, {}
-        for d, wanted, step in ((addr_dir, has_addr, 'addr'), (inter_dir, B.get('inter'), 'inter'),
+        for d, wanted, step in ((icode_dir, want_icode, 'icode'),
+                                (addr_dir, has_addr, 'addr'), (inter_dir, B.get('inter'), 'inter'),
                                 (point_dir, B.get('point'), 'point'),
                                 (ev_dir, B.get('ev'), 'ev'),
                                 (frway_dir, B.get('frway'), 'frway'),
                                 (zcode_dir, B.get('zcode'), 'zcode'),
-                                (house_dir, bool(B.get('house')) and not P.fmt.refer_v5, 'house'),
-                                (icode_dir, want_icode, 'icode')):
+                                (house_dir, bool(B.get('house')) and not P.fmt.refer_v5, 'house')):
             if step in ('ev', 'frway', 'icode', 'zcode', 'house') and not wanted:
                 continue
             try:

@@ -2,6 +2,7 @@
 """Tests for pure-Python QY8 (X08-03) Europe POIs, point_resolve, and ZCODE postcode support."""
 import importlib.util
 import io
+import json
 import os
 import struct
 import sys
@@ -365,6 +366,85 @@ class TestPoiPointRebuild(unittest.TestCase):
         self.assertEqual(point_resolve.search_problems_v8(P, fields), [])
         self.assertEqual(point_io.read_adm(out)[0], [('LISBOA', (26, 1, 2), 20)])
         self.assertEqual(sorted(f['name'] for f in fields), ['LISBOA', 'RESTAURANTE SOL', 'ΑΘΗΝΑ BISTRO'])
+        self.assertTrue(all((e['cr'], e['kw']) == (12, 1) for e in point_io.category_table(out, 279)))
+
+    def test_rebuild_keeps_non_ascii_subcategory_pois_in_slot279(self):
+        import poi_point
+        import point_resolve
+        d = _synth_point_v8(inline=False, kw=2, cr=14, area=4, nlevel=3,
+                            adm_names=[('СОФИЯ', (4, 1, 2), 20)])
+        # Mark stock file as non-ASCII (like Bulgaria POINT005 / Greece POINT011)
+        p0 = point_io.Point(d)
+        non_ascii_key = poi_point.keyunits('СОФИЯ', 2)
+        non_ascii_rec = point_io.data_record((4, 1, 2), 3, 0, point_io.SETTLEMENT, lat=0, lon=0, x=0, y=0, data_id=99)
+        keys = sorted([(u, i, c) for u, i, c in p0.keys] + [(non_ascii_key, len(p0.recs), 1)])
+        recs = list(p0.recs) + [non_ascii_rec]
+        d_na, _, _ = point_io.assemble(p0.prefix, p0.df, keys, recs, p0.names, p0.tels, 14, 2, 4, 3,
+                                       maxkey_hint=frames.point_d(p0.names))
+        pois = [
+            dict(name='ΑΘΗΝΑ BISTRO', cat=6, sub=909, lat=38.7223, lon=-9.1393),
+            dict(name='Индийский', cat=6, sub=924, lat=38.7223, lon=-9.1393),
+            dict(name='RESTAURANTE SOL', cat=6, sub=924, lat=38.7223, lon=-9.1393),
+        ]
+        la, lo, y, x = addre_io.parcel_point(38.7223, -9.1393)
+        fake_tile = {(la, lo): (b'', b'')}
+        fake_refs = (((2, 0x40, 0), (3, 0x40, 2)), (float(x), float(y)))
+        with unittest.mock.patch.object(poi_point, 'road_tile_records', return_value=fake_tile), \
+             unittest.mock.patch.object(poi_point, 'nearest_link_refs', return_value=fake_refs):
+            out = poi_point.rebuild(d_na, pois, [], genres={6: {909: 'GREEK', 924: 'OTHER'}})
+        P = point_io.Point(out)
+        fields = [point_io.parse_name_record(r) for r in P.names]
+        self.assertEqual(point_resolve.search_problems_v8(P, fields), [])
+        self.assertEqual(sorted(f['name'] for f in fields), ['LISBOA', 'RESTAURANTE SOL', 'ΑΘΗΝΑ BISTRO', 'Индийский'])
+        t279 = point_io.category_table(out, 279)
+        self.assertTrue(t279)
+        self.assertTrue(all((e['cr'], e['kw']) == (14, 2) for e in t279))
+
+    def test_zcode_rejects_8byte_uk_nl_records(self):
+        import zcode_io
+        prefix = bytearray(0x1100)
+        prefix[0x1032], prefix[0x1033] = 6, 1
+        d = bytearray(zcode_io.assemble(bytes(prefix), ['1000'], {'1000': (22, 1)}))
+        struct.pack_into('>H', d, 0x101a, 4)
+        with self.assertRaises(ValueError) as ctx:
+            zcode_io.Zcode(bytes(d))
+        self.assertIn('8-byte', str(ctx.exception))
+
+    def test_own_card_prefers_zcode_over_icode_copy(self):
+        import build
+        import clarion_profile
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            for sub in ('icode', 'addr', 'inter', 'point', 'ev', 'frway', 'zcode'):
+                os.makedirs(os.path.join(d, sub))
+                Path(d, sub, 'card.json').write_text(json.dumps({'files': {}, 'index': {}}))
+            icode_dir = os.path.join(d, 'icode')
+            zcode_dir = os.path.join(d, 'zcode')
+            Path(icode_dir, 'card.json').write_text(json.dumps({
+                'files': {'REFER001/ICODE001.DAT': 'ICODE001.DAT', 'REFER001/ZCODE027.DAT.cmp': 'ZCODE027.DAT.cmp'},
+                'index': {'REFER001:ICODE001.DAT': 10, 'REFER001:ZCODE027.DAT': 100},
+            }))
+            Path(zcode_dir, 'card.json').write_text(json.dumps({
+                'files': {'REFER001/ZCODE027.DAT.cmp': 'ZCODE027.DAT.cmp'},
+                'index': {'REFER001:ZCODE027.DAT': 200},
+            }))
+            P = clarion_profile.Profile({
+                'name': 'demo',
+                'country': 620,
+                'format': 'x08-03',
+                'build': {'mode': 'area', 'inter': True, 'point': True, 'ev': True, 'frway': True, 'zcode': True},
+                'areas': {'demo': {'relations': [1], 'cells': ['B58R050R']}},
+                'grid': {'cells': ['B58R050R']},
+                'addr': {'source': 'osm', 'tree': {'admin_level': 6}},
+            })
+            import clarion_format
+            P.fmt = clarion_format.get('x08-03')
+            P.path = os.path.join(d, 'demo.toml')
+            plan = dict(build.area_steps(P, P.path, '/b.img', os.path.join(d, 'o.img'), d, 'demo', None, host=d))
+            files, index = plan['files']()
+            self.assertEqual(files['REFER001/ICODE001.DAT'], os.path.join(icode_dir, 'ICODE001.DAT'))
+            self.assertEqual(files['REFER001/ZCODE027.DAT.cmp'], os.path.join(zcode_dir, 'ZCODE027.DAT.cmp'))
+            self.assertEqual(index['REFER001:ZCODE027.DAT'], 200)
 
     def test_card_genres_prefers_english_frame_over_non_english_first(self):
         import icode_io

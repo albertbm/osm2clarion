@@ -74,6 +74,10 @@ def frame_at(d: bytes) -> tuple[int, int, int, int, int, int]:
     for h in range(0x1000, end, ALIGN):
         if struct.unpack_from('>I', d, h + 6)[0] in (0, 0xffffffff):
             continue
+        recw = struct.unpack_from('>H', d, h + 0x1a)[0]
+        if recw not in (0, ZREC_W):
+            raise ValueError('unsupported ZCODE record width %d halfwords at 0x%x '
+                             '(expected %d; 8-byte UK/NL ZCODE files are not supported yet)' % (recw, h, ZREC_W))
         trie_raw = struct.unpack_from('>I', d, h + 2)[0]
         trie_off = unaddr(trie_raw) if trie_raw not in (0, 0xffffffff) else h + ALIGN
         rec_off = unaddr(struct.unpack_from('>I', d, h + 0x12)[0])
