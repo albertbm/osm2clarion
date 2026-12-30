@@ -89,6 +89,15 @@ def frame_at(d: bytes) -> tuple[int, int, int, int, int, int]:
     raise ValueError('no ZCODE frame with records')
 
 
+def _checked_keys(d: bytes, h: int, trie_off: int, cr: int, kw: int, nrec: int) -> list[tuple[bytes, int, int]]:
+    keys = _trie_keys(d, trie_off, cr, kw)
+    total = sum(cnt for _kb, _start, cnt in keys)
+    if total != nrec:
+        raise ValueError('ZCODE trie references %d records, block holds %d 16-byte records at 0x%x '
+                         '(8-byte UK/NL ZCODE files are not supported yet)' % (total, nrec, h))
+    return keys
+
+
 class Zcode:
     """Parsed ZCODE file, preserving multiple 16-byte ladder records per postcode key."""
 
@@ -98,7 +107,7 @@ class Zcode:
         self.prefix = d[:self.trie_off]
         self.area = struct.unpack_from('>H', d, self.frame_off + 0x42)[0]
         self.entries: dict[str, list[tuple[int, ...]]] = {}
-        for kb, start, cnt in _trie_keys(d, self.trie_off, self.cr, self.kw):
+        for kb, start, cnt in _checked_keys(d, self.frame_off, self.trie_off, self.cr, self.kw, self.nrec):
             code = _decode_key(kb, self.kw)
             lads: list[tuple[int, ...]] = []
             for i in range(start, start + cnt):
@@ -156,7 +165,8 @@ def assemble(prefix: bytes, codes, levels, cr: int = 12, kw: int = 1, frame_off:
 
 def records_at(d: bytes) -> tuple[int, int]:
     """(offset, count) of the 16-byte records of a ZCODE file."""
-    _h, _t, rec_off, nrec, _cr, _kw = frame_at(d)
+    h, trie_off, rec_off, nrec, cr, kw = frame_at(d)
+    _checked_keys(d, h, trie_off, cr, kw, nrec)
     return rec_off, nrec
 
 

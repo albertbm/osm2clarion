@@ -674,8 +674,24 @@ def rebuild(d, pois, road_tiles, fold=None, lang=point_io.LANG_LOCAL, calling_co
     def by(pred):
         return point_io.select_records(keys, recs, names, lambda r: pred(cs_of[struct.unpack_from('>I', r, 28)[0]]), fold)
     cats = [(code,) + by(lambda cs: cs[0] == code) for code in sorted({c for c, _s in cs_of.values()})]
-    subs = [pair + by(lambda cs: cs == pair)
-            for pair in sorted({cs for cs in cs_of.values() if cs[0] != point_io.SETTLEMENT and cs[1] != 0xffff})]
+    # Keep the stock file's own slot-279 widths: 7 European files use (14, 2) and 34 use (12, 1).
+    # Where slot 279 is 1-byte (12, 1), names with no ASCII word stay in the main search, CATEGORY
+    # and NEARBY, and are only left out of SUB-CATEGORY.
+    stock_279 = point_io.category_table(d, 279)
+    sub_crkw = (stock_279[0]['cr'], stock_279[0]['kw']) if stock_279 else None
+    sub_kw = sub_crkw[1] if sub_crkw is not None else point_io.SUB_KW
+    subs = []
+    for pair in sorted({cs for cs in cs_of.values() if cs[0] != point_io.SETTLEMENT and cs[1] != 0xffff}):
+        sk, sr = by(lambda cs: cs == pair)
+        if sub_kw == 1 and p.kw > 1:
+            kept_k, kept_r = [], []
+            for u, start, cnt in sk:
+                if all(b == 0 for i in range(0, len(u), p.kw) for b in u[i + 1:i + p.kw]):
+                    kept_k.append((u, len(kept_r), cnt))
+                    kept_r += sr[start:start + cnt]
+            sk, sr = kept_k, kept_r
+        if sk:
+            subs.append(pair + (sk, sr))
     if cats:
         at = frames.up(len(out))
         blob, s15, s278 = point_io.category_frames(at, p.area, cats, names, fold, lay, (p.cr, p.kw) if lay.inline else None)
@@ -684,7 +700,7 @@ def rebuild(d, pois, road_tiles, fold=None, lang=point_io.LANG_LOCAL, calling_co
         struct.pack_into('>IH', out, 0x800 + 6 * 278, *s278)
     if subs:
         at = frames.up(len(out))
-        blob, s279 = point_io.subcategory_frames(at, p.area, subs, p.kw, lay, crkw=(p.cr, p.kw) if allow_non_ascii else None)
+        blob, s279 = point_io.subcategory_frames(at, p.area, subs, p.kw, lay, crkw=sub_crkw)
         out += b'\0' * (at - len(out)) + blob
         struct.pack_into('>IH', out, 0x800 + 6 * 279, *s279)
     at = frames.up(len(out))

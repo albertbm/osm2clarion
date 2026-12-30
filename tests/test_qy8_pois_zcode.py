@@ -368,12 +368,11 @@ class TestPoiPointRebuild(unittest.TestCase):
         self.assertEqual(sorted(f['name'] for f in fields), ['LISBOA', 'RESTAURANTE SOL', 'ΑΘΗΝΑ BISTRO'])
         self.assertTrue(all((e['cr'], e['kw']) == (12, 1) for e in point_io.category_table(out, 279)))
 
-    def test_rebuild_keeps_non_ascii_subcategory_pois_in_slot279(self):
+    def test_rebuild_keeps_non_ascii_subcategory_pois_by_stock_slot279_widths(self):
         import poi_point
         import point_resolve
         d = _synth_point_v8(inline=False, kw=2, cr=14, area=4, nlevel=3,
                             adm_names=[('СОФИЯ', (4, 1, 2), 20)])
-        # Mark stock file as non-ASCII (like Bulgaria POINT005 / Greece POINT011)
         p0 = point_io.Point(d)
         non_ascii_key = poi_point.keyunits('СОФИЯ', 2)
         non_ascii_rec = point_io.data_record((4, 1, 2), 3, 0, point_io.SETTLEMENT, lat=0, lon=0, x=0, y=0, data_id=99)
@@ -381,6 +380,9 @@ class TestPoiPointRebuild(unittest.TestCase):
         recs = list(p0.recs) + [non_ascii_rec]
         d_na, _, _ = point_io.assemble(p0.prefix, p0.df, keys, recs, p0.names, p0.tels, 14, 2, 4, 3,
                                        maxkey_hint=frames.point_d(p0.names))
+        # Append a stock slot-279 table with either (12, 1) (34 countries incl. PT) or (14, 2) (7 incl. BG/GR)
+        cs_of = {i: (f['category'], f['subcategory'])
+                 for i, f in ((i, point_io.parse_name_record(nr)) for i, nr in enumerate(p0.names))}
         pois = [
             dict(name='ΑΘΗΝΑ BISTRO', cat=6, sub=909, lat=38.7223, lon=-9.1393),
             dict(name='Индийский', cat=6, sub=924, lat=38.7223, lon=-9.1393),
@@ -389,26 +391,48 @@ class TestPoiPointRebuild(unittest.TestCase):
         la, lo, y, x = addre_io.parcel_point(38.7223, -9.1393)
         fake_tile = {(la, lo): (b'', b'')}
         fake_refs = (((2, 0x40, 0), (3, 0x40, 2)), (float(x), float(y)))
-        with unittest.mock.patch.object(poi_point, 'road_tile_records', return_value=fake_tile), \
-             unittest.mock.patch.object(poi_point, 'nearest_link_refs', return_value=fake_refs):
-            out = poi_point.rebuild(d_na, pois, [], genres={6: {909: 'GREEK', 924: 'OTHER'}})
-        P = point_io.Point(out)
-        fields = [point_io.parse_name_record(r) for r in P.names]
-        self.assertEqual(point_resolve.search_problems_v8(P, fields), [])
-        self.assertEqual(sorted(f['name'] for f in fields), ['LISBOA', 'RESTAURANTE SOL', 'ΑΘΗΝΑ BISTRO', 'Индийский'])
-        t279 = point_io.category_table(out, 279)
-        self.assertTrue(t279)
-        self.assertTrue(all((e['cr'], e['kw']) == (14, 2) for e in t279))
+        for stock_crkw, want_in_279 in (((12, 1), False), ((14, 2), True)):
+            base = bytearray(d_na)
+            at = frames.up(len(base))
+            sk, sr = point_io.select_records(keys, recs, p0.names, lambda r: cs_of[struct.unpack_from('>I', r, 28)[0]] == (6, 924))
+            blob, s279 = point_io.subcategory_frames(at, 4, [(6, 924, sk, sr)], 2, crkw=stock_crkw)
+            base += b'\0' * (at - len(base)) + blob
+            struct.pack_into('>IH', base, 0x800 + 6 * 279, *s279)
+            with unittest.mock.patch.object(poi_point, 'road_tile_records', return_value=fake_tile), \
+                 unittest.mock.patch.object(poi_point, 'nearest_link_refs', return_value=fake_refs):
+                out = poi_point.rebuild(bytes(base), pois, [], genres={6: {909: 'GREEK', 924: 'OTHER'}})
+            P = point_io.Point(out)
+            fields = [point_io.parse_name_record(r) for r in P.names]
+            self.assertEqual(point_resolve.search_problems_v8(P, fields), [])
+            # Always kept in main search, CATEGORY (278), and NEARBY (15)
+            self.assertEqual(sorted(f['name'] for f in fields), ['LISBOA', 'RESTAURANTE SOL', 'ΑΘΗΝΑ BISTRO', 'Индийский'])
+            t279 = point_io.category_table(out, 279)
+            self.assertTrue(t279)
+            self.assertTrue(all((e['cr'], e['kw']) == stock_crkw for e in t279))
+            slot279_names = {fields[struct.unpack_from('>I', P.d, e['rec_at'] + point_io.REC * j + 28)[0]]['name']
+                             for e in t279 for j in range(e['nrec'])}
+            self.assertEqual('Индийский' in slot279_names, want_in_279)
 
     def test_zcode_rejects_8byte_uk_nl_records(self):
         import zcode_io
         prefix = bytearray(0x1100)
         prefix[0x1032], prefix[0x1033] = 6, 1
-        d = bytearray(zcode_io.assemble(bytes(prefix), ['1000'], {'1000': (22, 1)}))
-        struct.pack_into('>H', d, 0x101a, 4)
+        # Case 1: QY8 sets +0x1a = 4
+        d_qy8 = bytearray(zcode_io.assemble(bytes(prefix), ['1000'], {'1000': (22, 1)}))
+        struct.pack_into('>H', d_qy8, 0x101a, 4)
         with self.assertRaises(ValueError) as ctx:
-            zcode_io.Zcode(bytes(d))
+            zcode_io.Zcode(bytes(d_qy8))
         self.assertIn('8-byte', str(ctx.exception))
+        # Case 2: QY7 16-17 leaves +0x1a = 0, caught by trie record count != 16-byte block count
+        d_qy7 = bytearray(zcode_io.assemble(bytes(prefix), ['1000', '1001'], {'1000': (22, 1), '1001': (22, 2)}))
+        struct.pack_into('>H', d_qy7, 0x101a, 0)
+        # Shrink block count from 2 x 16B (16 halfwords) to 1 x 16B (8 halfwords), simulating 2 x 8B records
+        struct.pack_into('>I', d_qy7, 0x1016, zcode_io.ZREC_W)
+        with self.assertRaises(ValueError) as ctx2:
+            zcode_io.Zcode(bytes(d_qy7))
+        self.assertIn('trie references 2 records', str(ctx2.exception))
+        with self.assertRaises(ValueError):
+            zcode_io.records_at(bytes(d_qy7))
 
     def test_own_card_prefers_zcode_over_icode_copy(self):
         import build
