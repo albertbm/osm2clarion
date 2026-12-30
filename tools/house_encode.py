@@ -384,8 +384,11 @@ def populated_cells(path, cells, city_buffer=400, landuse_buffer=100):
 def merge_blocks(polys, to_m, to_deg, gap=0.5, tol=2.0, min_area=30):
     """Touching footprints merged into blocks, simplified, tiny ones dropped."""
     from shapely.ops import unary_union
-    u = unary_union([to_m(p).buffer(gap / 2) for p in polys]).buffer(-gap / 2)
-    out = [p.simplify(tol, preserve_topology=True) for p in polygons(u)]
+    u = unary_union([to_m(p).buffer(gap / 2) for p in polys])
+    # part by part: GEOS's time to buffer one multipolygon grows with the square of its parts
+    east = sorted(polygons(u), key=lambda g: -g.bounds[2])     # the order one buffer call gave
+    shrunk = [q for part in east for q in polygons(part.buffer(-gap / 2))]
+    out = [p.simplify(tol, preserve_topology=True) for p in shrunk]
     return [to_deg(p) for p in out if p.area >= min_area]
 
 
