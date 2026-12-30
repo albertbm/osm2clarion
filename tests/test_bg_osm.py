@@ -16,7 +16,7 @@ import bg_osm
 
 try:
     from shapely import wkb
-    from shapely.geometry import box, LineString, Point
+    from shapely.geometry import box, LineString, Point, Polygon
 except ImportError:
     raise unittest.SkipTest('needs shapely')
 HAVE = True
@@ -1165,6 +1165,57 @@ class TestOldNames(unittest.TestCase):
         self.assertEqual([e[0] for e in ents], [bg_osm.ROAD_LABEL, 0xa088, bg_osm.ROAD_LABEL])
         self.assertEqual(ents[2][5], b'2=A4')
         self.assertEqual(ents[0][5].strip(b'\0'), b'')
+
+
+@unittest.skipUnless(HAVE, 'needs shapely')
+class TestCoarseShapes(unittest.TestCase):
+    """What apply loads for the coarse file, and the shapes it builds before the workers fork."""
+
+    def items(self):
+        wood = [('forest', box(17 + i * 0.001, 51, 17 + i * 0.001 + 0.0009, 51.01)) for i in range(1200)]
+        big = ('lake', box(17.2, 51.2, 17.4, 51.4), 'Jezioro')
+        bow = ('lake', Polygon([(17.5, 51.5), (17.7, 51.7), (17.7, 51.5), (17.5, 51.7)]))     # crosses itself
+        river = ('river', LineString([(17, 51.1), (18, 51.1005), (19.5, 51.1)]), 'Odra')
+        stream = ('stream', LineString([(17, 51.3), (17.5, 51.3)]), 'Struga')
+        village = ('village', Point(17.3, 51.6), 'Wola')
+        return wood + [big, bow, river, stream, village]
+
+    def path(self):
+        with tempfile.NamedTemporaryFile(suffix='.pickle', delete=False) as f:
+            pickle.dump(dict(inside=box(16, 50, 20, 52).wkb,
+                             items=[(it[0], it[1].wkb) + tuple(it[2:]) for it in self.items()]), f)
+        self.addCleanup(os.unlink, f.name)
+        return f.name
+
+    def test_what_no_coarse_level_draws_or_names_is_not_loaded(self):
+        a = bg_osm.Areas(self.path(), bg_osm.THEMES, {3, 4, 5})
+        self.assertEqual(sorted(a.base), ['forest', 'lake', 'river'])
+        self.assertEqual(sorted(a.named), ['lake', 'river'])
+        a = bg_osm.Areas(self.path())
+        self.assertEqual(sorted(a.base), ['forest', 'lake', 'river', 'stream'])
+        self.assertEqual(sorted(a.named), ['lake', 'river', 'stream', 'village'])
+
+    def test_a_coarse_tree_is_each_shape_simplified_on_its_own(self):
+        a = bg_osm.Areas(self.path())
+        unit = bg_osm.PARCEL[3][0] / bg_osm.UNITS
+        floor = bg_osm.MIN_AREA[3] * unit * (bg_osm.PARCEL[3][1] / bg_osm.UNITS) / bg_osm.SPECK[3]
+        want = [bg_osm.valid(g.simplify(unit * 0.4)) for g in a.base['forest'][0] if g.area >= floor]
+        self.assertGreater(len(want), 1000)                     # enough to go to the threads
+        self.assertEqual([g.wkb for g in a.tree('forest', 3)[0]], [g.wkb for g in want])
+        self.assertTrue(all(g.is_valid for g in a.tree('lake', 3)[0]))
+
+    def test_shapes_built_ahead_are_those_built_when_asked(self):
+        lazy, ahead = bg_osm.Areas(self.path()), bg_osm.Areas(self.path())
+        ahead.coarse_only = True
+        ahead.coarsen({3, 4, 5, 6})
+        ahead.forget_names()
+        self.assertEqual((ahead.base, ahead.named, ahead.river_km), ({}, {}, []))
+        for level in (3, 4, 5, 6):
+            for s in bg_osm.SPECS:
+                for kind in s[4]:
+                    if level in s[5] and level in bg_osm.LINE_LEVELS.get(kind, s[5]):
+                        self.assertEqual([g.wkb for g in ahead.tree(kind, level)[0]],
+                                         [g.wkb for g in lazy.tree(kind, level)[0]], (kind, level))
 
 
 class TestLevel6(unittest.TestCase):
