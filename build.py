@@ -138,7 +138,7 @@ def scope_limits(raw):
             if addr.get(key) is not None for v in (flag, str(addr[key]))]
 
 
-def run_many(cmds, jobs, gb=None):
+def run_many(cmds, jobs, gb=None, env=None):
     """Run commands side by side, each one's output printed whole and in the order given; one
     that fails stops the build once all have ended. At most `jobs` at once; with gb, the GB
     each is expected to take, as many as fit the memory free at the start (always one)."""
@@ -147,7 +147,8 @@ def run_many(cmds, jobs, gb=None):
         cmd = [str(a) for a in args]
         if cmd[0].endswith('.py'): cmd.insert(0, sys.executable)
         shown = ['python3' if c == sys.executable else os.path.relpath(c, HERE) if c.startswith(HERE) else c for c in cmd]
-        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+                           encoding=env.get('PYTHONIOENCODING') if env else None)
         return '\n$ ' + ' '.join(shown) + '\n' + r.stdout, r.returncode, cmd
     need = list(gb) if gb else [0] * len(cmds)
     room = free_gb() if gb else None
@@ -1581,19 +1582,29 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
             raise SystemExit('check failed: ' + '; '.join(bad))
         # a card made from another card's map has no roads.json of its own to be held against
         ways = os.path.join(work, 'roads', 'roads.json')
-        run(py, tool('card_check.py'), '--card', part, '--cells', ','.join(cfg['road_tiles']), '--profile', prof,
-            *(['--roads', ways] if full and os.path.exists(ways) else []),
-            *(['--prev', args['prev']] if args.get('prev') else []), env=env)
         cut = os.path.join(work, 'roads', 'cut_off.json')
-        run(py, tool('drive_check.py'), '--card', part, '--profile', prof, *(['--cut-off', cut] if full and os.path.exists(cut) else []), env=env)
+        # (GB it may take, command); these only read, so they can run side by side
+        checks = [(1, tool('card_check.py'), '--card', part, '--cells', ','.join(cfg['road_tiles']), '--profile', prof,
+                   *(['--roads', ways] if full and os.path.exists(ways) else []),
+                   *(['--prev', args['prev']] if args.get('prev') else [])),
+                  (1, tool('drive_check.py'), '--card', part, '--profile', prof,
+                   *(['--cut-off', cut] if full and os.path.exists(cut) else []))]
         if full:
             shutil.rmtree(os.path.join(work, 'check'), ignore_errors=True)
             card_files(part, os.path.join(work, 'check'))
-            run(py, tool('poi_check.py'), *poi_check_args(part, cfg, area_arg.split(','), work,
-                                                          os.path.join(stage, 'poicap-' + unit)), env=env)
+            checks.append((1, tool('poi_check.py'), *poi_check_args(part, cfg, area_arg.split(','), work,
+                                                                    os.path.join(stage, 'poicap-' + unit))))
         labels = generate_label_check(work, cfg['road_tiles'], B.get('background'), B.get('background_bays')) if full else []
         if labels:
-            run(py, tool('label_check.py'), *labels, env=env)
+            checks.append((4, tool('label_check.py'), *labels))
+        jobs = jobs_for(B, len(checks))
+        if jobs < 2:
+            for c in checks:
+                run(py, *c[1:], env=env)
+        else:
+            # piped output is UTF-8 on both ends, whatever the console's code page
+            run_many([(py, *c[1:]) for c in checks], jobs, [c[0] for c in checks],
+                     env=dict(env, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1'))
         groups = (args.get('write') or B['write']).split(',')
         towns = ['--towns'] if args.get('map-from') or args.get('restamp-from') or 'addr' in groups else []
         run(py, tool('card_verify.py'), '--card', part, '--version', version, *towns, '--manifest', mpart,

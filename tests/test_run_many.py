@@ -32,6 +32,13 @@ class TestRunMany(unittest.TestCase):
         self.assertEqual([l for l in out.split('\n') if l and not l.startswith('$')], ['a1', 'a2', 'b', 'c'])
         self.assertEqual(out.count('\n$ '), 3)
 
+    def test_env_reaches_the_commands_and_names_their_encoding(self):
+        env = dict(os.environ, PYTHONIOENCODING='utf-8', O2C_TEST='\u00de\u00f3r \u0142')
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            build.run_many([py('import os; print(os.environ["O2C_TEST"])')], 1, env=env)
+        self.assertIn('\u00de\u00f3r \u0142', buf.getvalue())
+
     def test_a_failure_is_raised_after_all_have_ended(self):
         with tempfile.TemporaryDirectory() as d:
             mark = os.path.join(d, 'done')
