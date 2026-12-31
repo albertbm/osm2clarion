@@ -4,6 +4,23 @@
 What `build.py` runs, step by step, and the options of the tools behind each step. Every
 step prints its command, so any of them can be run again by hand.
 
+## Coarse detail
+
+The coarse file, levels 3 and 4, is drawn near the factory card's. `[build] coarse_detail` is
+`"light"` when not set: lakes under 4096 square parcel units (level 3) or 8192 (level 4) and canals
+on level 3 are left out, and so are woods in Finland, Norway and Sweden (`NO_WOODS` in `build.py`).
+The factory card draws practically no woods in Finland and Norway. In Sweden it paints about 3 % of
+the ground, some of it near the Norwegian border, so leaving them out there is a choice. Other
+countries keep their woods. `coarse_detail = "full"` draws everything OSM has. Levels 1, 2 and 5 are
+the same either way.
+
+It works in both modes and only with `[build] background`; without one the default does nothing and a
+written `"light"` stops the build. After a change the work folder has to run again from the
+`background` step, and a folder from before this setting counts as `"full"`. A card of several
+countries has one value, the first country's profile (or its local file); the woods rule still goes
+country by country, except with `--join`, where woods stay when only some of the countries are on the
+list.
+
 ## Generate mode (Iceland)
 
 | step | what it does |

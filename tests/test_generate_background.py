@@ -71,7 +71,7 @@ class Chain(unittest.TestCase):
         roads = P.raw['build']['road_tiles']
         os.makedirs(self.work + '/bg', exist_ok=True)
 
-        def apply(prof, areas, B, pairs):
+        def apply(prof, areas, B, pairs, detail=()):
             self.assertEqual([Path(s).stem for s, _ in pairs], [*roads, 'LEV3456R'])
             self.assertEqual(B['background'], 'green,water,built,rail,sites,borders,names')
             for _, dest in pairs:
@@ -90,6 +90,14 @@ class Chain(unittest.TestCase):
             steps['label']()
         self.assertEqual(calls, ['extract', 'apply', 'assemble', 'label'])
 
+    def test_with_the_background_off_the_folder_counts_as_full(self):
+        build.note_detail(self.work, 'light')
+        self.background_runs()
+        fake = types.SimpleNamespace(assemble=lambda img, exp, g: None)
+        with mock.patch.object(build, 'run'), mock.patch.dict(sys.modules, build_gen_lev=fake), mock.patch.dict(os.environ):
+            self.steps({'background': ''})['background']()
+        self.assertEqual(build.drawn_detail(self.work), 'full')
+
     def background_runs(self, build_opts=None, card=b'in', post=()):
         """The background step run once on a card whose tiles read `card`; returns what it drew
         from and what it wrote onto the card."""
@@ -98,7 +106,7 @@ class Chain(unittest.TestCase):
         mpart = self.out[:-4] + '.manifest.json.partial'
         Path(mpart).write_text(json.dumps(dict(post_steps=[dict(name=n, image_sha256='') for n in post])))
 
-        def apply(prof, areas, B, pairs):
+        def apply(prof, areas, B, pairs, detail=()):
             seen['from'] = Path(pairs[0][0]).read_bytes()
             for _, dest in pairs:
                 Path(dest).write_bytes(b'drawn')
@@ -112,6 +120,26 @@ class Chain(unittest.TestCase):
         with open(mpart) as f:
             seen['post'] = [s['name'] for s in json.load(f)['post_steps']]
         return seen
+
+    def test_a_change_of_coarse_detail_draws_again(self):
+        drawn = []
+        fake = types.SimpleNamespace(extract=lambda img, path, dest: Path(dest).write_bytes(b'in'),
+                                     assemble=lambda img, exp, g: None)
+        mpart = self.out[:-4] + '.manifest.json.partial'
+        Path(mpart).write_text('{"post_steps": []}')
+
+        def apply(prof, areas, B, pairs, detail=()):
+            drawn.append(list(detail))
+            for _, dest in pairs:
+                Path(dest).write_bytes(b'drawn')
+
+        with mock.patch.object(build, 'run'), mock.patch.object(build, 'background_extract', lambda *a: 'bg.pickle'), \
+                mock.patch.object(build, 'background_apply', apply), \
+                mock.patch.dict(sys.modules, build_gen_lev=fake), mock.patch.dict(os.environ):
+            for detail in ('light', 'full'):
+                self.steps({'coarse_detail': detail})['background']()
+                self.assertEqual(build.drawn_detail(self.work), detail)
+        self.assertEqual(drawn, [['--coarse-detail', 'light'], []])
 
     def test_a_second_run_draws_from_the_tiles_before_the_first(self):
         self.assertEqual(self.background_runs()['from'], b'in')
