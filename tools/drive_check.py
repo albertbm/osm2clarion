@@ -58,6 +58,7 @@ expanding at level 2. At levels 4 and 5 its walks stop short far more often (1.5
 """
 import argparse
 import collections
+import gc
 import heapq
 import json
 import math
@@ -691,4 +692,5 @@ def main(argv):
 
 
 if __name__ == '__main__':
+    gc.disable()    # millions of live records, collected over and over; the peak is the same without
     sys.exit(main(sys.argv[1:]))
