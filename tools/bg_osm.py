@@ -850,6 +850,31 @@ def on_every_core(fn, geoms, *args):
         return np.concatenate(list(pool.map(lambda part: fn(part, *args), np.array_split(geoms, 32 * cores))))
 
 
+UNION_FROM, UNION_KEEP = 20_000, 2_000_000     # points: a union worth keeping, and how many stay
+
+
+def covered(areas, shapes):
+    """unary_union of the valid forms of shapes. A lake of half a million points lies under
+    hundreds of parcels: each one is checked once, and its union with the same others is kept."""
+    import shapely
+    from shapely.ops import unary_union
+    checked, unions = areas.checked, areas.unions
+    key = tuple(map(id, shapes))
+    if (got := unions.pop(key, None)) is not None:
+        unions[key] = got
+        return got[0]
+    for g in shapes:
+        if id(g) not in checked:
+            checked[id(g)] = (g, valid(g))          # g kept so its id stays its own
+    union = unary_union([checked[id(g)][1] for g in shapes])
+    size = int(shapely.get_num_coordinates(shapes).sum())
+    if size >= UNION_FROM:
+        unions[key] = (union, size, shapes)
+        while len(unions) > 1 and sum(n for _, n, _ in unions.values()) > UNION_KEEP:
+            del unions[next(iter(unions))]          # the one unused longest
+    return union
+
+
 class Areas:
     """The OSM shapes and the boundary, with what one parcel needs of them."""
 
@@ -923,6 +948,8 @@ class Areas:
         self.named = {k: (v, STRtree([i[0] for i in v])) for k, v in named.items()}
         self.coarse = {}
         self.river_km = whole_lengths(rivers)    # named rivers with the length of the whole river
+        self.checked: dict = {}
+        self.unions: dict = {}
 
     def middle(self, g):
         """valid(g).representative_point(), kept: a lake or a forest named in OSM is one shape
@@ -1868,10 +1895,10 @@ def redraw(areas, plain, level, lon0, lat0, w, h, st, drawn=None, draw_only=Fals
                 typ = areas.prefix[level] | cls
                 scale = 1.0 if theme == 'sites' and areas.sites_stay else scales.get(theme, 1.0)
                 if kind == POLY:
-                    near = [valid(p) for k in kinds for p in areas.near(k, level, rect)]
+                    near = [p for k in kinds for p in areas.near(k, level, rect)]
                     if not near:
                         continue
-                    g = unary_union(near)
+                    g = covered(areas, near)
                     if kinds[0] in CLOSE_UNITS and (level >= 3 or kinds[0] in CLOSE_DEG):
                         dist = max(CLOSE_UNITS[kinds[0]] * w / UNITS, CLOSE_DEG.get(kinds[0], 0))
                         g = g.buffer(dist, 2).buffer(-dist, 2)
