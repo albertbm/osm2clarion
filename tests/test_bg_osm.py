@@ -1432,6 +1432,41 @@ def bg_encode_line(typ, pts):
     return [bg_osm.Shape(type=typ, ref=0xffff, pts=pts)]
 
 
+class TestCovered(unittest.TestCase):
+    def areas(self):
+        return types.SimpleNamespace(checked={}, unions={})
+
+    def ring(self, x, n=16):
+        import numpy as np
+        import shapely
+        t = np.linspace(0, 2 * np.pi, n, endpoint=False)
+        return shapely.polygons(np.column_stack((x + np.cos(t), np.sin(t))))
+
+    def test_it_is_the_union_of_the_valid_forms(self):
+        from shapely.geometry import Polygon
+        from shapely.ops import unary_union
+        bowtie, other = Polygon([(0, 0), (2, 2), (2, 0), (0, 2)]), self.ring(3)
+        want = unary_union([bg_osm.valid(bowtie), other])
+        self.assertEqual(bg_osm.covered(self.areas(), [bowtie, other]).wkb, want.wkb)
+
+    def test_a_large_union_is_made_once(self):
+        a, big = self.areas(), self.ring(0, bg_osm.UNION_FROM)
+        self.assertIs(bg_osm.covered(a, [big]), bg_osm.covered(a, [big]))
+        self.assertEqual(len(a.unions), 1)
+
+    def test_a_small_union_is_not_kept(self):
+        a = self.areas()
+        bg_osm.covered(a, [self.ring(0)])
+        self.assertEqual(a.unions, {})
+
+    def test_the_longest_unused_goes_when_the_points_are_too_many(self):
+        a, n = self.areas(), bg_osm.UNION_KEEP * 2 // 5      # two fit, three do not
+        first, second, third = (self.ring(x, n) for x in (0, 5, 10))
+        for g in (first, second, first, third):
+            bg_osm.covered(a, [g])
+        self.assertEqual([k for k in a.unions], [(id(first),), (id(third),)])
+
+
 if __name__ == '__main__':
     unittest.main()
 
