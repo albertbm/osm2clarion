@@ -86,6 +86,11 @@ build goes onto more units without being built again (--units ZE0,ME0 --restamp-
 --addresses and --addr-area are read in area mode only; --what, --prev, --stage, --write, --map-from
 and --restamp-from in generate mode only. A flag the profile's mode does not read stops the build.
 
+The coarse file, levels 3 and 4, is drawn near the factory card's: no small lakes, no canals on
+level 3, and no woods in Finland, Norway and Sweden. [build] coarse_detail = "full" draws everything
+OSM has there; "light" is the default. Both act only with [build] background. Changing it in a work
+folder takes a run from the background step. A card of several countries has the first one's.
+
 --work holds everything generated (default build/<name of OUT>). The profile's `local` file, or
 --local, is merged over the profile table by table; it holds paths and values that belong to one
 machine. Each step prints the command it runs, so a step can be repeated by hand. --list names
@@ -338,12 +343,73 @@ def background_extract(osm, areas_file, relations, B):
     return areas_file
 
 
-def background_apply(prof, areas_file, B, pairs):
-    """bg_osm.py apply on (source, result) file pairs, with the profile's background options."""
+# ISO numeric codes of the countries light draws no coarse woods in. The factory card has practically
+# none in Finland and Norway (0.0 % of the ground). Sweden is a choice: the card paints about 3 %
+# there, some of it near Norway. A country not listed keeps its woods.
+NO_WOODS = (246, 578, 752)
+
+
+def coarse_detail(B):
+    """What the coarse file is drawn with: [build] coarse_detail, "light" when not set. Without
+    [build] background nothing is drawn, so only a written "light" is refused."""
+    detail = B.get('coarse_detail')
+    if detail is None:
+        return 'light' if B.get('background') else 'full'
+    if detail not in ('full', 'light'):
+        raise SystemExit('[build] coarse_detail is "full" or "light", not %s' % as_toml(detail))
+    if detail == 'light' and not B.get('background'):
+        raise SystemExit('[build] coarse_detail = "light" needs [build] background; without it the card keeps its own coarse file')
+    return detail
+
+
+def detail_args(detail, countries):
+    """The bg_osm.py arguments for a coarse_detail. countries: (iso, outline file or None) each."""
+    if detail != 'light':
+        return []
+    bare = [(iso, path) for iso, path in countries if iso in NO_WOODS]
+    if bare and len(bare) == len(countries):
+        woods = ['--no-woods', 'all']
+    elif all(path for _, path in bare):
+        woods = [a for _, path in bare for a in ('--no-woods', path)]
+    else:
+        print('the woods stay: --join does not know where each of its countries ends (a --recipe does)')
+        woods = []
+    return ['--coarse-detail', 'light', *woods]
+
+
+def drawn_detail(work):
+    """The coarse_detail the work folder's coarse file was last drawn with."""
+    path = os.path.join(work, 'coarse-detail')
+    if not os.path.exists(path):
+        return 'full'
+    with open(path) as f:
+        return f.read().strip()
+
+
+def note_detail(work, detail):
+    with open(os.path.join(work, 'coarse-detail'), 'w') as f:
+        f.write(detail + '\n')
+
+
+def check_detail(work, detail, plan, args):
+    """Stop a run that skips the background step while the folder's coarse file has the other detail."""
+    names = [n for n, _ in plan]
+    start = args.get('only') or args.get('from')
+    if (start in names and 'background' in names and names.index(start) > names.index('background')
+            and drawn_detail(work) != detail):
+        raise SystemExit('%s: the coarse file there was drawn with coarse_detail "%s" (before this setting, "full") '
+                         'and this build has "%s": run from the background step, or set [build] coarse_detail to match'
+                         % (work, drawn_detail(work), detail))
+
+
+def background_apply(prof, areas_file, B, pairs, detail=()):
+    """bg_osm.py apply on (source, result) file pairs, with the profile's background options.
+    detail: detail_args, for the coarse file."""
     run(tool('bg_osm.py'), 'apply', '--profile', prof, areas_file, '--themes', B['background'],
         *(['--level6'] if B.get('background_level6') else []),
         *(['--border'] if B.get('background_border') else []),       # the card's country border along OSM's
         *(['--bays', B['background_bays']] if B.get('background_bays') else []),
+        *detail,
         '--jobs', jobs_for(B, os.cpu_count() or 1, 1.5),    # forked, so the shapes are shared: about 0.2 GB each on Finland
         *[f for pair in pairs for f in pair])
 
@@ -397,6 +463,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
     cells = list(dict.fromkeys(own_cells + [c for _, QA, _, _ in others for c in QA['cells']]))
     relations = A['relations'] + [r for _, QA, _, _ in others for r in QA['relations']]
     B = merge(P.raw, local or {}).get('build', {})    # the local file's [build] wins
+    detail = coarse_detail(B)
     label_name(B, out)
     j = lambda *a: os.path.join(work, *a)
     js = lambda *a: os.path.join(host or work, *a)     # what a partner reads of its host
@@ -618,9 +685,12 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             for src, dest, _step in pairs:
                 shutil.copyfile(src, dest)
             print('the card keeps its own background ([build] background is not set)')
+            note_detail(work, detail)
             return
         areas_file = bg_extract()
-        background_apply(prof, areas_file, B, [(src, dest) for src, dest, _step in pairs])
+        background_apply(prof, areas_file, B, [(src, dest) for src, dest, _step in pairs],
+                         detail_args(detail, [(c, None) for c in (P.country, *[q[0].country for q in partners])]))
+        note_detail(work, detail)
 
     def bg_extract():
         return background_extract(joined_osm(), j('bg.pickle'), relations, B)
@@ -1215,6 +1285,7 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
             if not B.get('background'):
                 shutil.copyfile(lev_roads, lev_out)
                 print('the card keeps its own background ([build] background is not set)')
+                note_detail(work, detail)
                 return
             for q in countries:
                 q.need('bg')
@@ -1222,7 +1293,9 @@ def area_steps(P, prof, base, out, work, area, osm, addresses=None, addr_area=No
                 run(tool('bg_osm.py'), 'merge', os.path.join(part, 'bg.pickle'), *[q.path('bg.pickle') for q in countries])
             store.step(work, 'bg', store.key(['bg', [q.keys['bg'] for q in countries], store_build.code('bg_osm.py')]),
                        ['bg.pickle'], fn)
-            background_apply(prof, j('bg.pickle'), B, [(lev_roads, lev_out)])
+            background_apply(prof, j('bg.pickle'), B, [(lev_roads, lev_out)],
+                             detail_args(detail, [(q.iso, q.path('inside.wkb')) for q in countries]))
+            note_detail(work, detail)
 
         return [('factory', factory), *[('country.' + q.name, q.steps(run)) for q in countries],
                 ('join', join_all), *[('cell.' + c, cell_step(c)) for c in cells], ('strip', strip_lev),
@@ -1405,6 +1478,7 @@ def poi_check_args(card, cfg, areas, work, stage):
 def generate_steps(P, prof, base, out, work, areas, osm, local, args):
     """The steps for a profile in generate mode: the chain every Iceland card is built by."""
     B = merge(P.raw, local).get('build', {})    # the local file's [build] wins
+    detail = coarse_detail(B)
     cfg = make_config(P, local, P.cells, base, osm, work)
     naming = cfg['card_naming']
     pattern = re.compile(r'%s-(\d{3})-(%s)-(.+)\.img$' % (naming['prefix'], '|'.join(naming['units'])))
@@ -1647,6 +1721,7 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
             put(src)
             print('no [build] background: the card has the tiles from before an earlier run\'s background again')
             stamp('bg_osm_off', '', part)
+            note_detail(work, detail)
             return
         if not kept:
             shutil.rmtree(src, ignore_errors=True)
@@ -1658,7 +1733,9 @@ def generate_steps(P, prof, base, out, work, areas, osm, local, args):
         os.makedirs(dest)
         relations = sorted({r for a in cfg['areas'].values() for r in a['relations']}, key=str)
         areas_file = background_extract(need_osm(), os.path.join(work, 'bg', 'bg.pickle'), relations, B)
-        background_apply(prof, areas_file, B, [(os.path.join(src, n + '.DAT'), os.path.join(dest, n + '.DAT')) for n in names])
+        background_apply(prof, areas_file, B, [(os.path.join(src, n + '.DAT'), os.path.join(dest, n + '.DAT')) for n in names],
+                         detail_args(detail, [(P.country, None)]))
+        note_detail(work, detail)
         put(dest)
         stamp('bg_osm', B['background'], part)
 
@@ -1722,7 +1799,7 @@ KIND_KEYS = {'generate': ('landuse', 'write', 'road_tiles', 'sec4_cells', 'cards
 PROFILE_ONLY = ('map_letters', 'plain_letters', 'list_letters')     # read with the format, from the profile file
 # [build] keys a joined cell takes from the first country, whatever the others' profiles say
 LEAD_KEYS = ('keep_names', 'upper_names', 'turn_restrictions', 'coarse_graph', 'sec4', 'signposts', 'background',
-             'background_border', 'background_level6', 'background_bays', 'map_year')
+             'background_border', 'background_level6', 'background_bays', 'coarse_detail', 'map_year')
 
 
 def unread_settings(mode, raw, local):
@@ -1758,9 +1835,11 @@ def lead_settings(lead, others):
     notes = []
     for name, B in others:
         for k in LEAD_KEYS:
-            if B.get(k) != lead[1].get(k):
+            unset = 'light' if k == 'coarse_detail' else None
+            theirs, ours = B.get(k, unset), lead[1].get(k, unset)
+            if theirs != ours:
                 notes.append('%s sets [build] %s to %s; the cells are built with %s\'s, %s'
-                             % (name, k, as_toml(B.get(k)), lead[0], as_toml(lead[1].get(k))))
+                             % (name, k, as_toml(theirs), lead[0], as_toml(ours)))
     return notes
 
 
@@ -1966,6 +2045,7 @@ def main():
     else:
         setting_notes(mode, P, local, args.get('local'))
         plan, before = generate_steps(P, prof, base, out, work, args.get('area'), args.get('osm'), local, args)
+    check_detail(work, coarse_detail(merge(P.raw, local).get('build', {})), plan, args)
     run_plan(plan, args, out, before)
 
 
@@ -2040,6 +2120,7 @@ def build_recipe(argv, skip_doctor=False, replace=False):
     if listing:
         print('\n'.join(n for n, _ in plan))
         return
+    check_detail(work, coarse_detail(raw.get('build', {})), plan, args)
     jobs = int(merge(P.raw, local).get('build', {}).get('jobs') or 1)
     if 'only' in args or jobs < 2:
         return run_plan(plan, args, out)

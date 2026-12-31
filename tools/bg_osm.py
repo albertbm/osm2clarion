@@ -58,7 +58,7 @@ is left as it is.
 
     bg_osm.py extract PBF OUT.pickle --relation ID[,ID] [--admin 4,6,8] [--border] [--clip] [--seats NAME,NAME]
     bg_osm.py merge OUT.pickle IN.pickle [IN.pickle ...] [--box LON0,LAT0,LON1,LAT1]
-    bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,borders,names] [--levels 5] [--border] [--level6] [--bays all] [--jobs N (default: the cores; 1 draws in this process)] FILE_IN FILE_OUT ...
+    bg_osm.py apply --profile NAME AREAS.pickle [--themes green,water,built,rail,sites,borders,names] [--levels 5] [--border] [--level6] [--coarse-detail full|light] [--no-woods OUTLINE.wkb|all] [--bays all] [--jobs N (default: the cores; 1 draws in this process)] FILE_IN FILE_OUT ...
 
 --clip cuts every shape at the relation's own boundary, so the extracts of two countries
 that share a border hold each piece once (an extract reaches past its country). merge joins
@@ -141,6 +141,12 @@ LINE_LEVELS = {'stream': (1, 2)}
 # byte the same with none), so it is the levels 3 and 4 one.
 L6_RIVER, L6_AREA, L6_SPECK = 250, 25, 50
 RIVER_KM = {4: 80, 5: 80, 6: L6_RIVER}
+# --coarse-detail light, levels 3 and 4, nearer to what the 2014 QY7 coarse file draws of Finland
+# and Denmark. The smallest whole lake in square parcel units: on level 3 the card draws 12% of the
+# lakes from 2896 and 64% from 4096; on level 4 it draws few under 16384, but that drops lakes of 57 km2.
+LIGHT_LAKE = {3: 4096, 4: 8192}
+LIGHT_NO_CANAL = (3,)          # the card has 3 canal lines on level 3
+LIGHT_WOOD = (3, 4)            # where --no-woods leaves woods out
 PREFIX = {1: 0xc100, 2: 0x5000, 3: 0xa000, 4: 0x8000, 5: 0x8000, 6: 0x8000}   # a shape type's high byte, read off the 2011 card
 # What a format changes in the tables around here. The shipped QY8 cards are the reference.
 # Level 1 on the EU tiles (Leeds B50R068R, Koeln B48R060R, Oslo B58R060R, Helsinki B58R050R) and the
@@ -875,6 +881,31 @@ def covered(areas, shapes):
     return union
 
 
+def outside(shapes, area):
+    """The parts of the polygons that lie outside area."""
+    from shapely.geometry import box
+    from shapely.prepared import prep
+    from shapely.strtree import STRtree
+    whole = prep(area)
+    cells, tree = [], None
+    out = []
+    for g in shapes:
+        if not whole.intersects(g):
+            out.append(g)
+        elif not whole.contains(g):
+            if tree is None:        # cut in pieces, so a wood on the border does not walk the whole outline
+                a, b, c, d = area.bounds
+                cells = [p for i in range(int((c - a) * 2) + 1) for j in range(int((d - b) * 2) + 1)
+                         if not (p := area.intersection(box(a + i / 2, b + j / 2, a + i / 2 + 0.5, b + j / 2 + 0.5))).is_empty]
+                tree = STRtree(cells)
+            for i in sorted(tree.query(g)):
+                if not g.is_empty:
+                    g = overlay('difference', g, cells[i])
+            if not g.is_empty:
+                out.append(only_polygons(g))
+    return [g for g in out if not g.is_empty]
+
+
 class Areas:
     """The OSM shapes and the boundary, with what one parcel needs of them."""
 
@@ -893,6 +924,8 @@ class Areas:
         self.sites_stay = False              # a record too large is thinned without its site kinds (FORMAT_SITES_STAY)
         self.unicode = False                 # names keep every letter, as a UTF-8 format writes them (QY8)
         self.fmt = 'x08-02'                  # the format whose label forms are written (label_entries)
+        self.light = False                   # apply --coarse-detail light
+        self.no_woods: Any = None            # where light leaves woods out: True everywhere, or a shape
         # parcel_key -> boxes of the labels given there, in degrees: (x0, y0, x1, y1, text, rank)
         self.placed = {}
         self.had = {}                   # the same of the labels the card's records carry (note_labels)
@@ -976,6 +1009,9 @@ class Areas:
             return [], None
         if level <= 2:
             return self.base[kind]
+        if self.light and (kind == 'canal' and level in LIGHT_NO_CANAL or
+                           kind == 'forest' and level in LIGHT_WOOD and self.no_woods is True):
+            return [], None
         if (kind, level) not in self.coarse and kind == 'river' and level in RIVER_KM:
             long = [g for g, _, km in self.river_km if km is not None and km >= RIVER_KM[level]]
             out = [g for g in (g.simplify(PARCEL[level][0] / UNITS * 0.4) for g in long) if not g.is_empty]
@@ -984,6 +1020,8 @@ class Areas:
             w, h = PARCEL[level]
             unit = w / UNITS
             floor = MIN_AREA[level] * AREA_FACTOR.get(kind, 1) * (w / UNITS) * (h / UNITS) / SPECK[level]
+            if self.light and kind == 'lake' and level in LIGHT_LAKE:     # the whole lake, so none loses a piece at a parcel edge
+                floor = LIGHT_LAKE[level] * (w / UNITS) * (h / UNITS)
             geoms = np.array(self.base[kind][0], dtype=object)
             poly = np.isin(shapely.get_type_id(geoms), (shapely.GeometryType.POLYGON, shapely.GeometryType.MULTIPOLYGON))
             keep = ~(poly & (shapely.area(geoms) < floor))
@@ -991,6 +1029,8 @@ class Areas:
             for i in np.flatnonzero(poly & ~on_every_core(shapely.is_valid, simple)):
                 simple[i] = valid(simple[i])
             out = simple[~shapely.is_empty(simple)].tolist()
+            if self.light and kind == 'forest' and level in LIGHT_WOOD and self.no_woods is not None:
+                out = outside(out, self.no_woods)
             self.coarse[kind, level] = (out, STRtree(out) if out else None)
         return self.coarse[kind, level]
 
@@ -2274,6 +2314,16 @@ def main(argv):
         i = argv.index('--levels'); levels = {int(v) for v in argv[i + 1].split(',')}; del argv[i:i + 2]
     level6 = '--level6' in argv
     if level6: argv.remove('--level6')
+    detail = 'full'
+    if '--coarse-detail' in argv:
+        i = argv.index('--coarse-detail'); detail = ''.join(argv[i + 1:i + 2]); del argv[i:i + 2]
+        if detail not in ('full', 'light'):
+            raise SystemExit('--coarse-detail is full or light, not %r' % detail)
+    no_woods = []
+    while '--no-woods' in argv:
+        i = argv.index('--no-woods'); no_woods.append(argv[i + 1]); del argv[i:i + 2]
+    if no_woods and detail != 'light':
+        raise SystemExit('--no-woods goes with --coarse-detail light')
     border = '--border' in argv
     if border: argv.remove('--border')
     bays = None
@@ -2292,6 +2342,17 @@ def main(argv):
     areas = Areas(argv[0], themes, drawn if levels is None else drawn & levels)
     areas.levels = levels
     areas.level6 = level6
+    areas.light = detail == 'light'
+    if 'all' in no_woods:
+        areas.no_woods = True
+    elif no_woods:
+        from shapely import wkb
+        from shapely.ops import unary_union
+        shapes = []
+        for name in no_woods:
+            with open(name, 'rb') as f:
+                shapes.append(wkb.loads(f.read()))
+        areas.no_woods = unary_union(shapes)
     areas.coarse_only = all(map(is_lev, argv[1::2]))
     areas.border = border
     areas.bays = bays
