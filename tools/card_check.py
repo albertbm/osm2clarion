@@ -39,6 +39,7 @@ Exit status: 0 if every rule passes on the card under test, 1 otherwise (factory
 """
 import argparse
 import collections
+import gc
 import json
 import math
 import os
@@ -2591,4 +2592,5 @@ def main(argv):
 
 
 if __name__ == '__main__':
+    gc.disable()    # millions of live records, collected over and over; the peak is the same without
     sys.exit(main(sys.argv[1:]))
