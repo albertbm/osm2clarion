@@ -19,6 +19,10 @@ after the dndc-id) and three more halfwords: the detailed code after the sub-cat
 point of arrival and tie-up parking after the address. Its tel pair is (0, INFORMATION
 index).
 
+QY7 cards from 2014 have a short form: a FACILITY record has no guide parcel words and no
+references (byte 10 is 0), the records are sorted by name, and the ladders are numbered apart
+from REFER001's.
+
 An INFORMATION record is its length in halfwords, eight field lengths (postcode, telephone
 number, extended string, installed facility, user limitation id, parking capacity, plug
 info, image info) and the fields.
@@ -56,8 +60,8 @@ class Station(TypedDict):
     lon: int
     xw: int
     y: int
-    glat: int
-    glon: int
+    glat: int | None    # None: no guide parcel words (2014 card)
+    glon: int | None
     refs: tuple[tuple[int, int, int], ...]
     info: int
     address: bytes
@@ -75,24 +79,23 @@ def with_info(f: Station, info: int) -> Station:
 
 
 class OtherForm(Exception):
-    """The card's REFER002 is not laid out as the 2011 card's, which is all this reads and writes."""
+    """The card's REFER002 is laid out in neither form this reads and writes."""
 
 
 def check_form(names):
-    """Raise OtherForm unless every FACILITY record is the 2011 form: one that parse_station
-    reads and station_record gives back byte for byte. A 2014 QY7 card's records have no
-    guide parcel words and would come back 4 bytes longer."""
+    """Raise OtherForm unless parse_station reads every FACILITY record and station_record
+    gives it back byte for byte."""
     for i, r in enumerate(names):
         try:
             same = station_record(**parse_station(r)) == r
         except (AssertionError, struct.error, IndexError):
             same = False
         if not same:
-            raise OtherForm('FACILITY record %d of %d does not read as a 2011 record' % (i, len(names)))
+            raise OtherForm('FACILITY record %d of %d does not read back' % (i, len(names)))
 
 
 def reindexed(r, info):
-    """A stored FACILITY record of the 2011 form with another INFORMATION index and every
+    """A stored FACILITY record with another INFORMATION index and every
     other byte as it was."""
     o = 16 + (r[10] * 2 - 4) + r[11] * 2 + 2
     return r[:o] + struct.pack('>H', info) + r[o + 2:]
@@ -129,7 +132,7 @@ def station_record(name, levels, detail, lat, lon, xw, y, glat, glon, refs, info
     """One FACILITY record; name and address as stored (Latin-1), info the INFORMATION index."""
     nm, ad = _even(name), _even(address)
     ref = b''.join(struct.pack('>BBH', *r) for r in refs)
-    # 2014 QY7 FORM: glat None is a record with no guide parcel words and no references
+    # glat None: the short form, which has neither
     assert glat is not None or not refs
     guide = b'' if glat is None else struct.pack('>HH', glat, glon)
     body = (struct.pack('>HHHH', lat, lon, xw, y) + bytes([(len(guide) + len(ref)) // 2, len(items) // 2])

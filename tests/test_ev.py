@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Charging stations: REFER002 records, the nearby tree, the area table and the OSM filter."""
+import argparse
 import math
 import os
 import struct
@@ -299,8 +300,8 @@ class TestOtherForm(unittest.TestCase):
 
     def test_an_area_table_with_another_header_is_refused(self):
         d = bytearray(0x1300)
-        struct.pack_into('>5H', d, 0x1000, 0, 204, 28, 7, 0)
-        with self.assertRaisesRegex(ev_point.OtherForm, '204 words for 28 entries'):
+        struct.pack_into('>5H', d, 0x1000, 0, 203, 28, 7, 0)
+        with self.assertRaisesRegex(ev_point.OtherForm, '203 words for 28 entries'):
             build_ev.coord_areas(bytes(d))
 
     def test_a_record_that_does_not_come_back_the_same_is_refused(self):
@@ -318,6 +319,95 @@ class TestOtherForm(unittest.TestCase):
                                     glon=2, refs=((2, 0x40, 0), (3, 0x40, 9)), info=7, address=b'1@RYNEK')
         self.assertEqual(ev_point.parse_station(ev_point.reindexed(r, 300)), ev_point.with_info(ev_point.parse_station(r), 300))
         self.assertEqual(ev_point.reindexed(r, 7), r)
+
+
+def short_content(stations, area):
+    """A Content in the 2014 form of (name, ladder, lat code, lon code, x, y) stations."""
+    c = template()
+    c.area = area
+    c.infos = [ev_point.info_record(installed=name, plug=build_ev.plug_words(0, 1)) for name, *_r in stations]
+    c.names = [ev_point.station_record(name=name, levels=levels, detail=0x211, lat=la, lon=lo, xw=0x800 | x, y=y, glat=None,
+                                       glon=None, refs=(), info=i, address=b'@')
+               for i, (name, levels, la, lo, x, y) in enumerate(stations)]
+    c.rows = [ev_point.row(s[1], i, 0x211) for i, s in enumerate(stations)]
+    c.near = [(i, la, lo, 0x800 | x, y, 0x211) for i, (_n, _lv, la, lo, x, y) in enumerate(stations)]
+    return c
+
+
+class TestShortForm(unittest.TestCase):
+    """The 2014 form: no guide parcel words, a 6-byte end on the area table."""
+
+    road = (0xa6dc, 0xd75f)
+
+    def setUp(self):
+        self.old = build_ev.link_refs
+        build_ev.link_refs = lambda tiles, la, lo, x, y, lat, around=False: (((2, 0x40, 5),), x, y, self.road)
+
+    def tearDown(self):
+        build_ev.link_refs = self.old
+
+    def station(self, sid, x, **more):
+        lat, lon = build_ev.point_ll(*self.road, x, 1900)
+        return dict(id=sid, lat=lat + 1e-9, lon=lon + 1e-9, name=sid, quick=0, normal=1, **more)
+
+    def test_a_record_reads_back_and_takes_another_index(self):
+        r = short_content([(b'QWELLO', (9, 0x800), *self.road, 77, 1900)], 9).names[0]
+        self.assertEqual(r[10], 0)
+        f = ev_point.parse_station(r)
+        self.assertEqual((f['glat'], f['glon'], f['refs'], f['address']), (None, None, (), b'@'))
+        self.assertEqual(ev_point.station_record(**f), r)
+        self.assertEqual(ev_point.parse_station(ev_point.reindexed(r, 300)), ev_point.with_info(f, 300))
+
+    def test_new_records_take_the_cards_form(self):
+        card = short_content([(b'QWELLO', (9, 0x800), *self.road, 77, 1900)], 9)
+        stations = [self.station('RYNEK', 110), dict(self.station('', 120), name='')]
+        new, _st, _skipped = build_ev.build(card, lambda lat, lon: (9, 0x801), stations, {}, 9)
+        got = [ev_point.parse_station(r) for r in new.names]
+        self.assertEqual([(f['name'], f['address'], f['glat'], f['refs']) for f in got],
+                         [(b'CHARGING STATION', b'@', None, ()), (b'RYNEK', b'@', None, ())])
+        self.assertEqual({ev_point.parse_info(i)['plug'] for i in new.infos}, {bytes.fromhex('000186940001')})
+
+    def area_table(self, entries, tail):
+        words = (10 + 14 * len(entries) + tail) // 2
+        blob = struct.pack('>5H', 0, words, len(entries), 7, 0)
+        blob += b''.join((1 << 47 - a).to_bytes(6, 'big') + struct.pack('>4H', *box) for a, box in entries)
+        blob += struct.pack('>HHI', 0, words, 0)[:tail]
+        return bytes(0x1000) + blob + bytes(-len(blob) % 0x100) + b'\xaa' * 0x100
+
+    def test_an_area_table_of_two_blocks_comes_back_as_it_was(self):
+        entries = [(a, (a, a, a, a)) for a in range(28)]
+        d = self.area_table(entries, 6)
+        self.assertEqual(build_ev.coord_areas(d), entries)
+        self.assertEqual(build_ev.coord_with(d, 3, (3, 3, 3, 3)), d)
+        out = build_ev.coord_with(d, 3, (1, 2, 3, 4))
+        self.assertEqual((len(out), out[-0x100:]), (len(d), d[-0x100:]))
+        self.assertEqual(build_ev.coord_areas(out)[3], (3, (1, 2, 3, 4)))
+
+    def test_no_card_station_in_the_cells_stops_with_a_reason(self):
+        own = short_content([(b'HOME', (9, 0x800), *self.road, 100, 1900)], 9)
+        coord = self.area_table([(9, (0xa6dc, 0xd75f, 0xa6dc, 0xd75f))], 6)
+        P = build_ev.clarion_profile.load('finland')
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(build_ev.clarion_profile, 'cell_box', lambda name: (50, 0, 51, 1)):
+            a = argparse.Namespace(outdir=tmp, tiles=['CELL.DAT'])
+            with self.assertRaisesRegex(SystemExit, 'no charging station in the rebuilt cells'):
+                build_ev.short_main(a, P, 'POINT010.DAT', own, [], coord, [self.station('NEW', 110)], {})
+
+    def test_a_station_goes_into_the_file_of_its_nearest_neighbour(self):
+        own = short_content([(b'HOME', (9, 0x800), *self.road, 100, 1900)], 9)
+        over = short_content([(b'OVER', (32, 0x801), *self.road, 1900, 1900)], 32)
+        lat, lon = build_ev.point_ll(*self.road, 0, 0)
+        boxes = [(lon - 1, lat - 1, lon + 1, lat + 1)]
+        coord = self.area_table([(9, (0xa6dc, 0xd75f, 0xa6dc, 0xd75f)), (32, (0xa6dc, 0xd75f, 0xa6dc, 0xd75f))], 6)
+        P = build_ev.clarion_profile.load('finland')
+        with tempfile.TemporaryDirectory() as tmp:
+            a = argparse.Namespace(outdir=tmp, tiles=['CELL.DAT'])
+            with mock.patch.object(build_ev.clarion_profile, 'cell_box', lambda name: boxes[0]):
+                build_ev.short_main(a, P, 'POINT010.DAT', own, [ev_point.assemble(over, deflate)], coord,
+                                    [self.station('NEAR-HOME', 110), self.station('NEAR-OVER', 1890)], {})
+            names = {f: [ev_point.parse_station(r)['name'] for r in ev_point.Stations(Path(tmp, f).read_bytes()).names]
+                     for f in ('POINT010.DAT', 'POINT033.DAT')}
+        self.assertEqual(names, {'POINT010.DAT': [b'NEAR-HOME'], 'POINT033.DAT': [b'NEAR-OVER']})
 
 
 def fat32(path, mib=4):
