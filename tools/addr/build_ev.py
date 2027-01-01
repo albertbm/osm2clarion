@@ -20,6 +20,13 @@ strip step took their roads, and the OSM stations stand in. So an area build of 
 keeps the rest of the country's stations. extract_ev.py --relations keeps a station across
 the border out.
 
+QY7 cards from 2014 use a short form (ev_point) with its own place numbers, and name only the
+places that have a station. There a new station takes the ladder of the nearest station the
+card has in the rebuilt cells and goes into that one's file, so one near a border can land in
+the neighbour's. Every file with a station in those cells is written again without them:
+other countries' stations go too, because their roads are gone. A country with no station
+file is not added.
+
     build_ev.py OUTDIR --profile NAME --card CARD.img --stations STATIONS.json --tiles TILE.DAT ...
 
 Writes POINT<ordinal + 1>.DAT, COORD001.DAT and card.json naming what goes on the card.
@@ -133,7 +140,7 @@ def build(template, ladder, stations, tile_recs, area, old=None, boxes=()):
         address = b''
         if street:
             address = (house.encode('ascii') if house.isascii() and len(house) <= 8 else b'') + b'@' + street
-        if short:       # as every record of the 2014 card: a name, and an address with its @
+        if short:       # the card's addresses all have their @; a nameless station goes by its street
             name, address = name or street or b'CHARGING STATION', address or b'@'
         quick, normal = s['quick'], s['normal']
         detail = 0x215 if quick and normal else 0x205 if quick else 0x211
@@ -159,7 +166,7 @@ def build(template, ladder, stations, tile_recs, area, old=None, boxes=()):
     return out, st, skipped
 
 
-# 2014 QY7 FORM: the area table ends in 3 words, not 4
+# the 2014 card counts 3 words at the end of the area table, others 4; the bytes are the same
 def coord_tail(d):
     words, n = struct.unpack_from('>HH', d, COORD_AT + 2)
     return words * 2 - COORD_HEAD - COORD_ENTRY * n
@@ -169,8 +176,8 @@ def coord_areas(d):
     """[(area, (la0, lo0, la1, lo1))] of a REFER002 COORD001.DAT."""
     _z, words, n, ew, _z2 = struct.unpack_from('>5H', d, COORD_AT)
     if ew * 2 != COORD_ENTRY or coord_tail(d) not in (6, 8):
-        raise ev_point.OtherForm('COORD001.DAT says %d words for %d entries of %d words; the 2011 card has %d for as many'
-                                 % (words, n, ew, (COORD_HEAD + COORD_ENTRY * n + 8) // 2))
+        raise ev_point.OtherForm('COORD001.DAT says %d words for %d entries of %d words; the cards read here have %d or %d'
+                                 % (words, n, ew, *((COORD_HEAD + COORD_ENTRY * n + t) // 2 for t in (6, 8))))
     out = []
     for i in range(n):
         o = COORD_AT + COORD_HEAD + COORD_ENTRY * i
@@ -196,11 +203,11 @@ def coord_with(d, area, box):
 
 
 def short_main(a, P, name, own, other, coord, stations, tile_recs):
-    """The step on a 2014 card. Its REFER002 numbers its places apart from REFER001 and names only
-    those with a station, so a new station takes the ladder of the nearest one the card has. It
-    goes into the file of the country that one is in: Northern Ireland is in the United Kingdom's."""
+    """The step on a card of the short form. A new station goes into the file of the card station
+    it takes its ladder from: Northern Ireland is in the United Kingdom's."""
     if own is None:
-        raise SystemExit('the 2014 card has no stations of this country to take the places from')
+        raise SystemExit('the card has no REFER002 file for this country to take the places from; '
+                         'build without [build] ev on this card')
     boxes = [clarion_profile.cell_box(Path(t).name.split('.')[0]) for t in a.tiles]
     ev = {own.area: own}
     seeds = []
@@ -211,6 +218,10 @@ def short_main(a, P, name, own, other, coord, stations, tile_recs):
             if any(x0 <= lon < x1 and y0 <= lat < y1 for x0, y0, x1, y1 in boxes):
                 ev[s.area] = s
                 seeds.append((lat, lon, f['levels']))
+
+    if stations and not seeds:
+        raise SystemExit('the card has no charging station in the rebuilt cells to take a place from; '
+                         'build without [build] ev on this card')
 
     def ladder(lat, lon):
         k = math.cos(math.radians(lat)) ** 2
@@ -242,12 +253,13 @@ def short_main(a, P, name, own, other, coord, stations, tile_recs):
         assert area != own.area or fn == name
         (od / fn).write_bytes(out)
         files['REFER002/' + fn], index['REFER002:' + fn] = fn, len(out)
-        print('%s: %d B, %d records; %s' % (fn, len(out), len(new.names), ', '.join('%s %d' % kv for kv in sorted(st.items()))))
+        print('%s: area %d; %s' % (fn, area, ', '.join('%s %d' % kv for kv in sorted(st.items()))))
+        print('%s %d B, %d records' % (fn, len(out), len(new.names)))
     (od / 'COORD001.DAT').write_bytes(coord)
     files['REFER002/COORD001.DAT'], index['REFER002:COORD001.DAT'] = 'COORD001.DAT', len(coord)
     (od / 'card.json').write_text(json.dumps(dict(files=files, index=index), indent=1))
     (od / 'ev_skipped.json').write_text(json.dumps(missed, ensure_ascii=False, indent=1))
-    print('CHARGERS DONE: %d of %d written' % (len(stations) - len(missed), len(stations)))
+    print('COORD001.DAT lists %d areas' % len(coord_areas(coord)))
 
 
 def main():
@@ -274,7 +286,7 @@ def main():
         template, _ = card_file(fs, have[0])
         own = card_file(fs, '/REFER002/' + name)[0] if '/REFER002/' + name in have else None
         other = [card_file(fs, p)[0] for p in have if p != '/REFER002/' + name]
-    # the card's REFER002 must be the 2011 form before anything is built on it
+    # a form this cannot give back byte for byte is not built on
     try:
         coord_areas(coord)
         template, own = ev_point.Stations(template), ev_point.Stations(own) if own is not None else None
@@ -282,8 +294,8 @@ def main():
             if p is not None:
                 ev_point.check_form(p.names)
     except (ev_point.OtherForm, AssertionError, struct.error, IndexError, zlib.error) as e:
-        raise SystemExit("the card's REFER002 is not in the form of the 2011 QY7 card, the only one this step "
-                         'writes (%s); build without [build] ev on this card' % (e or type(e).__name__))
+        raise SystemExit("the card's REFER002 is not in a form this step writes (%s); "
+                         'build without [build] ev on this card' % (e or type(e).__name__))
     fields = [point_v5.parse_name_record(r) for r in point_v5.Point(poi).names]
     stations = json.load(open(a.stations))
     tile_recs = poi_point.road_tile_records(a.tiles)
