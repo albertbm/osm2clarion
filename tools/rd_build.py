@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Section-2 level-1 records for every parcel of a tile cell, from OSM ways. Ways are cut at parcel edges into edge nodes linked through a pseudo-entry across parcels."""
-import collections, collections.abc, dataclasses, json, math, os, struct, sys
+import collections, collections.abc, dataclasses, itertools, json, math, os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clarion_tile, clarion_bg, clarion_format, clarion_profile, rd_encode, fa_encode, shape_index, osm_roads, sec4_write
 from clarion_bg import tile_cell, mesh_to_lon, mesh_to_lat, parcel_geo
@@ -125,11 +125,11 @@ def cut(pts, level=1):
     out = []; cur = None; run = []
     for a, b in zip(pts, pts[1:]):
         crossings = []      # (t, 0 for a line of longitude or 1 for one of latitude, the line)
-        for k in range(1, 200):
+        for k in itertools.count(1):
             lon = math.floor(min(a[0], b[0]) / PW) * PW + k * PW
             if lon >= max(a[0], b[0]): break
             if b[0] != a[0]: crossings.append(((lon - a[0]) / (b[0] - a[0]), 0, lon))
-        for k in range(1, 200):
+        for k in itertools.count(1):
             lat = math.floor(min(a[1], b[1]) / PH) * PH + k * PH
             if lat >= max(a[1], b[1]): break
             if b[1] != a[1]: crossings.append(((lat - a[1]) / (b[1] - a[1]), 1, lat))
