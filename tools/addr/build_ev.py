@@ -69,6 +69,7 @@ def extended(quick, normal, fee, always):
 
 def latin(s, limit):
     """Upper-case Latin-1 as the factory stores names, cut at a word where it is too long."""
+    s = s.translate({0x2013: '-', 0x2014: '-', 0x2018: "'", 0x2019: "'", 0x201c: '"', 0x201d: '"', 0x2026: '...'})
     t = point_v5.facility_text(' '.join(s.upper().split()))
     if t is None:
         return None
@@ -93,8 +94,8 @@ def near_road(tile_recs, la, lo, x, y, lat):
     return math.hypot(((fcol - col) * 2048 + fx - x) * mx, ((frow - row) * 2048 + fy - y) * my), refs, code
 
 
-def plug_words(quick, normal):
-    groups = [(PLUG_QUICK, quick)] * bool(quick) + [(PLUG_NORMAL, normal)] * bool(normal)
+def plug_words(quick, normal, code=PLUG_NORMAL):
+    groups = [(PLUG_QUICK, quick)] * bool(quick) + [(code, normal)] * bool(normal)
     return struct.pack('>H', len(groups)) + b''.join(struct.pack('>HH', code, n) for code, n in groups)
 
 
@@ -103,6 +104,7 @@ def build(template, ladder, stations, tile_recs, area, old=None, boxes=()):
     country, where it has one: its stations outside the rebuilt cells' (lon0, lat0, lon1, lat1)
     boxes are kept."""
     st, skipped, recs = collections.Counter(), [], []
+    short = bool(getattr(template, 'names', None)) and template.names[0][10] == 0
     for r in (old.names if old is not None else ()):
         f = ev_point.parse_station(r)
         lat, lon = point_ll(f['lat'], f['lon'], f['xw'] & 0x7ff, f['y'])
@@ -120,6 +122,8 @@ def build(template, ladder, stations, tile_recs, area, old=None, boxes=()):
             st['stations without a road within %d m' % ROAD_M] += 1
             continue
         _dist, refs, (gla, glo) = got
+        if short:
+            refs, gla, glo = (), None, None
         name = latin(s['name'], NAME_MAX)
         street = latin(s.get('street', ''), STREET_MAX)
         if name is None:
@@ -129,11 +133,13 @@ def build(template, ladder, stations, tile_recs, area, old=None, boxes=()):
         address = b''
         if street:
             address = (house.encode('ascii') if house.isascii() and len(house) <= 8 else b'') + b'@' + street
+        if short:       # as every record of the 2014 card: a name, and an address with its @
+            name, address = name or street or b'CHARGING STATION', address or b'@'
         quick, normal = s['quick'], s['normal']
         detail = 0x215 if quick and normal else 0x205 if quick else 0x211
         post = (s.get('postcode') or '').encode('ascii', 'ignore')[:8]
         phone = phone_text(s.get('phone') or '') or b''
-        info = ev_point.info_record(postcode=post, phone=phone, installed=name, plug=plug_words(quick, normal),
+        info = ev_point.info_record(postcode=post, phone=phone, installed=name, plug=plug_words(quick, normal, 0x8694 if short else PLUG_NORMAL),
                                     extended=extended(quick, normal, s.get('fee'), s.get('always')))
         recs.append((ev_point.Station(name=name, levels=tuple(ladder(s['lat'], s['lon'])), detail=detail, lat=la, lon=lo,
                                       xw=0x800 | x, y=y, glat=gla, glon=glo, refs=tuple(refs), info=0, address=address,
@@ -141,7 +147,7 @@ def build(template, ladder, stations, tile_recs, area, old=None, boxes=()):
         st['stations'] += 1
         st['with quick charging'] += bool(quick)
         st['named'] += bool(name)
-    recs.sort(key=lambda t: (t[0]['levels'], t[0]['name'], t[0]['lat'], t[0]['lon'], t[0]['xw'], t[0]['y']))
+    recs.sort(key=lambda t: (() if short else t[0]['levels'], t[0]['name'], t[0]['lat'], t[0]['lon'], t[0]['xw'], t[0]['y']))
     out = ev_point.Content()
     out.prefix, out.near_head, out.df, out.area = template.prefix, template.near_head, template.df, area
     # a kept station goes over as its stored bytes, with only its INFORMATION index changed
@@ -153,10 +159,16 @@ def build(template, ladder, stations, tile_recs, area, old=None, boxes=()):
     return out, st, skipped
 
 
+# 2014 QY7 FORM: the area table ends in 3 words, not 4
+def coord_tail(d):
+    words, n = struct.unpack_from('>HH', d, COORD_AT + 2)
+    return words * 2 - COORD_HEAD - COORD_ENTRY * n
+
+
 def coord_areas(d):
     """[(area, (la0, lo0, la1, lo1))] of a REFER002 COORD001.DAT."""
     _z, words, n, ew, _z2 = struct.unpack_from('>5H', d, COORD_AT)
-    if ew * 2 != COORD_ENTRY or words * 2 != COORD_HEAD + COORD_ENTRY * n + 8:
+    if ew * 2 != COORD_ENTRY or coord_tail(d) not in (6, 8):
         raise ev_point.OtherForm('COORD001.DAT says %d words for %d entries of %d words; the 2011 card has %d for as many'
                                  % (words, n, ew, (COORD_HEAD + COORD_ENTRY * n + 8) // 2))
     out = []
@@ -171,15 +183,71 @@ def coord_areas(d):
 def coord_with(d, area, box):
     """COORD001.DAT with the area's entry set: one bit per area, counted from the top of
     six bytes, and the corners of its box as parcel codes; the entries are in area order."""
-    areas = dict(coord_areas(d))
+    areas, tail = dict(coord_areas(d)), coord_tail(d)
     areas[area] = box
     body = b''.join((1 << 47 - a).to_bytes(6, 'big') + struct.pack('>4H', *areas[a]) for a in sorted(areas))
-    words = (COORD_HEAD + len(body) + 8) // 2
-    blob = struct.pack('>5H', 0, words, len(areas), COORD_ENTRY // 2, 0) + body + struct.pack('>HHI', 0, words, 0)
-    assert len(blob) <= addre_io.ALIGN, 'the area table outgrows its block'
+    words = (COORD_HEAD + len(body) + tail) // 2
+    blob = struct.pack('>5H', 0, words, len(areas), COORD_ENTRY // 2, 0) + body + struct.pack('>HHI', 0, words, 0)[:tail]
+    room = -(-struct.unpack_from('>H', d, COORD_AT + 2)[0] * 2 // addre_io.ALIGN) * addre_io.ALIGN
+    assert len(blob) <= room and COORD_AT + room <= len(d), 'the area table outgrows its block'
     out = bytearray(d)
-    out[COORD_AT:COORD_AT + addre_io.ALIGN] = blob + b'\0' * (addre_io.ALIGN - len(blob))
+    out[COORD_AT:COORD_AT + room] = blob + b'\0' * (room - len(blob))
     return bytes(out)
+
+
+def short_main(a, P, name, own, other, coord, stations, tile_recs):
+    """The step on a 2014 card. Its REFER002 numbers its places apart from REFER001 and names only
+    those with a station, so a new station takes the ladder of the nearest one the card has. It
+    goes into the file of the country that one is in: Northern Ireland is in the United Kingdom's."""
+    if own is None:
+        raise SystemExit('the 2014 card has no stations of this country to take the places from')
+    boxes = [clarion_profile.cell_box(Path(t).name.split('.')[0]) for t in a.tiles]
+    ev = {own.area: own}
+    seeds = []
+    for s in [own] + [ev_point.Stations(d) for d in other]:
+        for r in s.names:
+            f = ev_point.parse_station(r)
+            lat, lon = point_ll(f['lat'], f['lon'], f['xw'] & 0x7ff, f['y'])
+            if any(x0 <= lon < x1 and y0 <= lat < y1 for x0, y0, x1, y1 in boxes):
+                ev[s.area] = s
+                seeds.append((lat, lon, f['levels']))
+
+    def ladder(lat, lon):
+        k = math.cos(math.radians(lat)) ** 2
+        return min(seeds, key=lambda s: ((s[0] - lat) ** 2 + (s[1] - lon) ** 2 * k, s[2]))[2]
+
+    share = {area: [] for area in ev}
+    for s in stations:
+        share[ladder(s['lat'], s['lon'])[0]].append(s)
+    od = Path(a.outdir)
+    od.mkdir(parents=True, exist_ok=True)
+    files, index, missed = {}, {}, []
+    for area, old in sorted(ev.items()):
+        new, st, skipped = build(old, ladder, share[area], tile_recs, area, old, boxes)
+        missed += skipped
+        if not new.names:
+            raise SystemExit('no station of area %d lands on a road of these tiles' % area)
+        assert all(ev_point.parse_station(r)['levels'][0] == area for r in new.names)
+        ev_point.check_form(new.names)
+        out = ev_point.assemble(new, P.fmt.deflate)
+        back = ev_point.Stations(out)
+        assert (back.area, back.rows, back.names, back.infos, sorted(back.near)) == \
+            (area, new.rows, new.names, new.infos, sorted(new.near))
+        was = dict(coord_areas(coord))[area]
+        pts = [(n[1], n[2]) for n in new.near]
+        box = [min([was[0]] + [p[0] for p in pts]), min([was[1]] + [p[1] for p in pts]),
+               max([was[2]] + [p[0] for p in pts]), max([was[3]] + [p[1] for p in pts])]
+        coord = coord_with(coord, area, box)
+        fn = 'POINT%03d.DAT' % (area + 1)
+        assert area != own.area or fn == name
+        (od / fn).write_bytes(out)
+        files['REFER002/' + fn], index['REFER002:' + fn] = fn, len(out)
+        print('%s: %d B, %d records; %s' % (fn, len(out), len(new.names), ', '.join('%s %d' % kv for kv in sorted(st.items()))))
+    (od / 'COORD001.DAT').write_bytes(coord)
+    files['REFER002/COORD001.DAT'], index['REFER002:COORD001.DAT'] = 'COORD001.DAT', len(coord)
+    (od / 'card.json').write_text(json.dumps(dict(files=files, index=index), indent=1))
+    (od / 'ev_skipped.json').write_text(json.dumps(missed, ensure_ascii=False, indent=1))
+    print('CHARGERS DONE: %d of %d written' % (len(stations) - len(missed), len(stations)))
 
 
 def main():
@@ -205,6 +273,7 @@ def main():
             raise SystemExit('the card has no REFER002 POINT file to take the frame layout from')
         template, _ = card_file(fs, have[0])
         own = card_file(fs, '/REFER002/' + name)[0] if '/REFER002/' + name in have else None
+        other = [card_file(fs, p)[0] for p in have if p != '/REFER002/' + name]
     # the card's REFER002 must be the 2011 form before anything is built on it
     try:
         coord_areas(coord)
@@ -219,6 +288,8 @@ def main():
     stations = json.load(open(a.stations))
     tile_recs = poi_point.road_tile_records(a.tiles)
     poi_point.OWN = P.country
+    if template.names[0][10] == 0:
+        return short_main(a, P, name, own, other, coord, stations, tile_recs)
     ladders = StreetLadders(a.streets) if a.streets else Ladders(fields)
     new, st, skipped = build(template, ladders, stations, tile_recs, ordinal, own,
                              [clarion_profile.cell_box(Path(t).name.split('.')[0]) for t in a.tiles])

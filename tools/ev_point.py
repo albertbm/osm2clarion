@@ -129,8 +129,11 @@ def station_record(name, levels, detail, lat, lon, xw, y, glat, glon, refs, info
     """One FACILITY record; name and address as stored (Latin-1), info the INFORMATION index."""
     nm, ad = _even(name), _even(address)
     ref = b''.join(struct.pack('>BBH', *r) for r in refs)
-    body = (struct.pack('>HHHH', lat, lon, xw, y) + bytes([(4 + len(ref)) // 2, len(items) // 2])
-            + struct.pack('>HH', glat, glon) + ref + items + struct.pack('>HH', 0, info)
+    # 2014 QY7 FORM: glat None is a record with no guide parcel words and no references
+    assert glat is not None or not refs
+    guide = b'' if glat is None else struct.pack('>HH', glat, glon)
+    body = (struct.pack('>HHHH', lat, lon, xw, y) + bytes([(len(guide) + len(ref)) // 2, len(items) // 2])
+            + guide + ref + items + struct.pack('>HH', 0, info)
             + bytes([len(levels), 1, 1, 1, 0, len(nm) // 2, len(ad) // 2, 0, 0, 1, 1, 0xff])
             + struct.pack('>%dH' % len(levels), *levels) + struct.pack('>HHH', CATEGORY, 0xffff, detail)
             + nm + ad + struct.pack('>HH', arrival, parking))
@@ -142,10 +145,10 @@ def station_record(name, levels, detail, lat, lon, xw, y, glat, glon, refs, info
 def parse_station(r) -> Station:
     """station_record's arguments back."""
     lat, lon, xw, y = struct.unpack_from('>4H', r, 2)
-    nref = (r[10] * 2 - 4) // 4
-    glat, glon = struct.unpack_from('>HH', r, 12)
+    nref = (r[10] * 2 - 4) // 4 if r[10] else 0
+    glat, glon = struct.unpack_from('>HH', r, 12) if r[10] else (None, None)
     refs = tuple((r[16 + 4 * i], r[17 + 4 * i], u16(r, 18 + 4 * i)) for i in range(nref))
-    o = 16 + 4 * nref
+    o = 16 + 4 * nref if r[10] else 12
     items = r[o:o + r[11] * 2]
     o += r[11] * 2
     zero, info = struct.unpack_from('>HH', r, o)
